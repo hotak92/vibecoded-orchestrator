@@ -391,8 +391,11 @@ def _run(monkeypatch, tmp_path, home, *, dry_run, events, gateway_restarts=False
         return 0
 
     monkeypatch.setattr(uq, "_default_runner", runner)
-    ours = home / ".local" / "share" / "vct-launcher" / (
-        "vct-launcher.exe" if os.name == "nt" else "vct-launcher")
+    if os.name == "nt":
+        ours = home / "AppData" / "Local" / "vct-launcher" / "vct-launcher.exe"
+        monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    else:
+        ours = home / ".local" / "share" / "vct-launcher" / "vct-launcher"
     launcher = {"alive": True}
     monkeypatch.setattr(uq, "_default_lister", lambda: [uq.ProcInfo(55, ours.name, ours)]
                         if launcher["alive"] else [])

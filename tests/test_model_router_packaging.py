@@ -428,6 +428,7 @@ class FreshVenvInstallTests(unittest.TestCase):
             self.purelib.parent.parent / "bin" / CONSOLE_SCRIPT,
             self.purelib.parent.parent / "Scripts" / f"{CONSOLE_SCRIPT}.exe",
             self.purelib / "bin" / CONSOLE_SCRIPT,
+            self.purelib / "bin" / f"{CONSOLE_SCRIPT}.exe",
             self.purelib / f"{CONSOLE_SCRIPT}.exe",
             self.purelib.parent / "Scripts" / f"{CONSOLE_SCRIPT}.exe",
         ]

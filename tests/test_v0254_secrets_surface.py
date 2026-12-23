@@ -108,7 +108,7 @@ def test_vct_can_read_and_resolve(vct_env):
 
     cp = _vct(vct_env, "resolve", "--key", "PROBE")
     assert cp.returncode == 0
-    assert cp.stdout.strip() == str(store / "shared" / "PROBE")
+    assert Path(cp.stdout.strip()) == store / "shared" / "PROBE"
     assert "v" != cp.stdout.strip(), "resolve must print a path, not the value"
     cp = _vct(vct_env, "resolve", "--key", "ABSENT")
     assert cp.returncode == 2

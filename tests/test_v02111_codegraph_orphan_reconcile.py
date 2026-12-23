@@ -18,6 +18,7 @@ from tests.test_v02107_cg3_committed_graph import _Coll, _project, _uid
 from vco_lib import codegraph_path_reconcile as cpr
 from vco_lib import doctor
 from vco_lib import weaviate_helpers
+from tests.common.unreadable import unreadable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -776,8 +777,6 @@ def test_a_subtree_that_lists_nothing_authorises_no_delete_there(tmp_path: Path)
     mount point with nothing mounted (an empty directory) and under an
     unreadable directory are kept; a deleted file beside live ones and a
     folder deleted outright are still removed."""
-    import os
-
     root = _project(tmp_path, files=("src/a.py", "locked/inner/z.py"))
     (root / "mnt").mkdir()  # the mount point, nothing mounted
     funcs = _Coll("P_CodeFunction")
@@ -787,16 +786,12 @@ def test_a_subtree_that_lists_nothing_authorises_no_delete_there(tmp_path: Path)
     }
     for n, p in paths.items():
         funcs.seed(_uid(n), file_path=p, project_source=root.as_posix())
-    locked = root / "locked"
-    os.chmod(locked, 0)
-    try:
+    with unreadable(root / "locked"):
         res = cpr.reconcile_root_collections(
             [(funcs, "file_path")], root,
             lister=lambda _root: {"src/a.py"},  # the unreadable subtree lists nothing
             committed=lambda _r: (cpr.NOT_GIT, None),
         )
-    finally:
-        os.chmod(locked, 0o755)
     assert res.outcome == "ok", res
     assert set(funcs.deleted) == {_uid(2), _uid(5)}, res
     assert res.kept_unlistable == 2

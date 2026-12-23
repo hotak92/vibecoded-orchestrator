@@ -170,7 +170,10 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #: 217 -> 218 (v0.2.113): tests/test_remedy_shell_portability.py's ``on_posix`` fixture renders
 #: commands with POSIX paths, which pathlib cannot spell on a Windows host; the ``on_windows``
 #: half of the same emitters runs there.
-NON_CONVENTION_BASELINE = 218
+#: 218 -> 219 (v0.2.113): tests/test_unit_reconcile.py covers systemd user
+#: units, which exist on Linux only: the pass returns at once elsewhere, and a
+#: unit file's ExecStart with a Windows path parses as another command.
+NON_CONVENTION_BASELINE = 219
 
 
 # -- which conditions skip on Windows --------------------------------------

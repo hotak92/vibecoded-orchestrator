@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -101,7 +102,9 @@ def _cap_ps1(text: str, pointer: str = "", **env: str) -> str:
         return out.decode("utf-8")
 
 
-_CAPPERS = [pytest.param(_cap_sh, id="sh"),
+_CAPPERS = [pytest.param(_cap_sh, id="sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")),
             pytest.param(_cap_ps1, id="ps1", marks=pytest.mark.skipif(not HAVE_PWSH, reason="pwsh"))]
 
 

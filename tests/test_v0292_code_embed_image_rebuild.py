@@ -768,7 +768,7 @@ class TheRemediationCanActuallyRebuildTests(_FixtureInstallRootCase):
                 project="vibecoded",
                 working_dir="/home/u/PROJ/claude_mcp_servers",
             )))
-        self.assertIn(str(Path("/home/u/PROJ/claude_mcp_servers")), cmd)
+        self.assertIn("/home/u/PROJ/claude_mcp_servers", cmd.replace("\\", "/"))
         self.assertTrue(cmd.count("cd ") or os.name == "nt", cmd)
         self.assertIn("-p vibecoded", cmd)
 

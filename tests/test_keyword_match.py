@@ -392,6 +392,7 @@ def _run_matcher_subprocess(
     on the project_root path that `_write_agent` already populates.
     """
     env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"  # as the hooks start it on Windows
     env["CLAUDE_PROJECT_DIR"] = str(project_root)
     if tmpdir is not None:
         # v0.2.29: dedup state moved to .claude/state/, so $TMPDIR no

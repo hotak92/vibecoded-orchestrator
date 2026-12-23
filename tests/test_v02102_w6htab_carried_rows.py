@@ -270,7 +270,7 @@ def test_cli_answers_from_the_callers_rows_and_the_projects_file(tmp_path: Path)
     template = json.loads(settings_template_path(REPO_ROOT).read_text(encoding="utf-8"))
     folder = _project(tmp_path, _parked_on_stop_everywhere_off(template)["hooks"])
     rc, out = _run_cli({"project_folder": str(folder), "parked": [
-        {"event": "Stop", "matcher": "", "command": "bash .claude/hooks/stop-drain-citations.sh"}]})
+        {"event": "Stop", "matcher": "", "command": _drain_cmd(template)}]})
     assert rc == 0 and out["ok"] is True
     assert sorted(r["event"] for r in out["carried"]) == ["SessionEnd", "SubagentStop"]
     assert {r["parked_command"] for r in out["carried"]} == {
@@ -331,7 +331,7 @@ def _drain_off_request(tmp_path: Path) -> dict:
     template = json.loads(settings_template_path(REPO_ROOT).read_text(encoding="utf-8"))
     folder = _project(tmp_path, _parked_on_stop_everywhere_off(template)["hooks"])
     return {"project_folder": str(folder), "parked": [
-        {"event": "Stop", "matcher": "", "command": "bash .claude/hooks/stop-drain-citations.sh"}]}
+        {"event": "Stop", "matcher": "", "command": _drain_cmd(template)}]}
 
 
 def test_cli_a_named_root_that_does_not_exist_fails_loudly(tmp_path: Path) -> None:

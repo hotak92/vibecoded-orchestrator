@@ -42,7 +42,7 @@ class FindNpxLadderTests(unittest.TestCase):
         with mock.patch("shutil.which", side_effect=lambda n: {
                 "npm": "/opt/node/bin/npm"}.get(n)), \
              mock.patch.object(npx_resolver, "_usable",
-                               side_effect=lambda p: str(p) == "/opt/node/bin/npx"):
+                               side_effect=lambda p: Path(p) == Path("/opt/node/bin/npx")):
             self.assertEqual(npx_resolver.find_npx(), "/opt/node/bin/npx")
 
     def test_step4_fnm_installation_bin_wins_over_lib_shim(self):

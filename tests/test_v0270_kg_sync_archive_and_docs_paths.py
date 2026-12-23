@@ -146,7 +146,7 @@ class DevDocsPathClassificationTest(unittest.TestCase):
             self.assertFalse(in_knowledge)
             # Stored file_path must reflect the docs/ LOCATION, not the target.
             self.assertEqual(
-                str(file_path.relative_to(mod.PROJECT_ROOT)),
+                file_path.relative_to(mod.PROJECT_ROOT).as_posix(),
                 "docs/guide.md",
             )
         finally:
@@ -162,7 +162,7 @@ class DevDocsPathClassificationTest(unittest.TestCase):
         self.assertTrue(in_docs)
         self.assertFalse(in_knowledge)
         self.assertEqual(
-            str(file_path.relative_to(mod.PROJECT_ROOT)), "docs/real.md"
+            file_path.relative_to(mod.PROJECT_ROOT).as_posix(), "docs/real.md"
         )
 
     def test_out_of_tree_file_rejected(self):
@@ -198,7 +198,7 @@ class DevDocsPathClassificationTest(unittest.TestCase):
         file_path, _, in_docs = mod._classify_sync_target(str(f))
         self.assertTrue(in_docs)
         self.assertEqual(
-            str(file_path.relative_to(mod.PROJECT_ROOT)), "documentation/x.md"
+            file_path.relative_to(mod.PROJECT_ROOT).as_posix(), "documentation/x.md"
         )
 
     def test_default_docs_root_unchanged_when_env_unset(self):

@@ -573,7 +573,7 @@ def test_cli_decide_exit_0_and_schema_json_when_resolved(tmp_path):
     # the stub the child found (the search table's prepend entries precede
     # PATH, so only the NAME is guaranteed); `search_path` is None (nothing
     # to add) or the augmented PATH carrying this bin_dir.
-    assert Path(verdict["binary_path"]).name == "podman", verdict
+    assert Path(verdict["binary_path"]).stem == "podman", verdict
     assert (verdict["search_path"] is None
             or str(bin_dir) in verdict["search_path"]), verdict
 

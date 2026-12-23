@@ -181,7 +181,7 @@ class SafeAddBundleTests(unittest.TestCase):
         )
         # The recommended remediation is `source .claude/env`, not `./.env`.
         self.assertIn("source", entry.command_to_apply)
-        self.assertIn(".claude/env", entry.command_to_apply)
+        self.assertRegex(entry.command_to_apply, r"\.claude[/\\]+env")
         # Nothing is actually broken, so the deferral is informational, not a
         # warning (mirrors `safe_add_git_exclude_updated`).
         self.assertEqual(entry.severity, "info")

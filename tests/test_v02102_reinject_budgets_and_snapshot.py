@@ -54,7 +54,9 @@ TPLS = [LINUX, WINDOWS]
 BUDGETS = HOOKS / "_lib" / "reinject-budgets.txt"
 PWSH = shutil.which("pwsh") or "pwsh"
 HAVE_PWSH = shutil.which("pwsh") is not None
-_SHELLS = ["sh", pytest.param("ps1", marks=pytest.mark.skipif(
+_SHELLS = [pytest.param("sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")), pytest.param("ps1", marks=pytest.mark.skipif(
     not HAVE_PWSH, reason="pwsh not installed"))]
 MARKER = "[VCO: output cut at "
 DEFAULT_CAP = 9500

@@ -155,7 +155,7 @@ def test_rl_server_units_are_named_with_their_commands_and_left_alone(tmp_path):
     foreign = _unit(home, "rl-server-claude.service",
                     "/m/.venv/bin/python -m orchestrator.context.rl_server --port 11439")
     ours = _unit(home, "rl-server-vcodev.service",
-                 f"{root}/.venv/bin/python -m rl_server.rl_server --port 11442")
+                 f"{root.as_posix()}/.venv/bin/python -m rl_server.rl_server --port 11442")
     other = _unit(home, "vct-hub.service", "/x/vct-hub --foreground")
     before = {p: p.read_bytes() for p in (foreign, ours, other)}
     units = rl_legacy.find_rl_units(home=home, install_root=root, platform="linux")
@@ -201,7 +201,7 @@ def test_mixed_units_only_the_vco_one_gets_commands(tmp_path):
     home = tmp_path / "home"
     root = tmp_path / "vco"
     _unit(home, "rl-server-vcodev.service",
-          f"{root}/.venv/bin/python -m rl_server.rl_server --port 11442")
+          f"{root.as_posix()}/.venv/bin/python -m rl_server.rl_server --port 11442")
     _unit(home, "lab-rl.service", "/opt/lab/.venv/bin/python -m mylab.rl_server")
     units = rl_legacy.find_rl_units(home=home, install_root=root, platform="linux")
     findings = _run(doctor.DoctorResolvers(rl_units=lambda: units), tmp_path, "rl_server_units")
@@ -389,7 +389,7 @@ def test_foreign_interpreter_rows_are_named_and_own_rows_left_alone(tmp_path):
     assert [(r.project, r.mcp) for r in rows] == [("Beta", "weaviate-kg")]
     [finding] = _run(doctor.DoctorResolvers(foreign_mcp_rows=lambda: rows), tmp_path,
                      "mcp_rows_foreign_interpreter")
-    assert finding.is_problem and "/w/Beta/.claude/settings.json" in finding.command
+    assert finding.is_problem and str(Path("/w/Beta/.claude/settings.json")) in finding.command
     assert db.read_bytes() == before
 
 

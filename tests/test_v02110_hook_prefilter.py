@@ -28,6 +28,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -329,7 +330,9 @@ def test_committed_table_is_lf_and_gitattributes_pins_it():
 
 
 @pytest.mark.parametrize("flavour", [
-    pytest.param("sh", id="sh"),
+    pytest.param("sh", id="sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")),
     pytest.param("ps1", id="ps1", marks=pytest.mark.skipif(
         PWSH is None, reason="pwsh not installed: .ps1 reader not run")),
 ])

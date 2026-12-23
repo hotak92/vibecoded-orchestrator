@@ -64,20 +64,20 @@ JSON
 cp "$SANDBOX/launcher/dist/linux-x64/metadata.json" \
    "$SANDBOX/launcher/dist/macos-arm64/metadata.json"
 
-LINUX_CANDS="$(launcher_metadata_candidates "$SANDBOX" linux)"
-if ! printf '%s' "$LINUX_CANDS" | grep -q "$SANDBOX/launcher/dist/linux-x64/vct-launcher$"; then
+LINUX_CANDS="$(launcher_metadata_candidates "$SANDBOX" linux | tr '\\' /)"
+if ! printf '%s' "$LINUX_CANDS" | grep -q "/launcher/dist/linux-x64/vct-launcher$"; then
     echo "FAIL: Linux candidates missing flat vct-launcher path"
     echo "  Got: $LINUX_CANDS"
     exit 1
 fi
-if ! printf '%s' "$LINUX_CANDS" | grep -q "$SANDBOX/launcher/dist/linux-x64/vct-launcher.bin"; then
+if ! printf '%s' "$LINUX_CANDS" | grep -q "/launcher/dist/linux-x64/vct-launcher.bin"; then
     echo "FAIL: Linux candidates missing vct-launcher.bin path"
     echo "  Got: $LINUX_CANDS"
     exit 1
 fi
 
 MAC_CANDS="$(launcher_metadata_candidates "$SANDBOX" macos)"
-if ! printf '%s' "$MAC_CANDS" | grep -q "$SANDBOX/launcher/dist/macos-arm64/vct-launcher$"; then
+if ! printf '%s' "$MAC_CANDS" | grep -q "/launcher/dist/macos-arm64/vct-launcher$"; then
     echo "FAIL: macOS candidates missing flat path"
     echo "  Got: $MAC_CANDS"
     exit 1

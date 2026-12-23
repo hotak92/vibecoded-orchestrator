@@ -86,7 +86,8 @@ class BundleBackfillTests(unittest.TestCase):
     def setUp(self):
         from tests.test_install_bundle import _make_fake_orchestrator
 
-        self.tmp = Path(tempfile.mkdtemp(prefix="vct-envroot-"))
+        # resolved: Windows may give the temp folder in its short form (RUNNER~1)
+        self.tmp = Path(tempfile.mkdtemp(prefix="vct-envroot-")).resolve()
         self.orch = self.tmp / "orchestrator"
         self.proj = self.tmp / "project"
         self.orch.mkdir()
@@ -183,7 +184,7 @@ class BundleBackfillTests(unittest.TestCase):
             self.assertFalse(in_portable, f"{key} leaked into the committable settings.json env")
             in_local = key in local_env
             self.assertTrue(in_local, f"{key} missing from settings.local.json env")
-        self.assertEqual(local_env["VCT_ORCHESTRATOR_ROOT"], str(self.orch))
+        self.assertEqual(Path(local_env["VCT_ORCHESTRATOR_ROOT"]), self.orch)
 
 
 class CallerRootStillWinsTests(unittest.TestCase):

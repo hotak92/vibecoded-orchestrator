@@ -87,7 +87,7 @@ def _fake_orchestrator(root: Path, stems=("vct-hub",), body: str = "#!/bin/sh\ne
     slot.mkdir(parents=True, exist_ok=True)
     out = {}
     for stem in stems:
-        exe = slot / stem
+        exe = slot / (stem + (".exe" if os.name == "nt" else ""))
         exe.write_text(body, encoding="utf-8")
         exe.chmod(0o755)
         out[stem] = exe

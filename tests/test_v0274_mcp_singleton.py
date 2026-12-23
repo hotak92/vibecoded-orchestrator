@@ -307,8 +307,8 @@ def test_backstop_raises_on_drift(srv, monkeypatch, tmp_path):
         srv._assert_workspace_unchanged("hybrid_search")
     msg = str(ei.value)
     # Names BOTH paths + the restart remediation.
-    assert str(ws_load.resolve()) in msg
-    assert str(ws_live.resolve()) in msg
+    assert repr(str(ws_load.resolve())) in msg
+    assert repr(str(ws_live.resolve())) in msg
     assert "RESTART" in msg or "restart" in msg
 
 

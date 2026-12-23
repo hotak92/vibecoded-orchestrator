@@ -35,6 +35,7 @@ import asyncio
 import sys
 import tempfile
 import unittest
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -100,8 +101,9 @@ class ResolveClaudeSessionDirTest(unittest.TestCase):
             # fake ~/.claude/projects/<correct-slug>/ directory so the
             # helper's `.exists()` check passes.
             fake_home = Path(td)
-            workspace = Path("/home/user/code/project_a")
-            expected_slug = "-home-user-code-project-a"
+            workspace = Path("/home/user/code/project_a").resolve()  # C:\\home on Windows
+            expected_slug = re.sub(r"[^A-Za-z0-9]", "-", str(workspace))
+            assert expected_slug.endswith("-home-user-code-project-a")
             (fake_home / ".claude" / "projects" / expected_slug).mkdir(
                 parents=True
             )
@@ -146,8 +148,8 @@ class ResolveClaudeSessionDirTest(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory() as td:
             fake_home = Path(td)
-            workspace = Path("/home/user/Some_Workspace")
-            expected_slug = "-home-user-Some-Workspace"
+            workspace = Path("/home/user/Some_Workspace").resolve()
+            expected_slug = re.sub(r"[^A-Za-z0-9]", "-", str(workspace))
             (fake_home / ".claude" / "projects" / expected_slug).mkdir(
                 parents=True
             )

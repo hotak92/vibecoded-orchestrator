@@ -305,7 +305,7 @@ def test_prebash_withholds_a_body_outside_knowledge_and_docs() -> None:
     target, snippet = prebash_query_parts(
         "cat > .env <<'EOF'\nSOMEVALUE=1\nEOF", project_root="/proj"
     )
-    assert target == "/proj/.env"
+    assert Path(target) == Path("/proj/.env").absolute()
     assert snippet == ""
 
 

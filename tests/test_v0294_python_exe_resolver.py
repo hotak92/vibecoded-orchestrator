@@ -31,6 +31,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from vco_lib import python_exe as px  # noqa: E402
+from tests.common.windows_shell import startable  # noqa: E402
 
 _LADDER_ENV = (px.VENV_ENV_VAR, *px.INSTALL_ROOT_ENV_VARS)
 
@@ -324,6 +325,7 @@ class Preflight(_LadderBase):
             encoding="utf-8",
         )
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        fake = startable(fake)
         ok, detail = px.preflight(fake, use_cache=False)
         self.assertFalse(ok)
         self.assertIn("weaviate", detail)

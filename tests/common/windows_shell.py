@@ -150,6 +150,20 @@ def native_path(text: str) -> str:
     return msys_drive_path_to_windows(text) or text.replace("/", "\\")
 
 
+def git_bash_path(path: "str | os.PathLike[str]") -> str:
+    """``path`` as a shell script writes an absolute path: ``/c/Users/u`` on
+    Windows, unchanged elsewhere. For text a test puts INTO a script."""
+    text = os.fspath(path)
+    if not WINDOWS or text[1:2] != ":":
+        return text
+    return f"/{text[0].lower()}{text[2:]}".replace("\\", "/")
+
+
+def startable(script: Path) -> Path:
+    """What a program other than a shell starts for the ``#!`` file ``script``."""
+    return add_windows_twin(script) if WINDOWS else script
+
+
 def _keep_path_order(env: Mapping[str, str], inherited: "frozenset[str]") -> "dict[str, str]":
     """``env`` in which Git Bash finds first what the test put first on ``PATH``."""
     path = next((v for k, v in env.items() if k.upper() == "PATH"), "")
@@ -279,7 +293,13 @@ def _write_relay(exe: Path, *command: str) -> Path:
         # stars of its arguments ({{.State.Pid}} arrived as .State.Pid).
         archive.writestr("__main__.py", "import os, subprocess, sys\n"
                          "os.environ['MSYS'] = (os.environ.get('MSYS', '') + ' noglob').strip()\n"
-                         f"sys.exit(subprocess.call([*{command!r}, *sys.argv[1:]]))\n")
+                         f"command = {command!r}\n"
+                         # The one program a fake interpreter does not stand in
+                         # for: it starts a hook's background programs, and the
+                         # fake must see THOSE.
+                         "if sys.argv[1:2] == ['-I'] and 'windowless_spawn.py' in sys.argv[2]:\n"
+                         f"    command = ({sys.executable!r},)\n"
+                         "sys.exit(subprocess.call([*command, *sys.argv[1:]]))\n")
     exe.write_bytes(_console_launcher() + f'#!"{sys.executable}"\n'.encode("utf-8")
                     + packed.getvalue())
     return exe

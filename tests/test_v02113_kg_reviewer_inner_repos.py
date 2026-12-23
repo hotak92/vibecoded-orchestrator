@@ -140,7 +140,7 @@ def test_a_commit_in_an_inner_repository_is_found(proj, shape, quiet):
     assert quiet == (out == "")
     command, cwd = {
         "cd": (f"cd {APP} && git commit -m x", proj),
-        "-C": (f"git -C {app} commit -m x", proj),
+        "-C": (f"git -C {app.as_posix()} commit -m x", proj),
         "session cwd": ("git commit -m x", app),
         # the harness may report the directory the command ENDED in
         "after the cd": (f"cd {APP} && git commit -m x", app)}[shape]
@@ -179,7 +179,7 @@ def test_several_commits_of_one_command_are_all_covered(proj):
     outs = [_commit(app, "b.py"), _commit(app, "c.py"), _commit(lib, "d.py")]
     first, second = _git(app, "rev-parse", "HEAD~1"), _head(app)
     got, lines = _take(proj, f"cd {APP} && git commit && git commit; "
-                             f"git -C {lib} commit", "\n".join(outs))
+                             f"git -C {lib.as_posix()} commit", "\n".join(outs))
     assert got == ("Code/lib", _head(lib)) and lines == []
     assert [(i.repo, i.sha) for i in q.peek(proj) or []] == [(APP, first), (APP, second)]
 
@@ -195,7 +195,7 @@ def test_a_commit_outside_the_project_is_one_log_line(proj, tmp_path, command, c
         _git(r, "init", "-q")
     where = outside if "outside" in command else scratch
     out = _commit(where, "a.py")
-    got, lines = _take(proj, command.format(outside=outside, scratch=scratch), out)
+    got, lines = _take(proj, command.format(outside=outside.as_posix(), scratch=scratch.as_posix()), out)
     assert got is None and len(lines) == 1 and "outside this project" in lines[0]
     assert not list((proj / ".claude").glob("logs/.last_reviewed_commit*"))
 
@@ -222,9 +222,9 @@ def test_a_worktree_commit_waits_for_its_merge(proj, tmp_path, of, named):
     main = proj / of if of else proj
     wt = tmp_path / "lane"
     _git(main, "worktree", "add", "-q", "-b", "lane", str(wt))
-    assert _take(proj, f"git -C {main} commit", "")[0] == (of, _head(main))
+    assert _take(proj, f"git -C {main.as_posix()} commit", "")[0] == (of, _head(main))
     out = _commit(wt, "new.py")
-    command = f"cd {wt} && git commit" if named else 'cd "$W" && git commit'
+    command = f"cd {wt.as_posix()} && git commit" if named else 'cd "$W" && git commit'
     cwd = proj if named else main
     assert _take(proj, command, out, cwd) == (None, [])
     # merged: the next worktree commit finds main's HEAD moved

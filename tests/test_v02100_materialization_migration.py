@@ -144,7 +144,8 @@ class TestAgentsMigrate:
         res = _bundle(project, orch, update=True)
         assert AGENT_REL in res["actions"]["overwrite"], res["actions"]
         text = (project / AGENT_REL).read_text(encoding="utf-8")
-        assert str(materialize.venv_python_path(orch)) in text
+        # the frontmatter doubles a backslash, the body does not
+        assert str(materialize.venv_python_path(orch)) in text.replace("\\\\", "\\")
         assert "claude_mcp_servers/.venv" not in text
         assert _backups(project) == []
         assert "bundle_user_modified_preserved" not in _cids(project)

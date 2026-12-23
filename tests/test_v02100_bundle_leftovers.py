@@ -308,7 +308,7 @@ class LeftoverPolicyTests(_Base):
 
     def test_tarball_install_is_a_noop_with_one_log_line(self):
         self._install(update_mode=False)
-        shutil.rmtree(self.orch / ".git")
+        (self.orch / ".git").rename(self.orch / "not-git")  # git's files are read-only on Windows
         stray = self.proj / ".claude/hooks/old.sh"
         stray.write_text("#!/bin/sh\necho v1\n", encoding="utf-8")
         logs = []

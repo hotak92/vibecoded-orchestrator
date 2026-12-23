@@ -785,7 +785,8 @@ _resolve_vco_python() {
         cur=$(dirname "$cur")
     done
     # 5. PATH fallback.
-    if command -v python3 >/dev/null 2>&1; then
+    # Run it: on Windows `python3` is usually the Microsoft Store placeholder.
+    if python3 -c 'pass' >/dev/null 2>&1; then
         printf 'python3'; return 0
     fi
     printf ''

@@ -61,7 +61,30 @@ def test_the_printed_migration_command_is_a_windows_one_on_windows(on_windows):
         assert '--name "My Project"' in line and '--project-folder "C:/VCO/p"' in line
 
 
-def test_a_quoted_path_keeps_its_form_off_windows():
+def test_a_command_line_keeps_its_paths_in_git_bash(on_windows):
+    line = remedy_shell.command_line([r"C:\VCO\.venv\python.exe", "-m", "x",
+                                      "--folder", PureWindowsPath(r"C:\my proj\p"), r"a\b"])
+    assert line == 'C:/VCO/.venv/python.exe -m x --folder "C:/my proj/p" a\\b'
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the three shells of Windows")
+@pytest.mark.parametrize("shell", ["cmd", "powershell", "bash"])
+def test_a_printed_command_line_runs_in_each_windows_shell(shell, tmp_path):
+    folder = tmp_path / "my project"
+    folder.mkdir()
+    probe = tmp_path / "probe.py"
+    probe.write_text("import sys\nprint(sys.argv[1])\n", encoding="utf-8")
+    line = remedy_shell.command_line([sys.executable, probe, folder])
+    argv = {"cmd": f"cmd.exe /d /c {line}",
+            "powershell": ["powershell.exe", "-NoProfile", "-Command", line],
+            "bash": ["bash", "-c", line]}[shell]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert Path(done.stdout.strip()) == folder
+
+
+def test_a_quoted_path_keeps_its_form_off_windows(monkeypatch):
+    monkeypatch.setattr(remedy_shell, "is_windows", lambda: False)
     assert remedy_shell.quoted(PurePosixPath("/a b/c")) == "'/a b/c'"
 
 
