@@ -142,6 +142,7 @@ _ct.harden_stdio()
 # insert above, hence the E402 waivers.
 from vco_lib.atomic import atomic_copy_file as _atomic_copy_file, atomic_write_text as _atomic_write_text  # noqa: E402
 from vco_lib.child_process import run_child_logged  # noqa: E402
+from vco_lib.service_probe_http import open_url  # noqa: E402  (stdlib-only)
 from vco_lib import launcher_db_reader as _launcher_db_reader  # noqa: E402
 from vco_lib import launcher_db_writer as _launcher_db_writer  # noqa: E402
 from vco_lib import project_init as _project_init  # noqa: E402
@@ -7176,7 +7177,7 @@ def _apply_deferred_entries(
                 print(f"  [try]  {cid}: probing reachability (read-only; "
                       "--apply-deferred also starts the container) ...")
             try:
-                urllib.request.urlopen(
+                open_url(
                     f"{weaviate_url}/v1/.well-known/ready", timeout=5
                 )
                 print(f"  [ok]   {cid}: Weaviate is now reachable. Marking resolved.")
@@ -7241,7 +7242,7 @@ def _apply_deferred_entries(
                     )
                 weaviate_url = _wh.weaviate_url_default()
                 schema_url = f"{weaviate_url}/v1/schema/{collection_name}"
-                with urllib.request.urlopen(schema_url, timeout=10) as resp:
+                with open_url(schema_url, timeout=10) as resp:
                     schema = json.loads(resp.read())
                 vector_configs = schema.get("vectorConfig") or {}
                 if slot_name in vector_configs:
@@ -7283,7 +7284,7 @@ def _apply_deferred_entries(
                         f"VibeCodedOrchestrator_Development"
                     )
                     try:
-                        with urllib.request.urlopen(schema_url, timeout=5) as resp:
+                        with open_url(schema_url, timeout=5) as resp:
                             resp.read()  # exists
                     except urllib.error.HTTPError as e:
                         if e.code == 404:
@@ -7311,7 +7312,7 @@ def _apply_deferred_entries(
                         continue
                     # Confirmed empty + still exists. Safe to drop.
                     del_req = urllib.request.Request(schema_url, method="DELETE")
-                    urllib.request.urlopen(del_req, timeout=10)
+                    open_url(del_req, timeout=10)
                     from vco_lib.weaviate_case_history import record_deleted  # v0.2.106
                     record_deleted("VibeCodedOrchestrator_Development", weaviate_url)
                     print(f"  [ok]   {cid}: collection dropped. Marking resolved.")
@@ -11860,7 +11861,7 @@ def _probe_dual_ollama_instances(
                 f"http://127.0.0.1:{port}/api/tags",
                 method="GET",
             )
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with open_url(req, timeout=timeout_s) as resp:
                 # Drain a few bytes so the socket closes cleanly. We
                 # don't care about the body — any 2xx response means
                 # there's a live Ollama on this port.
@@ -14507,7 +14508,7 @@ def _emit_lowercase_codegraph_cleanup_deferrals(
 
     # Read live schema (soft-fail on transport errors).
     try:
-        resp = urllib.request.urlopen(
+        resp = open_url(
             f"{weaviate_url}/v1/schema", timeout=8,
         )
         schema = json.loads(resp.read())
@@ -14639,7 +14640,7 @@ def _emit_orchestrator_root_schema_deferrals(
 
     # Fetch current schema to probe both conditions.
     try:
-        resp = urllib.request.urlopen(  # noqa: S310 (localhost only)
+        resp = open_url(  # noqa: S310 (localhost only)
             f"{weaviate_url}/v1/schema", timeout=5,
         )
         schema = json.loads(resp.read())
@@ -15108,7 +15109,7 @@ def _self_heal_kg_bindings_on_update(
     # rather than touching the DB blindly.
     weaviate_url = _wh.weaviate_url_default()
     try:
-        resp = urllib.request.urlopen(  # noqa: S310 (localhost only)
+        resp = open_url(  # noqa: S310 (localhost only)
             f"{weaviate_url}/v1/schema", timeout=5,
         )
         schema = json.loads(resp.read())

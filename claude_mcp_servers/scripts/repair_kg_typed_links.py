@@ -55,7 +55,9 @@ from vco_lib.log_setup import configure_logging
 # the canonical port) has ONE home. A CALL, not a mirror: the
 # `vco_lib.log_setup` import above is bare for the reason stated there, so
 # vco_lib is already a hard requirement of this script.
-from vco_lib.loopback_address import connect_host
+from vco_lib.loopback_address import connect_host  # noqa: E402
+from vco_lib.service_probe_http import proxies_for  # noqa: E402
+from vco_lib.weaviate_helpers import direct_grpc_config
 from vco_lib.weaviate_helpers import weaviate_url_default
 
 configure_logging(format="%(levelname)s %(message)s")
@@ -137,6 +139,7 @@ def _graphql_post(query: str) -> dict:
         f"{WEAVIATE_URL}/v1/graphql",
         json={"query": query},
         timeout=30,
+        proxies=proxies_for(WEAVIATE_URL),
     )
     resp.raise_for_status()
     return resp.json()
@@ -319,6 +322,7 @@ def main() -> int:
             host=connect_host("localhost", http_port),
             port=http_port,
             grpc_port=GRPC_PORT,
+            additional_config=direct_grpc_config("localhost"),
         )
     except Exception as exc:
         logger.error("Could not connect to Weaviate: %s", exc)

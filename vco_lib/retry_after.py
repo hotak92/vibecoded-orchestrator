@@ -519,11 +519,14 @@ def post_code_embed(
     """
     import requests
 
+    from vco_lib.service_probe_http import proxies_for
+
     def _post():
         resp = requests.post(
             f"{code_embed_url}/api/embeddings",
             json={"model": "", "prompt": text},
             timeout=timeout,
+            proxies=proxies_for(code_embed_url),
         )
         if resp.status_code != 200:
             raise RuntimeError(

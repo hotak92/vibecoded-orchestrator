@@ -599,10 +599,12 @@ def _probe_quarantine() -> Dict[str, Any]:
         }
     import urllib.request
 
+    from vco_lib.service_probe_http import open_url
+
     url = f"http://127.0.0.1:{port}/api/v1/rl/events/count?quarantined=true"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
     try:
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
+        with open_url(req, timeout=2.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         count = int(data.get("count", 0) or 0)
     except Exception as exc:  # noqa: BLE001

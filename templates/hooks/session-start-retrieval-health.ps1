@@ -86,7 +86,7 @@ def _aggregate(class_name):
             method="POST",
         )
         # This machine is never asked through a proxy (stdlib mirror of
-        # vco_lib/loopback_proxy.py).
+        # vco_lib/service_probe_http.py).
         host = urllib.parse.urlsplit(WEAVIATE_URL).hostname or ""
         direct = re.fullmatch(r"localhost|127(\.\d+){3}|::1", host) is not None
         handlers = [urllib.request.ProxyHandler({})] if direct else []

@@ -34,7 +34,7 @@ $WeaviateUrl = if ($env:WEAVIATE_URL) { $env:WEAVIATE_URL } elseif ($env:WEAVIAT
 
 # Weaviate on this machine is never asked through a proxy (an empty WebProxy
 # means "direct", in PowerShell 5.1 too); one the user runs elsewhere keeps the
-# system's (vco_lib/loopback_proxy.py has the rule).
+# system's (vco_lib/service_probe_http.py has the rule).
 $Web = @{}
 if (([Uri]$WeaviateUrl).IsLoopback) {
     $Web.WebSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession -Property @{ Proxy = (New-Object System.Net.WebProxy) }

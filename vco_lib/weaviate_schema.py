@@ -505,6 +505,7 @@ def _existing_slot_dim(
     import os
 
     from vco_lib.loopback_address import connect_host
+    from vco_lib.weaviate_helpers import direct_grpc_config
 
     grpc_port = int(os.environ.get("GRPC_PORT", "50052"))
     try:
@@ -516,6 +517,7 @@ def _existing_slot_dim(
             grpc_port=grpc_port,
             grpc_secure=False,
             skip_init_checks=True,
+            additional_config=direct_grpc_config(host),
         )
     except Exception:
         return None

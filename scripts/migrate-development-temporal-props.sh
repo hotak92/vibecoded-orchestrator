@@ -38,7 +38,7 @@ set -uo pipefail
 WEAVIATE_URL="${WEAVIATE_URL:-http://127.0.0.1:${WEAVIATE_PORT:-8081}}"
 
 # Weaviate on this machine is never asked through a proxy; one the user runs
-# elsewhere keeps the environment's (vco_lib/loopback_proxy.py has the rule).
+# elsewhere keeps the environment's (vco_lib/service_probe_http.py has the rule).
 curl() {
     if [[ "$WEAVIATE_URL" =~ ^https?://(localhost|127(\.[0-9]+){3}|\[::1\])([:/]|$) ]]; then
         command curl --noproxy '*' "$@"

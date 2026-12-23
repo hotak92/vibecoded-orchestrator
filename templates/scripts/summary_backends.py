@@ -2134,7 +2134,9 @@ def _codegraph_walk_active() -> bool:
             or os.getenv("CODE_EMBED_URL")
             or "http://127.0.0.1:11440").rstrip("/")
     try:
-        with urllib.request.urlopen(f"{base}/health", timeout=3) as resp:
+        from vco_lib.service_probe_http import open_url  # noqa: PLC0415
+
+        with open_url(f"{base}/health", timeout=3) as resp:
             health = json.loads(resp.read().decode("utf-8") or "{}")
         if health.get("in_flight") or health.get("inference_busy"):
             return True

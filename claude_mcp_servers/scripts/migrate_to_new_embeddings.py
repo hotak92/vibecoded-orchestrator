@@ -58,7 +58,9 @@ from vco_lib.log_setup import configure_logging
 # the canonical port) has ONE home. A CALL, not a mirror: the
 # `vco_lib.log_setup` import above is bare for the reason stated there, so
 # vco_lib is already a hard requirement of this script.
-from vco_lib.loopback_address import connect_host
+from vco_lib.loopback_address import connect_host  # noqa: E402
+from vco_lib.service_probe_http import proxies_for, service_session  # noqa: E402
+from vco_lib.weaviate_helpers import direct_grpc_config
 from vco_lib.weaviate_helpers import weaviate_url_default
 # v0.2.107 (CG-2): every whole-class read goes through the shared cursor. A
 # class that lists nothing while it is not confirmed empty raises - so a
@@ -127,7 +129,7 @@ def _fallback_embed(model: str, text: str, *, timeout: float) -> list[float]:
     """
     from vco_lib.embedding_providers.local_models import OllamaAdapter
 
-    with requests.Session() as session:
+    with service_session() as session:
         return OllamaAdapter(OLLAMA_URL, session, timeout=timeout).embed(model, text)
 
 
@@ -201,10 +203,12 @@ def get_client() -> weaviate.WeaviateClient:
     except Exception:
         pass
     port = int(WEAVIATE_URL.split(":")[-1])
+    host = connect_host(WEAVIATE_URL.replace("http://", "").split(":")[0], port)
     client = weaviate.connect_to_local(
-        host=connect_host(WEAVIATE_URL.replace("http://", "").split(":")[0], port),
+        host=host,
         port=port,
         grpc_port=GRPC_PORT,
+        additional_config=direct_grpc_config(host),
     )
     return client
 
@@ -275,6 +279,7 @@ def get_code_embedding(text: str) -> list[float] | None:
             f"{CODE_EMBED_SERVICE_URL}/api/embeddings",
             json={"model": "", "prompt": text},
             timeout=60,
+            proxies=proxies_for(CODE_EMBED_SERVICE_URL),
         )
         if resp.status_code == 200:
             return resp.json()["embedding"]
@@ -526,7 +531,8 @@ def main():
             sys.exit(1)
 
         try:
-            resp = requests.get(f"{CODE_EMBED_SERVICE_URL}/health", timeout=10)
+            resp = requests.get(f"{CODE_EMBED_SERVICE_URL}/health", timeout=10,
+                                proxies=proxies_for(CODE_EMBED_SERVICE_URL))
             if resp.status_code == 200:
                 logger.info("Code embedding service reachable: %s", resp.json())
             else:

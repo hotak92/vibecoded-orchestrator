@@ -74,6 +74,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from vco_lib.deferral_report import DeferralEntry
 from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
+from vco_lib.service_probe_http import open_url
 
 __all__ = [
     "CID_BACKUP_KEPT",
@@ -127,7 +128,7 @@ def _default_http(method: str, url: str, body: Optional[dict], timeout: float) -
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={"content-type": "application/json"} if data else {})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — a local URL
+        with open_url(req, timeout=timeout) as resp:  # noqa: S310 — a local URL
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read() or b""

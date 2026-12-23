@@ -104,6 +104,7 @@ from vco_lib.native_lifecycle_timing import (
     NATIVE_ACTION_CLIENT_TIMEOUT_S,
 )
 from vco_lib.paths import vct_root_dir
+from vco_lib.service_probe_http import service_session
 
 
 # ─── Resolver protocol version (v0.2.22 Item #2) ──────────────────────
@@ -1275,7 +1276,7 @@ def _http_session() -> requests.Session:
     if _session is None:
         with _session_lock:
             if _session is None:
-                sess = requests.Session()
+                sess: requests.Session = service_session()
                 adapter = requests.adapters.HTTPAdapter(
                     pool_connections=1, pool_maxsize=2
                 )

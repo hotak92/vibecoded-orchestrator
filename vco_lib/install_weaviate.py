@@ -39,6 +39,7 @@ from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence
+from vco_lib.service_probe_http import open_url
 
 
 def _weaviate_url_default() -> str:
@@ -1015,7 +1016,7 @@ def wait_for_weaviate_ready(
     last_progress = time.monotonic()
     while time.monotonic() < deadline:
         try:
-            resp = urllib.request.urlopen(ready_url, timeout=probe_timeout_s)
+            resp = open_url(ready_url, timeout=probe_timeout_s)
             try:
                 status = getattr(resp, "status", None)
                 if status == 200 or (status is None and resp.getcode() == 200):
@@ -1773,7 +1774,6 @@ def detect_legacy_shared_kg_class(deferral_report, *, log_event=None) -> None:
     ``log_event`` is install.py's ``_log_install_event`` (optional).
     """
     import json
-    import urllib.request
 
     from vco_lib.deferral_report import DeferralEntry
 
@@ -1783,7 +1783,7 @@ def detect_legacy_shared_kg_class(deferral_report, *, log_event=None) -> None:
     # home (`weaviate_helpers.weaviate_url_default`), never re-spelled here.
     weaviate_url = _weaviate_url_default()
     try:
-        resp = urllib.request.urlopen(  # noqa: S310 (localhost only)
+        resp = open_url(  # noqa: S310 (localhost only)
             f"{weaviate_url}/v1/schema", timeout=5,
         )
         schema = json.loads(resp.read())

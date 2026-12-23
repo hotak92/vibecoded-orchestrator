@@ -672,12 +672,14 @@ def _connect_weaviate():
         except Exception:
             pass
         from vco_lib.loopback_address import connect_host
+        from vco_lib.weaviate_helpers import direct_grpc_config
 
         url = urlparse(weaviate_url_default())
         return weaviate.connect_to_local(
             host=connect_host(url.hostname or "localhost", url.port or 8081),
             port=url.port or 8081,
             grpc_port=int(os.getenv("GRPC_PORT", "50052")),
+            additional_config=direct_grpc_config(url.hostname or "localhost"),
         )
     except Exception as exc:  # noqa: BLE001 — soft-fail, exit 0 at call site
         log(f"  code-summary: Weaviate unreachable: {exc}")

@@ -64,7 +64,6 @@ import shlex
 import subprocess
 import sys
 import time
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -74,6 +73,7 @@ from typing import TYPE_CHECKING, Any, Optional
 # of a healthy install, and a fallback here would re-create the exact silent
 # degrade this module was fixed to stop doing.
 from vco_lib import python_exe as _python_exe
+from vco_lib.service_probe_http import open_url
 from vco_lib.env_values import env_float
 
 # v0.2.96 (WP-3): the image-freshness verdict tokens this module's gates
@@ -2649,7 +2649,7 @@ def code_embed_service_healthy(
     base = service_base_url(code_embed_url)
     health = base if base.endswith("/health") else f"{base}/health"
     try:
-        resp = urllib.request.urlopen(health, timeout=timeout)
+        resp = open_url(health, timeout=timeout)
         return resp.status < 400
     except Exception:  # noqa: BLE001 — unreachable service → not healthy
         return False
@@ -3649,7 +3649,7 @@ def _hub_post_codegraph_build(project_name: str, payload: dict,
                 "Content-Type": "application/json",
             },
         )
-        return urllib.request.urlopen(req, timeout=3.0)
+        return open_url(req, timeout=3.0)
 
     try:
         return _post(token)

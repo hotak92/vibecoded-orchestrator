@@ -648,12 +648,16 @@ def get_chunks_from_weaviate(title: str, file_path: str = "") -> list[tuple[int,
             disable_weaviate_client_pypi_check()
         except Exception:
             pass
+        additional_config = None
         try:
             from vco_lib.loopback_address import connect_host
+            from vco_lib.weaviate_helpers import direct_grpc_config
+            additional_config = direct_grpc_config(weaviate_host)
             weaviate_host = connect_host(weaviate_host, weaviate_port)
         except ImportError:
             pass
-        client = weaviate.connect_to_local(host=weaviate_host, port=weaviate_port, grpc_port=weaviate_grpc)
+        client = weaviate.connect_to_local(host=weaviate_host, port=weaviate_port, grpc_port=weaviate_grpc,
+                                           additional_config=additional_config)
         coll = client.collections.get(kg_collection)
         chunk_filter = Filter.by_property("title").equal(title)
         if file_path:

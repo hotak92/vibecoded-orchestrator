@@ -254,6 +254,7 @@ def gateway_catalogue(
     ruling says "only those the local model gateway can actually serve".
     """
     try:
+        from vco_lib.service_probe_http import open_url
         from vco_lib.vscode_settings import resolve_gateway_ports
         ports = resolve_gateway_ports()
     except Exception:  # noqa: BLE001 — a missing vco_lib is "no gateway"
@@ -267,7 +268,7 @@ def gateway_catalogue(
         base = f"http://127.0.0.1:{port}"
         request = urllib.request.Request(f"{base}/v1/models", headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=timeout_s) as r:
+            with open_url(request, timeout=timeout_s) as r:
                 payload = json.load(r)
         except urllib.error.HTTPError as exc:
             # The gateway answered and refused: remember it, try the next
@@ -802,6 +803,9 @@ def _review_pass(args: argparse.Namespace, log: Callable[[str], None],
     env = dict(os.environ)
     if decision["base_url"]:
         env.update(_gateway_auth_env(decision["base_url"]))
+        from vco_lib.service_probe_http import add_loopback_to_no_proxy
+
+        add_loopback_to_no_proxy(env)  # the gateway is on this machine
     # v0.2.105: the run keeps no transcript (--no-session-persistence), so a
     # citation its hooks / MCP servers would stage can never be scored —
     # tell them not to stage one (their RL retrieval events still go out).

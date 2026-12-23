@@ -147,6 +147,7 @@ def post_secrets_to_hub(
     try:
         import requests
         from vco_lib.project_config import _discover_hub, HubUnreachable
+        from vco_lib.service_probe_http import proxies_for
     except ImportError as exc:
         raise RuntimeError(
             "V47-C: cannot migrate secrets — `requests` not importable; "
@@ -169,7 +170,8 @@ def post_secrets_to_hub(
         request_body["project_id"] = project_id
     body = json.dumps(request_body).encode("utf-8")
     try:
-        resp = requests.post(url, data=body, headers=headers, timeout=(2.0, 30.0))
+        resp = requests.post(url, data=body, headers=headers, timeout=(2.0, 30.0),
+                             proxies=proxies_for(url))
     except requests.RequestException as exc:
         raise RuntimeError(f"V47-C: POST {url} failed: {exc}") from exc
 

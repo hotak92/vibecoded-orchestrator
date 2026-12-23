@@ -10,8 +10,8 @@ the internet must still go to the proxy.
 """
 from __future__ import annotations
 
+import ast
 import http.server
-import json
 import os
 import shutil
 import socket
@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from tests.common.pwsh import PWSH_BASE_FLAGS
-from vco_lib.loopback_proxy import add_loopback_to_no_proxy
+from vco_lib.service_probe_http import add_loopback_to_no_proxy
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTSIDE = "internet.invalid"
@@ -41,26 +41,28 @@ _u.getproxies, _u.proxy_bypass = getproxies, proxy_bypass
 
 CLIENTS = {
     "urllib": """
+from vco_lib.service_probe_http import open_url
+def get(url): return open_url(url, timeout=10).status
+""",
+    "urllib_request_object": """
 import urllib.request
-def get(url): return urllib.request.urlopen(url, timeout=10).status
+from vco_lib.service_probe_http import open_url
+def get(url): return open_url(urllib.request.Request(url), timeout=10).status
 """,
-    "urllib_bound_before": """
-from urllib.request import urlopen
-import vco_lib
-def get(url): return urlopen(url, timeout=10).status
-""",
-    "requests": """
+    "requests_one_call": """
 import requests
-def get(url): return requests.get(url, timeout=10).status_code
+from vco_lib.service_probe_http import proxies_for
+def get(url): return requests.get(url, timeout=10, proxies=proxies_for(url)).status_code
+""",
+    "requests_one_session_for_both": """
+from vco_lib.service_probe_http import service_session
+session = service_session()
+def get(url): return session.get(url, timeout=10).status_code
 """,
     "httpx": """
 import httpx
-def get(url): return httpx.get(url, timeout=10).status_code
-""",
-    "httpx_imported_before": """
-import httpx
-import vco_lib
-def get(url): return httpx.get(url, timeout=10).status_code
+from vco_lib.service_probe_http import is_loopback_url
+def get(url): return httpx.get(url, timeout=10, trust_env=not is_loopback_url(url)).status_code
 """,
 }
 
@@ -70,7 +72,7 @@ class _Recorder(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802 - http.server's name
         self.server.seen.append(self.path)
-        body = b"{}"
+        body = b'{"version": "1.36.0", "href": ""}'  # enough for the weaviate client
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -124,8 +126,6 @@ def test_this_machine_goes_direct_and_the_internet_through_the_proxy(
     code = "import sys\n"
     if source == "windows_registry":
         code += REGISTRY.format(proxy=proxy.port)
-    if "before" not in client:
-        code += "import vco_lib\n"
     code += CLIENTS[client]
     for host in ("127.0.0.1", "localhost"):
         code += f"assert get('http://{host}:{service.port}/own') == 200\n"
@@ -141,7 +141,7 @@ def test_this_machine_goes_direct_and_the_internet_through_the_proxy(
 def test_aiohttp_goes_direct(servers) -> None:
     service, proxy = servers
     _python(f"""
-import vco_lib, asyncio, aiohttp
+import asyncio, aiohttp
 async def main():
     async with aiohttp.ClientSession() as session:
         async with session.get("http://127.0.0.1:{service.port}/own") as resp:
@@ -151,55 +151,62 @@ asyncio.run(main())
     assert (service.seen, proxy.seen) == (["/own"], [])
 
 
-def test_grpc_goes_direct(servers) -> None:
-    """The proxy must see no CONNECT; the listener must see a connection."""
-    _service, proxy = servers
-    pytest.importorskip("grpc")
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        listener.settimeout(60)
-        port = listener.getsockname()[1]
-        accepted: "list[bool]" = []
-
-        def accept() -> None:
-            try:
-                listener.accept()[0].close()
-                accepted.append(True)
-            except OSError:
-                pass
-
-        thread = threading.Thread(target=accept, daemon=True)
-        thread.start()
-        _python(f"""
-import vco_lib, grpc
-channel = grpc.insecure_channel("127.0.0.1:{port}")
-try:
-    grpc.channel_ready_future(channel).result(timeout=3)
-except grpc.FutureTimeoutError:
-    pass
-""", _env(proxy))
-        thread.join(5)
-    assert accepted and proxy.seen == []
+#: Connects with the weaviate client; the HTTP half asks ``service``, the gRPC
+#: half a listener that only counts connections.
+WEAVIATE = """
+import socket, threading, weaviate
+from vco_lib.weaviate_helpers import {imports}
+listener = socket.create_server(("127.0.0.1", 0)); port = listener.getsockname()[1]
+came = threading.Event()
+def accept():
+    listener.accept()[0].close(); came.set()
+threading.Thread(target=accept, daemon=True).start()
+def ask():
+    try:
+        client = {connect}
+        client.collections.get("Synthetic").query.fetch_objects(limit=1)
+    except Exception:
+        pass  # the stub is no Weaviate; only who was asked counts
+threading.Thread(target=ask, daemon=True).start()
+print("grpc direct:", came.wait(8), flush=True)
+import os; os._exit(0)  # the client would go on retrying the stub
+"""
+_ARGS = """http_host="127.0.0.1", http_port={port}, http_secure=False, grpc_host="127.0.0.1",
+        grpc_port=port, grpc_secure=False, skip_init_checks=True"""
 
 
-def test_the_weaviate_client_goes_direct(servers) -> None:
+def test_the_weaviate_client_goes_direct_http_and_grpc(servers) -> None:
     pytest.importorskip("weaviate")
     service, proxy = servers
-    _python(f"""
-import vco_lib, weaviate
-try:
-    weaviate.connect_to_custom(http_host="127.0.0.1", http_port={service.port}, http_secure=False,
-        grpc_host="127.0.0.1", grpc_port=9, grpc_secure=False)
-except Exception:
-    pass  # the stub is no Weaviate; only who was asked counts
-""", _env(proxy))
+    out = _python(WEAVIATE.format(
+        imports="connect_v4",
+        connect=f"connect_v4('http://127.0.0.1:{service.port}', grpc_port=port, skip_init_checks=True)",
+    ), _env(proxy))
     assert service.seen and proxy.seen == []
+    assert "grpc direct: True" in out
 
 
-def test_importing_vco_lib_imports_no_http_client() -> None:
-    out = _python("import vco_lib, sys\n"
-                  "print([m for m in ('urllib.request', 'requests', 'httpx') if m in sys.modules])",
-                  _env())
-    assert out.strip() == "[]"
+def test_without_the_option_grpc_does_ask_the_proxy(servers) -> None:
+    """Why ``direct_grpc_config`` exists: the client's HTTP half is direct on
+    its own (``trust_env`` is off), its gRPC half is not."""
+    pytest.importorskip("weaviate")
+    service, proxy = servers
+    out = _python(WEAVIATE.format(
+        imports="direct_grpc_config",
+        connect=f"weaviate.connect_to_custom({_ARGS.format(port=service.port)})",
+    ), _env(proxy))
+    assert service.seen and "grpc direct: False" in out
+    assert proxy.seen and not any("/v1/" in path for path in proxy.seen)
+
+
+def test_the_weaviate_client_is_left_alone_without_a_proxy_or_elsewhere(monkeypatch) -> None:
+    from vco_lib.weaviate_helpers import direct_grpc_config
+
+    for name in [n for n in os.environ if n.lower().endswith("_proxy")]:
+        monkeypatch.delenv(name)
+    assert direct_grpc_config("127.0.0.1") is None
+    monkeypatch.setenv("http_proxy", "http://proxy.invalid:1")
+    assert direct_grpc_config("weaviate.example") is None
 
 
 @pytest.mark.parametrize(("before", "no_proxy", "upper"), [
@@ -217,7 +224,9 @@ def test_only_a_proxy_in_force_adds_to_no_proxy(before, no_proxy, upper) -> None
     env = dict(before)
     add_loopback_to_no_proxy(env)
     assert (env.get("no_proxy"), env.get("NO_PROXY")) == (no_proxy, upper)
-    assert not add_loopback_to_no_proxy(env)  # nothing left to add
+    again = dict(env)
+    add_loopback_to_no_proxy(again)
+    assert again == env
 
 
 # ── the shell side ─────────────────────────────────────────────────────────
@@ -301,4 +310,101 @@ import urllib.request
 urllib.request.urlopen("http://127.0.0.1:{service.port}/own", timeout=10)
 """, _env(proxy))
     assert proxy.seen == [f"http://127.0.0.1:{service.port}/own"]
-    assert json.dumps(service.seen) == "[]"
+    assert service.seen == []
+
+
+# ── no new direct call ──────────────────────────────────────────────────────
+#: Every call that opens HTTP without the helpers of ``service_probe_http``, as
+#: ``file::function -> (call, why that is right)``. A new one fails the test below:
+#: use ``open_url`` / ``service_session`` / ``proxies_for``, or, when the target can
+#: never be a service on this machine, add it here with the reason.
+INTERNET = "always a host on the internet: the user's proxy is wanted"
+DIRECT_CALLS = {
+    "VCThelpers/license/validator.py::_remote_validate": ("urlopen", INTERNET),
+    "VCThelpers/telemetry/uploader.py::_post_json": ("urlopen", INTERNET),
+    "templates/scripts/summary_backends.py::_call_vendor": ("urlopen", INTERNET),
+    "templates/scripts/summary_backends.py::call_api": ("urlopen", INTERNET),
+    "templates/scripts/summary_backends.py::call_openai": ("urlopen", INTERNET),
+    "vco_lib/local_model_server/native.py::default_fetch": ("build_opener", INTERNET),
+    "vco_lib/local_model_server/provision.py::_download": ("urlopen", INTERNET),
+    "vco_lib/service_probe_http.py::<module>": ("build_opener", "the home itself"),
+    "vco_lib/service_probe_http.py::open_url": ("urlopen", "the home itself"),
+}
+#: The keyword that makes a call right where it stands.
+DECIDED_BY = {"requests": "proxies", "httpx": "trust_env", "weaviate": "additional_config"}
+#: The vco_lib-less fallback of a script whose normal path is ``connect_v4``.
+WEAVIATE_FALLBACKS = {"templates/scripts/search_knowledge.py::get_weaviate_client"}
+
+_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "request", "stream"}
+
+
+def _opens_http(name: str) -> "tuple[str, str] | None":
+    """``(library, function)`` when the dotted *name* opens HTTP by itself."""
+    head, _, last = name.rpartition(".")
+    if head == "urllib.request" and last in ("urlopen", "build_opener", "urlretrieve"):
+        return "urllib", last
+    if head in ("requests", "requests.sessions") and last in _VERBS | {"Session", "session"}:
+        return "requests", last
+    if head == "httpx" and last in _VERBS | {"Client", "AsyncClient"}:
+        return "httpx", last
+    if head == "weaviate" and last.startswith("connect_to"):
+        return "weaviate", last
+    return None
+
+
+def _http_calls(path: str, source: str) -> "list[tuple[str, str, str, int, set[str]]]":
+    tree = ast.parse(source)
+    names: "dict[str, str]" = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                names[a.asname or a.name.split(".")[0]] = a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            for a in node.names:
+                names[a.asname or a.name] = f"{node.module}.{a.name}"
+    found = []
+
+    def visit(node: ast.AST, where: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit(child, child.name)
+                continue
+            if isinstance(child, ast.Call):
+                parts, func = [], child.func
+                while isinstance(func, ast.Attribute):
+                    parts.append(func.attr)
+                    func = func.value
+                if isinstance(func, ast.Name) and func.id in names:
+                    hit = _opens_http(".".join([names[func.id], *reversed(parts)]))
+                    if hit:
+                        found.append((f"{path}::{where}", *hit, child.lineno,
+                                      {k.arg or "" for k in child.keywords}))
+            visit(child, where)
+
+    visit(tree, "<module>")
+    return found
+
+
+def test_every_http_call_goes_through_the_home_or_says_why_not() -> None:
+    files = subprocess.run(["git", "ls-files", "*.py"], cwd=str(ROOT), capture_output=True,
+                           text=True, check=True).stdout.split()
+    direct: "dict[str, str]" = {}
+    wrong = []
+    for path in files:
+        if path.startswith(("tests/", "docs/")) or "/tests/" in path:
+            continue
+        for key, library, call, line, keywords in _http_calls(
+                path, (ROOT / path).read_text(encoding="utf-8-sig")):
+            if library == "urllib":
+                direct[key] = call
+            elif DECIDED_BY[library] not in keywords and key not in WEAVIATE_FALLBACKS:
+                wrong.append(f"{path}:{line}: {library}.{call} without {DECIDED_BY[library]}=")
+    assert wrong == []
+    assert direct == {key: call for key, (call, _why) in DIRECT_CALLS.items()}
+
+
+def test_the_scan_sees_through_an_alias() -> None:
+    source = ("import urllib.request as ur\nfrom requests import get as g\n"
+              "def f():\n    ur.urlopen('x')\n    g('x')\n")
+    assert [(k, lib) for k, lib, *_ in _http_calls("m.py", source)] == [
+        ("m.py::f", "urllib"), ("m.py::f", "requests")]

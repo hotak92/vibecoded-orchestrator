@@ -130,6 +130,7 @@ if str(_VCO_LIB_PARENT) not in sys.path:
     sys.path.insert(0, str(_VCO_LIB_PARENT))
 
 from vco_lib.child_process import last_json_object  # noqa: E402
+from vco_lib.service_probe_http import open_url  # noqa: E402
 from vco_lib.embedding_service import (  # noqa: E402
     EmbeddingService,
     NoEmbeddingBackendError,
@@ -361,7 +362,7 @@ def _http_get_schema(collection: str, base_url: str) -> Optional[dict]:
     """
     url = f"{base_url}/v1/schema/{collection}"
     try:
-        with urllib.request.urlopen(url, timeout=10.0) as resp:
+        with open_url(url, timeout=10.0) as resp:
             if resp.status == 200:
                 return json.loads(resp.read().decode("utf-8"))
             return None
@@ -388,6 +389,7 @@ def _connect_weaviate(base_url: str) -> Any:
     import weaviate  # type: ignore[import-untyped]
 
     from vco_lib.loopback_address import connect_host
+    from vco_lib.weaviate_helpers import direct_grpc_config
 
     host = base_url.replace("http://", "").replace("https://", "").split(":")[0]
     try:
@@ -402,6 +404,7 @@ def _connect_weaviate(base_url: str) -> Any:
         grpc_port=_grpc_port(),
         grpc_secure=False,
         skip_init_checks=True,
+        additional_config=direct_grpc_config(host),
     )
 
 

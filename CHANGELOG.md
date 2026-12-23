@@ -79,8 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **VCO's own services are never asked through a proxy.** Behind a company proxy, a request to `127.0.0.1` could go to
   the proxy: the usual Windows exception "bypass for local addresses" and a `NO_PROXY=localhost` do not cover that
   address, so healthy services looked down. VCO's Python processes, hooks and scripts now always reach this machine
-  directly. Downloads, updates and licence checks use your proxy as before. Where a proxy variable is set, VCO adds this
-  machine's addresses to `NO_PROXY` for its own processes; your entries stay.
+  directly. Downloads, updates and licence checks use your proxy as before. Your `NO_PROXY` is not
+  changed.
 - **Windows: every call to VCO's own services was two seconds slower than it had to be.** VCO's addresses said
   `localhost`. Windows tries that name at `::1` first and takes two seconds to say that nothing listens there; the
   services listen on `127.0.0.1`. Searches, embeddings, the hooks' context lookups (some have only seven seconds) and
