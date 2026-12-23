@@ -19,8 +19,8 @@
 #     (0 = log every run, for a measurement). Written by the run itself.
 #   * "hook_no_end" -- a marker older than its budget plus 2 s: that run was
 #     killed by the harness (or crashed) before it could end. Written by the
-#     NEXT instrumented hook run on the machine, which claims the marker by
-#     deleting it (one line even when several runs sweep at once).
+#     NEXT instrumented hook run on the machine, which claims the marker
+#     first (one line even when several runs sweep at once).
 # Both carry the hook name, the OS, the running count (instrumented hook runs
 # alive at that moment, this one included) and, on Linux, the free RAM
 # (MemAvailable; null where reading it would cost a process start).
@@ -107,6 +107,22 @@ _vht_ts() {
     esac
 }
 
+# _vht_claim <marker> -- 0 for the one run that may log this stale marker (it
+# is gone then), 1 for every other. Creating a file that must not exist decides:
+# under Git Bash two runs can delete the same file and both are told it worked.
+_vht_claim() {
+    local claim="$1.claim" won=1
+    if ! ( set -C; : > "$claim" ) 2>/dev/null; then
+        # A run killed between its claim and its end must not block it for good.
+        [ -z "$(find "$claim" -mmin +10 2>/dev/null)" ] || rm -f "$claim" 2>/dev/null
+        return 1
+    fi
+    # Gone: another run was done with it before this one claimed it.
+    [ -f "$1" ] && rm "$1" 2>/dev/null && won=0
+    rm -f "$claim" 2>/dev/null
+    return "$won"
+}
+
 # vco_hook_timing_begin <hook-stem> <budget-seconds>
 vco_hook_timing_begin() {
     _VHT_MARKER=""
@@ -135,8 +151,7 @@ vco_hook_timing_begin() {
         case "$b$p$ms" in ''|*[!0-9]*) continue ;; esac
         age=$(( _VHT_T0 - ms ))
         if (( age > 10#$b * 1000 + 2000 )); then
-            # The delete is the claim: of two sweeping runs, one logs.
-            rm "$m" 2>/dev/null || continue
+            _vht_claim "$m" || continue
             _vht_log "{\"ts\":\"$(_vht_ts)\",\"event\":\"hook_no_end\",\"hook\":\"$h\",\"os\":\"$(_vht_os)\",\"age_ms\":$age,\"budget_s\":$(( 10#$b )),\"pid\":$(( 10#$p )),\"free_mb\":$(_vht_free_mb),\"running\":$running}"
         else
             running=$(( running + 1 ))
