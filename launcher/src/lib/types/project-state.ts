@@ -156,8 +156,9 @@ export interface KgCollectionAccess {
   counted_at: number | null;
   access: 'read' | 'write' | 'none' | string;
   is_shared: boolean;
-  /** The registered project this collection belongs to; null when it belongs
-   *  to none (the shared collection, or a class no project claims). */
+  /** The registered project this collection belongs to; null when no project
+   *  claims it. The shared collection carries the orchestrator root's id when
+   *  it is also the root's own notes (test `kind` to recognise it). */
   owner_project_id?: string | null;
   /** What the collection holds: a project's notes, its docs, its diagrams,
    *  the notes shared by every project, or something VCO cannot place. */

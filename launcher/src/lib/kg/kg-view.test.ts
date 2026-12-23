@@ -121,12 +121,25 @@ describe('dates', () => {
 });
 
 describe('defaultCollection', () => {
-  const col = (name: string, access: string, is_shared = false) => ({ name, access, is_shared, node_count: 1, counted_at: null });
-  it('prefers the writable non-shared collection, then any readable one', () => {
-    expect(defaultCollection([col('S', 'write', true), col('Own', 'write'), col('R', 'read')])).toBe('Own');
-    expect(defaultCollection([col('N', 'none'), col('R', 'read')])).toBe('R');
-    expect(defaultCollection([col('N', 'none')])).toBeNull();
-    expect(defaultCollection([])).toBeNull();
+  type Col = Parameters<typeof defaultCollection>[0][number];
+  const col = (name: string, over: Partial<Col> = {}): Col => ({
+    name, access: 'write', is_shared: false, node_count: 1, counted_at: null, owner_project_id: null, kind: 'other', ...over,
+  });
+  const shared = col('Shared_KnowledgeGraph', { is_shared: true, kind: 'shared', owner_project_id: 'root' });
+  const docs = col('My_shop_Development', { owner_project_id: 'p1', kind: 'docs' });
+  const notes = col('My_shop_KnowledgeGraph', { owner_project_id: 'p1', kind: 'knowledge' });
+
+  it('opens on the notes, not on the docs that sort before them', () => {
+    // The backend's order: shared first, then by name.
+    expect(defaultCollection([shared, docs, notes], 'p1')).toBe('My_shop_KnowledgeGraph');
+  });
+  it('never falls back to the shared notes, the docs or a granted collection', () => {
+    const granted = col('Travel_app_KnowledgeGraph', { access: 'read', owner_project_id: 'p2', kind: 'knowledge' });
+    expect(defaultCollection([shared, docs, granted], 'p1')).toBeNull();
+    expect(defaultCollection([], 'p1')).toBeNull();
+  });
+  it("the orchestrator root's own notes are the shared ones", () => {
+    expect(defaultCollection([shared, docs, notes], 'root')).toBe('Shared_KnowledgeGraph');
   });
 });
 
