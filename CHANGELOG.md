@@ -149,6 +149,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Windows: the entry about an unfilled placeholder in an agent goes away when you disable that agent.** VCO compared the file's name
   with `\` to the same name with `/`.
 - Windows: the entry about a Claude Code that is too old keeps the date it was first seen, instead of changing at each update.
+- **Windows: the check for duplicate knowledge notes reports what it finds.** It runs after every tenth edit of a note. Its
+  result was read in the wrong character set, so no line was recognised and the report was never written.
+- Windows: VCO's messages in the launcher and in PowerShell show a dash or an arrow as `-` or `->`, not as an unreadable
+  character.
+- Windows: a background program that cannot start because its folder is gone is reported with that folder's name.
+- Windows: the review of a commit recognises a file that is named the Git Bash way (`/c/Users/...`).
+- `migrate-development-temporal-props.sh` run by hand in Git Bash handled only the last collection it found.
 - Windows: a hook run that was killed is recorded once; two hooks that looked at the same moment could both record it.
 - The session-start container hook waits for a running update also when the state folder's name has a quote or a
   backslash in it, and, when PowerShell 7 runs it, also in time zones east of UTC.

@@ -260,3 +260,17 @@ def test_a_folder_reads_as_no_file_where_windows_says_permission_denied(tmp_path
     locked.write_text("mine", encoding="utf-8")
     with pytest.raises(PermissionError):
         guard._read_bytes(locked)
+
+
+@pytest.mark.parametrize("declared, wanted", [("", b"a - b\n"), ("utf-8", "a \u2014 b\n".encode())])
+def test_a_message_of_a_vco_module_is_readable_by_its_reader(declared, wanted):
+    """A dash went out as the single byte 0x97: garbage in the launcher, which
+    reads UTF-8, and in PowerShell, which reads the OEM code page."""
+    code = ("import sys\nsys.platform = 'win32'\nsys.argv = ['-m']\n"
+            "sys.stderr.reconfigure(encoding='cp1252')\n"
+            "import vco_lib\nprint('a \u2014 b', file=sys.stderr)\n")
+    env = child_env()
+    env.pop("PYTHONUTF8", None)
+    env["PYTHONIOENCODING"] = declared
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=60, env=env)
+    assert done.stderr.replace(b"\r", b"") == wanted

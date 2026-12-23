@@ -23,6 +23,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -222,6 +223,30 @@ class BashScriptTests(unittest.TestCase):
                              "Idempotent re-run must NOT POST any properties")
         finally:
             server.shutdown()
+
+    @unittest.skipIf(not shutil.which("jq"), "jq not available")
+    def test_a_jq_that_writes_crlf_finds_every_collection_and_property(self):
+        """Windows' jq does: only the last name of each list was usable."""
+        real = shutil.which("jq")
+        props = [{"name": n, "dataType": ["date"]}
+                 for n in ("created", "updated", "valid_from", "valid_until")]
+        port, server = _start_mock_weaviate(initial_classes=[
+            {"class": "Acme_KnowledgeGraph", "properties": props},
+            {"class": "Acme_Development", "properties": []}])
+        with tempfile.TemporaryDirectory() as tmp:
+            jq = Path(tmp) / "jq"
+            jq.write_text(f"#!/usr/bin/env bash\n'{Path(str(real)).as_posix()}' \"$@\" | sed 's/\\r*$/\\r/'\n")
+            jq.chmod(0o755)
+            try:
+                env = os.environ.copy()
+                env["WEAVIATE_URL"] = f"http://127.0.0.1:{port}"
+                env["PATH"] = tmp + os.pathsep + env["PATH"]
+                subprocess.run(["bash", str(SCRIPT_SH)], env=env, capture_output=True,
+                               text=True, timeout=30, check=True)
+                self.assertEqual({e["class"] for e in _MockWeaviateHandler.post_log}, {"Acme_Development"})
+                self.assertEqual(len(_MockWeaviateHandler.post_log), 4)
+            finally:
+                server.shutdown()
 
     def test_only_targets_orchestrator_managed_collections(self):
         # V52-I Fix B (2026-06-09) broadened the script to target the

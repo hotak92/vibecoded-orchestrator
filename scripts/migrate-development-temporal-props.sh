@@ -75,7 +75,8 @@ fi
 # `_Development$` only — extending to the three-suffix alternation closes
 # the gap that produced 30 false-positive partial_fan_out_schema_missing
 # MCP telemetry events on shared KG + diagram collections.
-COLLECTIONS="$(echo "$SCHEMA_JSON" | jq -r '.classes[]?.class | select(test("(_KnowledgeGraph|_Development|_Diagrams)$"))' 2>/dev/null || true)"
+# (jq writes CR LF on Windows.)
+COLLECTIONS="$(echo "$SCHEMA_JSON" | jq -r '.classes[]?.class | select(test("(_KnowledgeGraph|_Development|_Diagrams)$"))' 2>/dev/null | tr -d '\r' || true)"
 
 if [ -z "$COLLECTIONS" ]; then
     echo "[migrate-dev-props] No *_Development / *_KnowledgeGraph / *_Diagrams collections found; nothing to migrate."
@@ -92,7 +93,7 @@ for COLL in $COLLECTIONS; do
         ANY_ERROR=1
         continue
     fi
-    EXISTING_PROPS="$(echo "$COLL_SCHEMA" | jq -r '.properties[]?.name' 2>/dev/null || true)"
+    EXISTING_PROPS="$(echo "$COLL_SCHEMA" | jq -r '.properties[]?.name' 2>/dev/null | tr -d '\r' || true)"
 
     for PROP in created updated valid_from valid_until; do
         if printf '%s\n' "$EXISTING_PROPS" | grep -qx "$PROP"; then

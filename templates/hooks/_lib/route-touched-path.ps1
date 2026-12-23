@@ -692,6 +692,9 @@ function Invoke-VcoRouteTouchedPath {
 Set-Location -LiteralPath '$rootEsc' -ErrorAction SilentlyContinue
 . '$nobomEsc'
 try {
+    # Windows: this process has a console of its own, which reads the scan's
+    # UTF-8 in the OEM code page. No mark below matched, so no report was written.
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(`$false)
     # ❌ kept too — the scan's failure line is what the ⚠️ "See the error
     # above." verdict points at (parity with the bash sibling's filter).
     #

@@ -26,3 +26,6 @@ if _sys.platform == "win32":
         from vco_lib import console_text as _console_text
 
         _console_text.never_fail_on_a_character()
+        # Messages go to a reader that takes UTF-8 (the launcher) or the OEM
+        # code page (PowerShell): a dash in the ANSI one is garbage to both.
+        _console_text.harden_stdio(("stderr",))
