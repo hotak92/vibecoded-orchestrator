@@ -225,8 +225,8 @@ python -m vco_lib.service_endpoints use-vco-copy --service local_models
 If an older install left orphaned collections behind (e.g. a bare `KnowledgeGraph` from before this fix), inspect them via the Weaviate REST API and delete with `curl`:
 
 ```
-curl -s http://localhost:8081/v1/schema | python -m json.tool
-curl -X DELETE http://localhost:8081/v1/schema/KnowledgeGraph
+curl -s http://127.0.0.1:8081/v1/schema | python -m json.tool
+curl -X DELETE http://127.0.0.1:8081/v1/schema/KnowledgeGraph
 ```
 
 The MCP server recreates any collection it actively uses on next write, so deleting an unused one is safe.
@@ -309,7 +309,7 @@ The `create_project_v2` Tauri command returns the moment bundle install finishes
 
 1. **Code graph build** (`commands::codegraph::spawn_build`) — runs `code-graph-analyze` over the project root.
 2. **KG sync** (`commands::kg_sync::spawn_initial_sync`) — runs `.claude/scripts/kg-sync --all` against `knowledge/**/*.md` and `docs/**/*.md`. Idempotent at the Weaviate layer (UUIDs derived from node title); safe to re-run.
-3. **KG summaries** (`commands::kg_summary::spawn_initial_summary`) — runs `.claude/scripts/generate-kg-summary.py` per file. Picks the first available backend: `claude` CLI on PATH → the local model server at `KG_SUMMARY_OLLAMA_URL` (default `http://localhost:11435`, model `KG_SUMMARY_OLLAMA_MODEL`, default: the machine's generation model — the launcher Preferences pick, else the one install pulled for the hardware tier) → `ANTHROPIC_API_KEY` direct → silent skip. Content-hashes each node, so re-runs are a cheap no-op for unchanged nodes.
+3. **KG summaries** (`commands::kg_summary::spawn_initial_summary`) — runs `.claude/scripts/generate-kg-summary.py` per file. Picks the first available backend: `claude` CLI on PATH → the local model server at `KG_SUMMARY_OLLAMA_URL` (default `http://127.0.0.1:11435`, model `KG_SUMMARY_OLLAMA_MODEL`, default: the machine's generation model — the launcher Preferences pick, else the one install pulled for the hardware tier) → `ANTHROPIC_API_KEY` direct → silent skip. Content-hashes each node, so re-runs are a cheap no-op for unchanged nodes.
 
 Each task surfaces its progress in the GUI:
 

@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn no_row_is_vcos_own_service_on_the_default() {
         let s = service_state(CoreService::Weaviate, None);
-        assert_eq!(s.url, "http://localhost:8081/v1/meta");
+        assert_eq!(s.url, "http://127.0.0.1:8081/v1/meta");
         assert_eq!(s.mode, Some(EndpointMode::VcoManaged));
         assert!(!s.externally_managed);
         assert_eq!(s.container_name.as_deref(), Some("vco_weaviate"));

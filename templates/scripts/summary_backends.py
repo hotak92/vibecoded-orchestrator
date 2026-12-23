@@ -29,7 +29,7 @@ re-index may need:
                                  user has not switched the provider off. No key → the
                                  tier is silently not selectable (one debug line),
                                  never an error.
-  3. Local model server       → http://localhost:11435, no extra dep beyond what
+  3. Local model server       → http://127.0.0.1:11435, no extra dep beyond what
                                  the orchestrator already requires for embeddings.
                                  v0.2.103 8c: DEFERRED (tier reads unavailable, the
                                  caller records owed work) while a code-graph
@@ -63,7 +63,7 @@ falls back to ``KG_SUMMARY_BACKEND`` via the ``env_keys`` parameter):
                               card meets: qwen3.5:9b, else qwen3.5:4b;
                               gemma4:e4b on a capable CPU with no GPU;
                               qwen3.5:0.8b floor)
-  KG_SUMMARY_OLLAMA_URL     → local model server base URL (default: http://localhost:11435)
+  KG_SUMMARY_OLLAMA_URL     → local model server base URL (default: http://127.0.0.1:11435)
   KG_SUMMARY_OPENAI_MODEL   → OpenAI model name (default: gpt-4o-mini)
   KG_SUMMARY_TIMEOUT        → per-call timeout seconds (default: 180; the cloud
                               vendor tiers default to 600, see VENDOR_TIMEOUT_S)
@@ -298,7 +298,7 @@ def __getattr__(name: str):
     if name == "OLLAMA_DEFAULT_MODEL":
         return ollama_default_model()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-OLLAMA_URL = os.getenv("KG_SUMMARY_OLLAMA_URL", "http://localhost:11435").rstrip("/")
+OLLAMA_URL = os.getenv("KG_SUMMARY_OLLAMA_URL", "http://127.0.0.1:11435").rstrip("/")
 TIMEOUT = int(os.getenv("KG_SUMMARY_TIMEOUT", "180"))
 #: The cloud vendor tiers' own default (an explicit ``KG_SUMMARY_TIMEOUT``
 #: wins). Their models think before they write and Kimi K3.1 Pro writes ~31
@@ -2132,7 +2132,7 @@ def _codegraph_walk_active() -> bool:
         pass
     base = (os.getenv("CODE_EMBED_SERVICE_URL")
             or os.getenv("CODE_EMBED_URL")
-            or "http://localhost:11440").rstrip("/")
+            or "http://127.0.0.1:11440").rstrip("/")
     try:
         with urllib.request.urlopen(f"{base}/health", timeout=3) as resp:
             health = json.loads(resp.read().decode("utf-8") or "{}")

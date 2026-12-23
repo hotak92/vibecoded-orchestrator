@@ -39,7 +39,7 @@ ENV_URL = "LOCAL_MODELS_URL"
 ENV_PORT = "LOCAL_MODELS_PORT"
 #: MUST MATCH ``vco_lib.service_endpoints.DEFAULT_PORTS["local_models"]``.
 DEFAULT_PORT = 11435
-DEFAULT_URL = f"http://localhost:{DEFAULT_PORT}"
+DEFAULT_URL = f"http://127.0.0.1:{DEFAULT_PORT}"
 
 
 def stated_url(environ: Optional[Mapping[str, str]] = None) -> Optional[str]:

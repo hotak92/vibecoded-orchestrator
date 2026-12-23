@@ -407,7 +407,7 @@ Continue?`;
         </label>
         <label>
           <span>Weaviate URL</span>
-          <input bind:value={kgWeaviateUrl} placeholder="http://localhost:8081" />
+          <input bind:value={kgWeaviateUrl} placeholder="http://127.0.0.1:8081" />
         </label>
       </div>
       <p class="ps-hint">

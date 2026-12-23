@@ -802,11 +802,11 @@ def test_the_scanner_connects_to_the_env_resolved_instance(
     monkeypatch.setattr(wh, "connect_v4", _fake_connect)
 
     mod = _load(SCANNER)
-    assert mod.WEAVIATE_URL == "http://localhost:19731"
+    assert mod.WEAVIATE_URL == "http://127.0.0.1:19731"
 
     det = mod.DuplicateDetector(similarity_threshold=0.95)
     try:
-        assert recorded["url"] == "http://localhost:19731", (
+        assert recorded["url"] == "http://127.0.0.1:19731", (
             "the scan must address the env-resolved instance, not localhost:8081"
         )
         assert recorded["skip_init_checks"] is False, (

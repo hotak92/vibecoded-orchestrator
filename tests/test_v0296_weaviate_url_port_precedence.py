@@ -50,7 +50,7 @@ if str(REPO_ROOT) not in sys.path:
 from vco_lib import weaviate_helpers as _wh  # noqa: E402
 
 SENTINEL_PORT = "19731"
-SENTINEL_URL = f"http://localhost:{SENTINEL_PORT}"
+SENTINEL_URL = f"http://127.0.0.1:{SENTINEL_PORT}"
 
 
 class _PortEnv:
@@ -98,13 +98,13 @@ class TestPrecedence(unittest.TestCase):
     def test_level_3_neither_set_uses_the_constant(self):
         self.assertEqual(
             _wh.weaviate_url_default(),
-            f"http://localhost:{_wh.DEFAULT_WEAVIATE_PORT}",
+            f"http://127.0.0.1:{_wh.DEFAULT_WEAVIATE_PORT}",
         )
 
     def test_level_2_port_alone_is_honoured(self):
         """The regression this release exists to fix."""
         os.environ["WEAVIATE_PORT"] = "8082"
-        self.assertEqual(_wh.weaviate_url_default(), "http://localhost:8082")
+        self.assertEqual(_wh.weaviate_url_default(), "http://127.0.0.1:8082")
 
     def test_level_1_url_alone_is_used_verbatim(self):
         os.environ["WEAVIATE_URL"] = "https://weaviate.internal:9443/"
@@ -129,21 +129,21 @@ class TestPrecedence(unittest.TestCase):
         for the empty URL — the same coercion ``KG_COLLECTION`` gets."""
         os.environ["WEAVIATE_URL"] = ""
         os.environ["WEAVIATE_PORT"] = "8082"
-        self.assertEqual(_wh.weaviate_url_default(), "http://localhost:8082")
+        self.assertEqual(_wh.weaviate_url_default(), "http://127.0.0.1:8082")
 
     def test_both_empty_falls_all_the_way_to_the_constant(self):
         os.environ["WEAVIATE_URL"] = ""
         os.environ["WEAVIATE_PORT"] = ""
         self.assertEqual(
             _wh.weaviate_url_default(),
-            f"http://localhost:{_wh.DEFAULT_WEAVIATE_PORT}",
+            f"http://127.0.0.1:{_wh.DEFAULT_WEAVIATE_PORT}",
         )
 
     def test_surrounding_whitespace_is_stripped_at_both_levels(self):
         """A .env written on Windows and sourced on Linux carries ``\\r``;
         pasting that into the URL breaks every request built from it."""
         os.environ["WEAVIATE_PORT"] = " 8082\r"
-        self.assertEqual(_wh.weaviate_url_default(), "http://localhost:8082")
+        self.assertEqual(_wh.weaviate_url_default(), "http://127.0.0.1:8082")
         os.environ["WEAVIATE_URL"] = "  http://h:1\r\n"
         self.assertEqual(_wh.weaviate_url_default(), "http://h:1")
 
@@ -156,7 +156,7 @@ class TestPrecedence(unittest.TestCase):
         """
         os.environ["WEAVIATE_PORT"] = "eighty-eighty-two"
         self.assertEqual(
-            _wh.weaviate_url_default(), "http://localhost:eighty-eighty-two"
+            _wh.weaviate_url_default(), "http://127.0.0.1:eighty-eighty-two"
         )
 
     def test_the_environment_is_re_read_on_every_call(self):
@@ -166,8 +166,8 @@ class TestPrecedence(unittest.TestCase):
         first = _wh.weaviate_url_default()
         os.environ["WEAVIATE_PORT"] = "8083"
         second = _wh.weaviate_url_default()
-        self.assertEqual(first, "http://localhost:8082")
-        self.assertEqual(second, "http://localhost:8083")
+        self.assertEqual(first, "http://127.0.0.1:8082")
+        self.assertEqual(second, "http://127.0.0.1:8083")
 
 
 class TestOneHome(unittest.TestCase):
@@ -445,7 +445,7 @@ class TestShippedMirrorParity(unittest.TestCase):
             # shares the prefix but is not part of the mirror.
             if ln.lstrip().lower().startswith(self._PREFIXES)
             and ("os.getenv(" in ln or "os.environ.get(" in ln
-                 or "http://localhost:" in ln)
+                 or "http://127.0.0.1:" in ln)
         ]
         self.assertEqual(
             len(lines), 3,
@@ -529,8 +529,8 @@ class TestShippedMirrorParity(unittest.TestCase):
             except (UnicodeDecodeError, OSError):
                 continue
             for pattern in (
-                'os.getenv("WEAVIATE_URL", "http://localhost:8081")',
-                'os.environ.get("WEAVIATE_URL", "http://localhost:8081")',
+                'os.getenv("WEAVIATE_URL", "http://127.0.0.1:8081")',
+                'os.environ.get("WEAVIATE_URL", "http://127.0.0.1:8081")',
             ):
                 if pattern in text:
                     offenders.append(f"{path.relative_to(REPO_ROOT)}: {pattern}")
@@ -629,7 +629,7 @@ class TestShippedCallers(unittest.TestCase):
             with mock.patch.dict(sys.modules, {"weaviate": _FakeWeaviate}):
                 self.assertEqual(mod._connect_weaviate(), "client")
         self.assertEqual(seen.get("port"), int(SENTINEL_PORT))
-        self.assertEqual(seen.get("host"), "localhost")
+        self.assertEqual(seen.get("host"), "127.0.0.1")
 
     def test_query_code_graph_no_config_branch_reads_the_env(self):
         """The stock-install branch (no ``mcp-config.json``) must read env.
@@ -701,7 +701,7 @@ class TestShippedCallers(unittest.TestCase):
                 cfg.write_text(
                     json.dumps({
                         "weaviate": {
-                            "url": "http://localhost:42424",
+                            "url": "http://127.0.0.1:42424",
                             "grpc_port": 50052,
                         },
                     }),
@@ -725,8 +725,8 @@ class TestShippedCallers(unittest.TestCase):
 class TestParameterDefaultsConsultTheEnvironment(unittest.TestCase):
     """``vco_lib`` entry points whose default bypassed the environment.
 
-    The shape was ``weaviate_url: str = "http://localhost:8081"`` (or
-    ``weaviate_url or "http://localhost:8081"`` in the body). A bound
+    The shape was ``weaviate_url: str = "http://127.0.0.1:8081"`` (or
+    ``weaviate_url or "http://127.0.0.1:8081"`` in the body). A bound
     default-arg value is frozen at import; a string LITERAL is worse than
     frozen — it consults the environment not at all. So a caller that passed
     nothing addressed the canonical port even when ``WEAVIATE_URL`` /

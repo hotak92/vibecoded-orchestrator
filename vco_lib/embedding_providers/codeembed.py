@@ -75,7 +75,7 @@ class CodeEmbedAdapter:
 
     Attributes:
         base_url: Root URL of the CodeEmbed HTTP API
-            (e.g. ``"http://localhost:11440"``). No trailing slash.
+            (e.g. ``"http://127.0.0.1:11440"``). No trailing slash.
         session: Injected ``requests.Session`` for connection pooling.
             The caller owns ``close()``.
         timeout: TOTAL per-request wall-clock deadline in seconds. Default

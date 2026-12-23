@@ -824,7 +824,7 @@ DEFAULT_OLLAMA_URL = _LOCAL_MODELS_DEFAULT_URL
 #: Kept for callers that import it; the RESOLUTION of the code-embed base URL
 #: now lives in ``vco_lib.code_embed_image.service_base_url`` (see
 #: ``_shared_service_base_url`` below), which also honours ``CODE_EMBED_PORT``.
-DEFAULT_CODE_EMBED_URL = "http://localhost:11440"
+DEFAULT_CODE_EMBED_URL = "http://127.0.0.1:11440"
 #: One home with the profile->model table that yields it
 #: (:data:`vco_lib.embedding_selection.TEXT_MODEL_QWEN3`) — the default text
 #: embedder and the qwen3 row of that table are the same fact, and a literal
@@ -2334,9 +2334,9 @@ class EmbeddingService:
         Reads:
 
           * the local model server URL — ``LOCAL_MODELS_URL``, else
-            ``http://localhost:11435``
+            ``http://127.0.0.1:11435``
             (:func:`vco_lib.local_model_server.endpoint.base_url`)
-          * ``CODE_EMBED_SERVICE_URL`` → defaults to ``http://localhost:11440``
+          * ``CODE_EMBED_SERVICE_URL`` → defaults to ``http://127.0.0.1:11440``
           * ``EMBEDDING_MODEL`` → if unset, falls back to launcher.db
             ``app_state[embedding.active_profile]`` mapping, then
             ``qwen3-embedding:0.6b`` (v0.2.52 V52-AJ).
@@ -2379,7 +2379,7 @@ class EmbeddingService:
         resolved_root = _detect_project_root(project_root)
         ollama_url = local_models_base_url()
         # ONE home for the three-step order (v0.2.92 R2): explicit →
-        # CODE_EMBED_SERVICE_URL → http://localhost:<CODE_EMBED_PORT|11440>.
+        # CODE_EMBED_SERVICE_URL → http://127.0.0.1:<CODE_EMBED_PORT|11440>.
         # It was inlined here, at ``configured_code_models`` below, and in
         # ``vco_lib/codegraph_resync.py``. Both copies here also IGNORED
         # ``CODE_EMBED_PORT``, so moving the service off 11440 with that

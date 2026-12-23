@@ -320,8 +320,7 @@ where
         ) -> Result<
             super::local_models_native::UserActionOutcome,
             super::local_models_native::ServiceActionError,
-        >
-        + Send
+        > + Send
         + 'static,
 {
     use super::local_models_native::ServiceActionError as NativeActionError;
@@ -834,7 +833,7 @@ mod tests {
             (
                 "local_models",
                 11436,
-                "http://localhost:11436/v1/models",
+                "http://127.0.0.1:11436/v1/models",
                 Some("vco_managed"),
                 Some("vco_local_models"),
                 false,

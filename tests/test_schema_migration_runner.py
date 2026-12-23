@@ -1413,7 +1413,7 @@ def test_omitted_weaviate_url_resolves_through_the_shared_home_at_call_time(
     """The signature default, proven by behaviour.
 
     Red-proof (both halves independently):
-      * change the signature default to ``"http://localhost:8081"`` → the
+      * change the signature default to ``"http://127.0.0.1:8081"`` → the
         body's ``if not weaviate_url`` never fires and both assertions fail;
       * delete the ``if not weaviate_url:`` resolution block → the runner
         hands ``""`` to the probe and the edge, and both assertions fail.
@@ -1461,7 +1461,7 @@ def test_omitted_weaviate_url_resolves_through_the_shared_home_at_call_time(
     from vco_lib.weaviate_helpers import weaviate_url_default
 
     expected = weaviate_url_default()
-    assert expected == "http://localhost:19731", (
+    assert expected == "http://127.0.0.1:19731", (
         "precondition: the shared home must honour WEAVIATE_PORT"
     )
     assert edge_urls == [expected], (

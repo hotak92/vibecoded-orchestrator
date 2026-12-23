@@ -354,7 +354,7 @@ def scan_drift(
 
     Args:
         knowledge_root: the project's ``knowledge/`` directory.
-        weaviate_url: base URL, e.g. ``http://localhost:8081``.
+        weaviate_url: base URL, e.g. ``http://127.0.0.1:8081``.
         kg_collection: the project's own KG collection name.
         shared_kg_collection: the shared-KG collection name, or ``""`` when
             not configured. ``scope: shared`` nodes are checked against this

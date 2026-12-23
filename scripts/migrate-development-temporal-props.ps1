@@ -9,7 +9,7 @@
 # Soft-fail per collection: errors are logged; exit code is always 0.
 #
 # Env vars:
-#   $env:WEAVIATE_URL  — defaults to http://localhost:$env:WEAVIATE_PORT (or
+#   $env:WEAVIATE_URL  — defaults to http://127.0.0.1:$env:WEAVIATE_PORT (or
 #                        8081 when neither is set); WEAVIATE_URL wins outright
 #
 # Requires: PowerShell 5.1+ (or PowerShell Core). No curl/jq needed —
@@ -30,7 +30,7 @@ param()
 
 $ErrorActionPreference = "Continue"
 
-$WeaviateUrl = if ($env:WEAVIATE_URL) { $env:WEAVIATE_URL } elseif ($env:WEAVIATE_PORT) { "http://localhost:$($env:WEAVIATE_PORT)" } else { "http://localhost:8081" }
+$WeaviateUrl = if ($env:WEAVIATE_URL) { $env:WEAVIATE_URL } elseif ($env:WEAVIATE_PORT) { "http://127.0.0.1:$($env:WEAVIATE_PORT)" } else { "http://127.0.0.1:8081" }
 
 # Probe readiness — exit clean on unreachable.
 try {

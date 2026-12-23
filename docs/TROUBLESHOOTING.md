@@ -500,7 +500,7 @@ See what the server can serve, and why a model does not answer:
 
 ```bash
 LM_KEY_FILE="$(python -m vco_lib.local_model_server.api_key path)"
-curl -s -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$LM_KEY_FILE")") http://localhost:11435/v1/models
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$LM_KEY_FILE")") http://127.0.0.1:11435/v1/models
 # Every model it serves; one without a readable file has no "context_length".
 python -m vco_lib.local_models_ops ollama-health    # one real embed probe: names the cause (missing file, unloadable, busy, ...)
 ```
@@ -508,7 +508,7 @@ python -m vco_lib.local_models_ops ollama-health    # one real embed probe: name
 PowerShell sends the header over stdin too, so the key is neither printed nor placed in argv:
 
 ```powershell
-"Authorization: Bearer $((Get-Content -Raw (python -m vco_lib.local_model_server.api_key path)).Trim())" | curl.exe -s -H @- http://localhost:11435/v1/models
+"Authorization: Bearer $((Get-Content -Raw (python -m vco_lib.local_model_server.api_key path)).Trim())" | curl.exe -s -H @- http://127.0.0.1:11435/v1/models
 ```
 
 If a file is missing, place it again — each file is checked against the sha256 VCO's model table pins, and a file with the wrong digest is never overwritten unless you pass `--replace`:
@@ -853,7 +853,7 @@ over-window input with a silently truncated leading window at HTTP 200.
 actually running:
 
 ```bash
-curl -s http://localhost:11440/health | python -m json.tool   # look for source_sha
+curl -s http://127.0.0.1:11440/health | python -m json.tool   # look for source_sha
 python -m vco_lib.code_embed_image --json                      # compare with the checkout
 ```
 

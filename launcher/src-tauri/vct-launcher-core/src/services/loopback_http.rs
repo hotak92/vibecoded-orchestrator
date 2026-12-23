@@ -17,6 +17,12 @@
 //!   loopback port answering `302 https://elsewhere/…` must not make the
 //!   client leave the endpoint.
 //!
+//! And one order (v0.2.113): `localhost` is tried at `127.0.0.1` before `::1`.
+//! VCO's services listen on `127.0.0.1`; with `::1` first, every new
+//! connection on Windows waited for the fallback. Both addresses stay
+//! reachable, and the `Host` header is unchanged. Python's twin is
+//! `vco_lib/loopback_address.py`.
+//!
 //! The caller chooses the timeout ([`client`]) or adds more to the builder
 //! ([`builder`]).
 //!
@@ -27,14 +33,26 @@
 //! the only way to reach it) and still follows no redirect. "Loopback" is
 //! [`super::service_endpoints::is_loopback_host`] — the one rule.
 
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use super::probe_http::probe_client_builder;
 use super::service_endpoints::is_loopback_host;
 
-/// A client builder for a loopback target: no proxy, no redirects.
+/// Where `localhost` is tried, in order. Port 0 = the URL's own port.
+fn localhost_addresses() -> [SocketAddr; 2] {
+    [
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+    ]
+}
+
+/// A client builder for a loopback target: no proxy, no redirects,
+/// `127.0.0.1` before `::1`.
 pub fn builder() -> reqwest::ClientBuilder {
-    probe_client_builder().no_proxy()
+    probe_client_builder()
+        .no_proxy()
+        .resolve_to_addrs("localhost", &localhost_addresses())
 }
 
 /// A loopback client with the caller's total request timeout.
@@ -125,6 +143,53 @@ mod tests {
             let resp = resp.expect("straight to 127.0.0.1, not through the proxy");
             assert_eq!(resp.status().as_u16(), 200);
         }
+    }
+
+    /// `localhost` goes to 127.0.0.1 first and still reaches a server that
+    /// listens only on `::1`. Red without the order in [`builder`] on a machine
+    /// whose resolver answers `::1` first: the same port on both addresses is
+    /// then answered by the `::1` server.
+    #[tokio::test]
+    async fn localhost_is_tried_at_127_0_0_1_first_and_still_reaches_v6() {
+        fn serve(listener: TcpListener, status: &'static str) {
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    );
+                }
+            });
+        }
+        assert!(localhost_addresses()[0].is_ipv4());
+        let v4 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let Ok(v6) = TcpListener::bind(("::1", port)) else {
+            return; // no IPv6 loopback on this machine: nothing to order
+        };
+        serve(v4, "200 OK");
+        serve(v6, "204 No Content");
+        let c = client(Duration::from_secs(5)).unwrap();
+        let got = c
+            .get(format!("http://localhost:{port}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(got.status().as_u16(), 200, "127.0.0.1 answers");
+
+        let only_v6 = TcpListener::bind("[::1]:0").unwrap();
+        let port = only_v6.local_addr().unwrap().port();
+        serve(only_v6, "204 No Content");
+        let got = c
+            .get(format!("http://localhost:{port}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(got.status().as_u16(), 204, "::1 is still tried");
     }
 
     /// The loopback rule is the service rows' own (`is_loopback_host`).

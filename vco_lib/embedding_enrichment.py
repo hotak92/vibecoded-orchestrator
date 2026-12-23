@@ -387,6 +387,8 @@ def _connect_weaviate(base_url: str) -> Any:
     """
     import weaviate  # type: ignore[import-untyped]
 
+    from vco_lib.loopback_address import connect_host
+
     host = base_url.replace("http://", "").replace("https://", "").split(":")[0]
     try:
         port = int(base_url.rsplit(":", 1)[-1].split("/")[0])
@@ -396,7 +398,7 @@ def _connect_weaviate(base_url: str) -> Any:
         http_host=host,
         http_port=port,
         http_secure=base_url.startswith("https://"),
-        grpc_host=host,
+        grpc_host=connect_host(host, port),
         grpc_port=_grpc_port(),
         grpc_secure=False,
         skip_init_checks=True,

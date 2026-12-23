@@ -69,6 +69,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from vco_lib import service_endpoints as _se
 from vco_lib.local_model_server.api_key import LocalModelsKeyError
+from vco_lib.loopback_address import CONNECT_LOOPBACK
 from vco_lib.service_probe_http import open_probe
 from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
@@ -425,7 +426,7 @@ def _describe_mount(mount: Any, destination: str = CACHE_DESTINATION) -> str:
 def _weaviate_classes(port: int, fetch: FetchJsonFn) -> Optional[frozenset[str]]:
     """The class names ``/v1/schema`` lists on *port*; ``None`` when it
     cannot be read (not answering, not JSON, no class list)."""
-    body = fetch(f"http://localhost:{port}/v1/schema", 5.0)
+    body = fetch(f"http://{CONNECT_LOOPBACK}:{port}/v1/schema", 5.0)
     if not isinstance(body, dict):
         return None
     classes = body.get("classes")
@@ -449,7 +450,7 @@ def _ollama_models(port: int, fetch: FetchJsonFn) -> Optional[frozenset[str]]:
     cannot be read (not answering, not JSON, no model list)."""
     from vco_lib.local_model_server.health import readable_models  # noqa: PLC0415
 
-    return readable_models(fetch(f"http://localhost:{port}{_MODELS_LIST_PATH}", 5.0))
+    return readable_models(fetch(f"http://{CONNECT_LOOPBACK}:{port}{_MODELS_LIST_PATH}", 5.0))
 
 
 #: What proves a recreate kept the data, per service: the set of names it
@@ -499,12 +500,12 @@ def _answer_problem(row: "_se.EndpointRow", fetch: FetchJsonFn, tcp_open: TcpOpe
     loaded (an EMPTY cache would still be downloading — the window is the
     proof the cache came along)."""
     service, port = row.service, row.port
-    base = f"http://localhost:{port}"
+    base = f"http://{CONNECT_LOOPBACK}:{port}"
     if service == "weaviate":
         if fetch(f"{base}/v1/.well-known/ready", 2.0) is None:
             return f"Weaviate did not answer /v1/.well-known/ready on :{port}"
         grpc = _se.render_grpc_port(row)
-        if not tcp_open("localhost", grpc, 2.0):
+        if not tcp_open(CONNECT_LOOPBACK, grpc, 2.0):
             return f"Weaviate's gRPC port :{grpc} is not reachable"
         return _inventory_problem(service, port, inventory_before, fetch)
     if service == "local_models":

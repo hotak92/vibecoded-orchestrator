@@ -678,9 +678,9 @@ async fn probe_http(url: String) -> Option<String> {
 /// duplicate containers that bind-conflict.
 ///
 /// Probes the three default endpoints in parallel:
-///   - http://localhost:8081/v1/meta                (Weaviate)
-///   - http://localhost:11435/v1/models            (the local model server)
-///   - http://localhost:11440/health               (code_embed)
+///   - http://127.0.0.1:8081/v1/meta                (Weaviate)
+///   - http://127.0.0.1:11435/v1/models            (the local model server)
+///   - http://127.0.0.1:11440/health               (code_embed)
 ///
 /// Weaviate endpoint note (v0.2.53 NEW-4 correction): `install.py`'s
 /// canonical Weaviate liveness probe is `/v1/.well-known/ready` (see
@@ -9003,7 +9003,7 @@ mod tests {
         row.grpc_port = Some(50052);
         db.service_endpoint_seed_for_tests(&row).unwrap();
         let (w, _o, _c) = detect_probe_urls();
-        assert_eq!(w, "http://localhost:18081/v1/meta");
+        assert_eq!(w, "http://127.0.0.1:18081/v1/meta");
         // An adopted external Ollama is probed at its host.
         db.service_endpoint_seed_for_tests(
             &vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
@@ -10586,7 +10586,7 @@ MemAvailable:   23456789 kB
         db.service_endpoint_seed_for_tests(&row).unwrap();
         assert_eq!(
             existing_collections_probe_url(),
-            "http://localhost:18089/v1/schema"
+            "http://127.0.0.1:18089/v1/schema"
         );
         drop(g);
     }

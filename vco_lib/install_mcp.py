@@ -260,7 +260,7 @@ def _build_python_mcp_entries(
     *urls* is the dict :func:`vco_lib.service_endpoints.urls_from_rows`
     returns (install.py passes ``_service_endpoint_urls()``): the RENDERED
     URLs, the row's scheme + host + port. v0.2.100 WP-18B: this used to
-    rebuild ``http://localhost:<port>`` from the ports alone, so an adopted
+    rebuild ``http://127.0.0.1:<port>`` from the ports alone, so an adopted
     or remote endpoint (``http://gpu.lan:11434``) was registered as a local
     port exactly when the Rust registrar was unusable. The Rust side
     (``ServicePorts`` from ``render_url``) is pinned to this by the shared

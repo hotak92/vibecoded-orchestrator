@@ -102,7 +102,7 @@ import urllib.request
 # TestShippedMirrorParity, which EXECUTES these lines against the shared home.
 _WEAVIATE_URL_ENV = (os.environ.get("WEAVIATE_URL") or "").strip()
 _WEAVIATE_PORT_ENV = (os.environ.get("WEAVIATE_PORT") or "").strip()
-WEAVIATE_URL = (_WEAVIATE_URL_ENV or f"http://localhost:{_WEAVIATE_PORT_ENV or 8081}").rstrip("/")
+WEAVIATE_URL = (_WEAVIATE_URL_ENV or f"http://127.0.0.1:{_WEAVIATE_PORT_ENV or 8081}").rstrip("/")
 KG_COLLECTION = os.environ.get("KG_COLLECTION", "").strip()
 # Authoritative code-graph class prefix — READ from the launcher's env
 # projection, never re-derived here (see the header block for why).

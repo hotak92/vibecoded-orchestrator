@@ -76,6 +76,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Windows: every call to VCO's own services was two seconds slower than it had to be.** VCO's addresses said
+  `localhost`. Windows tries that name at `::1` first and takes two seconds to say that nothing listens there; the
+  services listen on `127.0.0.1`. Searches, embeddings, the hooks' context lookups (some have only seven seconds) and
+  the MCP server paid it on each new connection. VCO now addresses the services it runs as `127.0.0.1` on every system;
+  the next update rewrites the address in the projects' settings, `~/.claude.json` and the root's files by itself, and
+  creates no container anew. An address you set yourself with `localhost` stays as you wrote it: each VCO process tries
+  both addresses at once the first time and then uses the one that answers.
+- **A local model server on another machine is reached there when the launcher starts a sync or a summary run.** The
+  launcher passed `localhost` with the server's port to those runs instead of its address.
 - **Windows: VCO starts its bash scripts with Git Bash, never with WSL's bash.** On a machine with WSL a plain `bash` is
   WSL's, which cannot open a Windows path. So at session start the model server and the code-embedding service never
   came up (the hook now runs the PowerShell script made for Windows), an OpenAI key could not be stored while the hub was down, and three

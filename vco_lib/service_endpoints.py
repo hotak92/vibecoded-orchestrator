@@ -21,7 +21,7 @@ container and data mount behind it. This module is:
 The rule (MUST MATCH ``launcher/src-tauri/vct-launcher-core/src/services/
 service_endpoints.rs``): **row → compiled default.** An absent row (first
 boot before the install finished, or a broken install) answers
-``http://localhost:8081`` + gRPC 50052, ``:11435``, ``:11440`` and logs one
+``http://127.0.0.1:8081`` + gRPC 50052, ``:11435``, ``:11440`` and logs one
 WARNING per process per service. Nothing else is a leg: ``services.toml``,
 the app_state ``*.port_override`` keys, ``vct-config.toml``'s
 ``weaviate_url``, ``VCT_WEAVIATE_URL`` / ``VCT_OLLAMA_URL`` and the projected
@@ -31,7 +31,8 @@ resolver. Their values reach the rows once, through the v0.2.97 importer
 
 The render (``scheme://host[:port]``, ``:port`` omitted when it is the
 scheme's default; the host used verbatim so an IPv6 literal keeps its
-brackets) is the only cross-language mirror: the hub answers ``/config`` on
+brackets, except that VCO's OWN service is rendered at 127.0.0.1 where its row
+says ``localhost``) is the only cross-language mirror: the hub answers ``/config`` on
 every hook call and cannot spawn Python per request. Both sides execute
 ``tests/fixtures/service_endpoint_parity.json``; change a rule there first.
 
@@ -55,6 +56,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
+from vco_lib.loopback_address import CONNECT_LOOPBACK, is_localhost_name
 
 __all__ = [
     "DEFAULT_HOST",
@@ -101,6 +103,7 @@ __all__ = [
     "read_row",
     "read_rows",
     "render_grpc_port",
+    "render_host",
     "render_port",
     "render_url",
     "transport_env",
@@ -245,10 +248,20 @@ def render_url(service: str, row: Optional[EndpointRow], *,
     one and the parity table runs with it unset."""
     if row is None:
         port = DEFAULT_PORTS[service] if default_port is None else default_port
-        return f"{DEFAULT_SCHEME}://{DEFAULT_HOST}:{port}"
+        return f"{DEFAULT_SCHEME}://{CONNECT_LOOPBACK}:{port}"
+    host = render_host(row)
     if _SCHEMES.get(row.scheme) == row.port:
-        return f"{row.scheme}://{row.host}"
-    return f"{row.scheme}://{row.host}:{row.port}"
+        return f"{row.scheme}://{host}"
+    return f"{row.scheme}://{host}:{row.port}"
+
+
+def render_host(row: EndpointRow) -> str:
+    """The host clients connect to for *row*. VCO's own service is reached at
+    127.0.0.1 where the row says ``localhost`` (:mod:`vco_lib.loopback_address`
+    says why); an adopted service keeps the host the user knows it by."""
+    if row.mode == "vco_managed" and is_localhost_name(row.host):
+        return CONNECT_LOOPBACK
+    return row.host
 
 
 def render_port(service: str, row: Optional[EndpointRow], *,
@@ -953,12 +966,18 @@ def describe(service: str, row: Optional[EndpointRow]) -> str:
 #: strand the infra ``.env`` / project env / MCP registration on an old value.
 PROPAGATED_DIGEST_KEY = "service_endpoints.propagated_digest"
 
+#: Part of the digest: which addresses the SAME rows render to. A release that
+#: changes :func:`render_url` changes this value, so its first update runs the
+#: chain once and every written copy follows. v0.2.113: VCO's own services at
+#: 127.0.0.1 instead of ``localhost``.
+_RENDER_RULE = "managed-127.0.0.1"
+
 
 def rows_digest(rows: Mapping[str, EndpointRow]) -> str:
     """Digest of what the follow-up chain carries — only the propagating
     fields, so a ``verified_at`` stamp or a ``source`` change never forces a
-    re-run."""
-    payload = {
+    re-run — plus the way the rows are rendered (:data:`_RENDER_RULE`)."""
+    payload: dict[str, Any] = {
         service: {
             f: (dict(v) if isinstance(v, Mapping) else v)
             for f in _PROPAGATING_FIELDS
@@ -966,6 +985,7 @@ def rows_digest(rows: Mapping[str, EndpointRow]) -> str:
         }
         for service in SERVICES if service in rows
     }
+    payload["render"] = _RENDER_RULE
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
 

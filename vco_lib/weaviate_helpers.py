@@ -428,14 +428,14 @@ def weaviate_url_default() -> str:
     1. ``WEAVIATE_URL`` — a complete URL the user stated. It names the scheme,
        the host AND the port, so it outranks a bare port. Used verbatim.
     2. ``WEAVIATE_PORT`` — a port for the canonical localhost host, i.e.
-       ``http://localhost:<port>``. This is the knob a user reaches for when
+       ``http://127.0.0.1:<port>``. This is the knob a user reaches for when
        Weaviate is merely on a different port of the same machine (the
        ``.env`` / compose surface documents it that way), and it is the level
        that was BROKEN until v0.2.96: the fallback jumped straight to (3), so
        every caller but ``install.py`` addressed the wrong port — at best a
        connection refused, at worst a DIFFERENT install's Weaviate listening
        on 8081.
-    3. :data:`DEFAULT_WEAVIATE_PORT` — ``http://localhost:8081``.
+    3. :data:`DEFAULT_WEAVIATE_PORT` — ``http://127.0.0.1:8081``.
 
     So ``WEAVIATE_URL`` set ⇒ (2) and (3) are never consulted, *including*
     when ``WEAVIATE_PORT`` disagrees with the port inside the URL. That case
@@ -463,7 +463,7 @@ def weaviate_url_default() -> str:
     if url:
         return url
     port = (os.environ.get("WEAVIATE_PORT") or "").strip()
-    return f"http://localhost:{port or DEFAULT_WEAVIATE_PORT}"
+    return f"http://127.0.0.1:{port or DEFAULT_WEAVIATE_PORT}"
 
 
 def http_request(
@@ -657,7 +657,7 @@ def connect_v4(
     connect that VCO does not need.
 
     Args:
-        weaviate_url: e.g. ``http://localhost:8081``. Defaults to
+        weaviate_url: e.g. ``http://127.0.0.1:8081``. Defaults to
             :func:`weaviate_url_default`.
         grpc_port: gRPC port. Defaults to ``$GRPC_PORT`` env or
             :data:`DEFAULT_GRPC_PORT` (50052). Callers with a different
@@ -671,6 +671,8 @@ def connect_v4(
             round-trip on every connect).
     """
     import weaviate  # noqa: WPS433  (intentional lazy import)
+
+    from vco_lib.loopback_address import connect_host  # noqa: PLC0415
 
     disable_weaviate_client_pypi_check()
     url = weaviate_url or weaviate_url_default()
@@ -686,7 +688,7 @@ def connect_v4(
         http_host=host,
         http_port=port,
         http_secure=http_secure,
-        grpc_host=host,
+        grpc_host=connect_host(host, port),
         grpc_port=grpc_port,
         grpc_secure=grpc_secure,
         skip_init_checks=skip_init_checks,

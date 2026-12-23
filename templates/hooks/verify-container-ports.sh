@@ -309,7 +309,7 @@ probe_port() {
                 "http://127.0.0.1:${port}${endpoint}" 2>/dev/null
             ;;
         tcp)
-            ( exec 3<>/dev/tcp/localhost/${port} ) 2>/dev/null
+            ( exec 3<>/dev/tcp/127.0.0.1/${port} ) 2>/dev/null
             ;;
         *) return 1 ;;
     esac

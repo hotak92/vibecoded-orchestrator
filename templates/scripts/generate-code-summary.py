@@ -671,9 +671,11 @@ def _connect_weaviate():
             disable_weaviate_client_pypi_check()
         except Exception:
             pass
+        from vco_lib.loopback_address import connect_host
+
         url = urlparse(weaviate_url_default())
         return weaviate.connect_to_local(
-            host=url.hostname or "localhost",
+            host=connect_host(url.hostname or "localhost", url.port or 8081),
             port=url.port or 8081,
             grpc_port=int(os.getenv("GRPC_PORT", "50052")),
         )

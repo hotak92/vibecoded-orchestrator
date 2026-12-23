@@ -1106,7 +1106,7 @@ weaviate_client = None
 # dropped for the hub's container (v0.2.111).
 #
 # v0.2.111: the module constant ``RL_SERVER_URL`` (default
-# ``http://localhost:11439``, the port of the pre-container per-project RL
+# ``http://127.0.0.1:11439``, the port of the pre-container per-project RL
 # server) is retired. Nothing read it — the client resolves from the env
 # itself — and its default named a server VCO no longer runs.
 # ─── RL reranking + telemetry state (v0.2.75 P3g / M-1 remainder) ────────
@@ -2868,6 +2868,7 @@ def get_weaviate_client():
         # This connect is the server's own (not ``connect_v4``), so it applies
         # the shared disable itself: without it every MCP server's first
         # connect sent ``GET https://pypi.org/pypi/weaviate-client/json``.
+        from vco_lib.loopback_address import connect_host
         from vco_lib.weaviate_helpers import disable_weaviate_client_pypi_check
 
         disable_weaviate_client_pypi_check()
@@ -2876,7 +2877,7 @@ def get_weaviate_client():
                 http_host=http_host,
                 http_port=http_port,
                 http_secure=False,
-                grpc_host=http_host,
+                grpc_host=connect_host(http_host, http_port),
                 grpc_port=GRPC_PORT,
                 grpc_secure=False
             )
@@ -2968,7 +2969,7 @@ def _build_unreachable_hint(exc: Exception) -> str:
     # module scope, so the name comes from there.
     # v0.2.100 WP-18B: the printed commands name the DETECTED runtime and the
     # resolved WEAVIATE_URL — they used to say `podman …` and
-    # `http://localhost:8081` to every docker user / moved-port install.
+    # `http://127.0.0.1:8081` to every docker user / moved-port install.
     from vco_lib.containers import canonical_name, runtime_command_hint
     _name = canonical_name("weaviate")
     _rt = runtime_command_hint("").strip()

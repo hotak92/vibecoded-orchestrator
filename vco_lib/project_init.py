@@ -2494,7 +2494,7 @@ def bootstrap_collections(
     Args:
         project_name: Raw project name (sanitization applied internally).
         weaviate_url: Override; defaults to WEAVIATE_URL env or
-            http://localhost:8081.
+            http://127.0.0.1:8081.
         dry_run: Plan only — no Weaviate mutations.
         kg_only: Skip the per-project Development collection (used by
             tests and minimal-bootstrap scenarios). The shared KG is
@@ -13789,7 +13789,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_migrate.add_argument(
         "--weaviate-url", default=None,
         help="Override Weaviate URL (default: WEAVIATE_URL env or "
-             "http://localhost:8081).",
+             "http://127.0.0.1:8081).",
     )
     p_migrate.add_argument(
         "--project-folder", default=None,
@@ -13821,7 +13821,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_bootstrap.add_argument(
         "--weaviate-url", default=None,
         help="Override Weaviate URL (default: WEAVIATE_URL env or "
-             "http://localhost:8081).",
+             "http://127.0.0.1:8081).",
     )
     p_bootstrap.add_argument(
         "--dry-run", action="store_true",
@@ -13866,7 +13866,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_drop.add_argument(
         "--weaviate-url", default=None,
         help="Override Weaviate URL (default: WEAVIATE_URL env or "
-             "http://localhost:8081).",
+             "http://127.0.0.1:8081).",
     )
     p_drop.add_argument(
         "--json", action="store_true",
@@ -13890,7 +13890,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     p_det.add_argument("--weaviate-url", default=None,
                        help="Override Weaviate URL (default: WEAVIATE_URL env "
-                            "or http://localhost:8081).")
+                            "or http://127.0.0.1:8081).")
     p_det.add_argument("--volume-dir", default=None,
                        help="Weaviate volume dir — enables the on-disk "
                             "stranded-segment source (the big reclaim). "

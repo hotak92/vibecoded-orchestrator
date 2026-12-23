@@ -312,7 +312,7 @@ except Exception:
 # `vco_lib.codegraph_references` import above is: this script already requires
 # `weaviate_mcp.server`, which imports vco_lib at module scope.
 from vco_lib.paths import claude_user_dir  # noqa: E402 — see import discipline above
-# v0.2.96: the no-config branch below used to HARDCODE `http://localhost:8081`,
+# v0.2.96: the no-config branch below used to HARDCODE `http://127.0.0.1:8081`,
 # reading neither `WEAVIATE_URL` nor `WEAVIATE_PORT`. Every other shipped
 # script read at least the former, so on an install whose Weaviate is not on
 # the canonical port this CLI was the one that silently queried the wrong
@@ -348,7 +348,7 @@ from vco_lib.weaviate_exact_match import names_same_path  # noqa: E402 — the O
 CONFIG_PATH = claude_user_dir() / "workflow" / "config" / "mcp-config.json"
 
 # v0.2.100 WP-18B: GRPC_PORT and the local model server URL used to be the
-# literals 50052 / http://localhost:11435 on every branch, whatever the env
+# literals 50052 / http://127.0.0.1:11435 on every branch, whatever the env
 # said, and `connect()` ignored all three values and dialled
 # localhost:8081/50052. Each knob now resolves the same way WEAVIATE_URL does:
 # the projected env (`GRPC_PORT`; `LOCAL_MODELS_URL` — written from the service_endpoints rows by

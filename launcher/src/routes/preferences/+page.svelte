@@ -4182,21 +4182,21 @@
                 <span class="pr-services-dot"></span>
                 <span class="pr-services-lbl">Weaviate</span>
                 <code class="pr-services-url">
-                  {services.weaviate_url ?? 'http://localhost:8081 (not running)'}
+                  {services.weaviate_url ?? 'http://127.0.0.1:8081 (not running)'}
                 </code>
               </li>
               <li class:on={services.ollama_url}>
                 <span class="pr-services-dot"></span>
                 <span class="pr-services-lbl">Local models</span>
                 <code class="pr-services-url">
-                  {services.ollama_url ?? 'http://localhost:11435 (not running)'}
+                  {services.ollama_url ?? 'http://127.0.0.1:11435 (not running)'}
                 </code>
               </li>
               <li class:on={services.code_embed_url}>
                 <span class="pr-services-dot"></span>
                 <span class="pr-services-lbl">code_embed</span>
                 <code class="pr-services-url">
-                  {services.code_embed_url ?? 'http://localhost:11440 (not running)'}
+                  {services.code_embed_url ?? 'http://127.0.0.1:11440 (not running)'}
                 </code>
               </li>
             </ul>

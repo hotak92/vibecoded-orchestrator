@@ -6,10 +6,10 @@ The projection emits both ``CODE_EMBED_URL`` and ``CODE_EMBED_SERVICE_URL``
 (same value, by construction); until v0.2.97 the ONE client resolver
 (``vco_lib.code_embed_image.service_base_url``) accepted only the latter, so
 an environment that carried just the alias silently fell back to the
-compiled default ``http://localhost:11440``. The order is now:
+compiled default ``http://127.0.0.1:11440``. The order is now:
 
     explicit → ``CODE_EMBED_SERVICE_URL`` → ``CODE_EMBED_URL``
-    → ``http://localhost:<CODE_EMBED_PORT|11440>``
+    → ``http://127.0.0.1:<CODE_EMBED_PORT|11440>``
 
 Every live client leaf (the MCP ``embeddings`` module, the one-shot
 migration script) resolves through the same home.
@@ -66,7 +66,7 @@ def test_port_knob_still_applies_with_no_url(monkeypatch):
     from vco_lib.code_embed_image import service_base_url
 
     monkeypatch.setenv("CODE_EMBED_PORT", "12345")
-    assert service_base_url() == "http://localhost:12345"
+    assert service_base_url() == "http://127.0.0.1:12345"
 
 
 def test_alias_value_gets_the_health_suffix_stripped(monkeypatch):
