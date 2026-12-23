@@ -36,7 +36,7 @@ if ($env:VCT_DISABLE_HOOKS) { exit 0 }
 # registered timeout in seconds -- MUST MATCH both settings templates). The
 # whole hook runs inside try/finally so every exit path ends the timing.
 if ([System.IO.File]::Exists("$PSScriptRoot/_lib/hook-timing.ps1")) {
-    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'pre-edit-context-inject' -BudgetS 10 } catch { }
+    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'pre-edit-context-inject' -BudgetS 30 } catch { }
 }
 try {
 . "$PSScriptRoot/_lib/hook-stdin.ps1"  # UTF-8 payload read + UTF-8 output (before stderr-cap)
@@ -213,11 +213,11 @@ if ($CacheHit) {
         # so two near-simultaneous edits of one file cannot both inject. The
         # loser exits silently (it would replay the SAME blob through the SAME
         # store -- the winner's emit carries it all); the winner releases once
-        # its keys are recorded. Stale bound 15 s > the 10 s hook timeout. No
+        # its keys are recorded. Stale bound 45 s > the 30 s hook timeout. No
         # claim in inject-blind mode (shared "default" cache dir); "undecided"
         # fails OPEN. MUST MATCH the .sh sibling.
         $ReplayClaim = ""
-        $ReplayClaimStaleS = 15
+        $ReplayClaimStaleS = 45
         if ($SeenInjectFile -and (Get-Command Invoke-VcoSeenClaim -ErrorAction SilentlyContinue)) {
             # Per agent too (W6-C2): parent and subagent stores differ, so
             # they must not share the replay claim. MUST MATCH the .sh.

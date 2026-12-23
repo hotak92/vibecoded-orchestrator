@@ -42,7 +42,7 @@ unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_A
 # v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
 # slow or the harness kills it (_lib/hook-timing.sh; 10 = this hook's
 # registered timeout in seconds -- MUST MATCH both settings templates).
-{ . "${BASH_SOURCE[0]%/*}/_lib/hook-timing.sh" && vco_hook_timing_begin pre-edit-context-inject 10; } 2>/dev/null || true
+{ . "${BASH_SOURCE[0]%/*}/_lib/hook-timing.sh" && vco_hook_timing_begin pre-edit-context-inject 30; } 2>/dev/null || true
 
 # v0.2.105: the hook's start, for the router's run deadline AND its hard
 # end-to-end deadline (the harness timeout counts from HERE).
@@ -257,11 +257,11 @@ if [[ "$CACHE_HIT" == "1" ]]; then
         # (session, file-hash) atomically first (vco_seen_claim: noclobber =
         # O_EXCL, portable). Loser exits silently (same blob, same store: a
         # duplicate suppressed, never a block lost); winner releases after
-        # recording. Stale bound 15 s > the 10 s hook timeout. No claim when
+        # recording. Stale bound 45 s > the 30 s hook timeout. No claim when
         # inject-blind (shared "default" dir); undecided fails OPEN.
         # MUST MATCH pre-edit-context-inject.ps1.
         REPLAY_CLAIM=""
-        REPLAY_CLAIM_STALE_S=15
+        REPLAY_CLAIM_STALE_S=45
         if [ -n "$SEEN_INJECT_FILE" ] && command -v vco_seen_claim >/dev/null 2>&1; then
             # Per agent too (W6-C2): the replay cache dir is per session, so
             # a parent and a subagent editing one file must not share a

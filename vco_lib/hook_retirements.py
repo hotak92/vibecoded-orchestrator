@@ -801,6 +801,26 @@ def match_retired_registration(
 # rather than more RETIRED_REGISTRATIONS rows.
 
 
+#: Keys an older installer (or a hand-made registration) put on the INNER hook
+#: and Claude Code does not read there: ``background`` (VCO shipped it until
+#: v0.2.0; the key that works is ``async``) and ``matcher`` (it belongs to the
+#: group). A registration that differs from another only in these runs exactly
+#: the same way, so they never make it "the user's own setting".
+UNREAD_HOOK_KEYS = frozenset({"background", "matcher"})
+
+
+def hook_fields(hook: Any) -> dict:
+    """The settings of an inner hook that change how it runs: its keys minus
+    the invocation (``command`` / ``args``, compared through
+    :func:`hook_command_key`) and minus :data:`UNREAD_HOOK_KEYS`. ``{}`` for a
+    non-dict. The one definition behind "same shape" here and in
+    ``settings_merge``."""
+    if not isinstance(hook, dict):
+        return {}
+    return {k: v for k, v in hook.items()
+            if k not in ("command", "args") and k not in UNREAD_HOOK_KEYS}
+
+
 @dataclass(frozen=True)
 class PriorShippedShape:
     """One registration SHAPE VCO shipped and has since reshaped, as DATA.
@@ -817,7 +837,7 @@ class PriorShippedShape:
             anchored form) collapses to ONE key, so one row covers every
             era of the same registration — and a command the user changed
             (an extra flag, a wrapper) does not.
-        fields: the inner-hook keys OTHER than ``command``, exactly as
+        fields: the inner-hook keys :func:`hook_fields` keeps, exactly as
             shipped (``type``, ``timeout``, ``if``, ``async`` …), as sorted
             ``(key, value)`` pairs. Matching is dict EQUALITY: a user who
             changed the timeout or added a key made the registration theirs.
@@ -860,8 +880,7 @@ class PriorShippedShape:
             return False
         if hook_command_key(hook) != self.command_key:
             return False
-        rest = {k: v for k, v in hook.items() if k != "command"}
-        return rest == dict(self.fields)
+        return hook_fields(hook) == dict(self.fields)
 
 
 def _v02101_reshape_rows() -> Tuple[PriorShippedShape, ...]:
@@ -1164,13 +1183,138 @@ def _v02110_reshape_rows() -> Tuple[PriorShippedShape, ...]:
     return tuple(rows)
 
 
+def _v02113_reshape_rows() -> Tuple[PriorShippedShape, ...]:
+    """The v0.2.113 reshapes, per OS flavour (owner, 2026-12-23: raised
+    timeouts must reach every existing project, from any earlier version).
+
+    * The seven context-injection hooks go from 10 s to 30 s: Claude Code's
+      own ``hook_cancelled`` records show them killed at 8-10 s on a busy
+      machine, where the 5 s query-slot wait and a slow interpreter start
+      add up.
+    * Shapes earlier raises left undeclared, so projects kept the old bound:
+      ``pre-vercel-token-guard`` with the ``if`` rule v0.2.0-v0.2.79 shipped
+      (2 s), the v0.1.x spellings (an extra ``$CLAUDE_TOOL_ARGS`` argument),
+      and the six registrations v0.2.102-v0.2.106 shipped without a timeout.
+      Without one Claude Code applies 600 s, but only 30 s on
+      UserPromptSubmit (measured on 2.1.355).
+    * Three shapes whose timeout never moved but whose ``if`` rule kept the
+      hook from running where the template registers it: a multi-rule ``if``
+      never matches, and ``Write(*.py)`` skips every Edit.
+
+    ``tests/test_v02113_hook_timeouts_reach_projects.py`` merges every shape
+    in the shipped history, so a raise whose old shape is not declared here
+    turns red.
+    """
+    user_args = ' "$CLAUDE_TOOL_NAME" "$CLAUDE_USER_MESSAGE"'
+    tool_args = user_args + ' "$CLAUDE_TOOL_ARGS"'
+    edit_args = ' "$CLAUDE_TOOL_NAME" "$CLAUDE_TOOL_ARGS"'
+    path_arg = ' "$CLAUDE_TOOL_ARG_FILE_PATH"'
+    slow = ("killed at 8-10 s on a busy machine (the 5 s query-slot wait plus "
+            "a slow interpreter start), losing the injection")
+    unbounded = ("registered without a timeout, so it ran on Claude Code's "
+                 "default, which the template states as 600 s since v0.2.107 "
+                 "(on UserPromptSubmit the default is only 30 s)")
+    vercel = ("a token guard cancelled at 2 s checks nothing; the raise to "
+              "15 s did not reach this shape")
+    early = ("the first releases' spelling of this registration, which no "
+             "later timeout raise reached")
+    one_rule = ("Claude Code reads one permission rule per `if`, so the "
+                "two-rule form never matched and the hook never ran")
+    vercel_if = "Bash(*vercel*--token*)"
+    shell = "Bash|PowerShell"
+    # (event, matcher, stem, arguments, fields besides `type`, shipped-in, why)
+    table: Tuple[Tuple[str, str, str, str, dict, str, str], ...] = (
+        ("PreToolUse", shell, "pre-bash-context-inject", "",
+         {"timeout": 10}, "v0.2.110–v0.2.112", slow),
+        ("PreToolUse", "Edit", "pre-edit-context-inject", "",
+         {"timeout": 10, "if": "Edit(*)"}, "v0.2.101–v0.2.112", slow),
+        ("PreToolUse", "Write", "pre-write-context-inject", "",
+         {"timeout": 10, "if": "Write(*)"}, "v0.2.101–v0.2.112", slow),
+        ("PreToolUse", "Grep", "grep-context-inject", "",
+         {"timeout": 10}, "v0.2.101–v0.2.112", slow),
+        ("PreToolUse", "Agent|Task", "agent-brief-kg-inject", "",
+         {"timeout": 10}, "v0.2.101–v0.2.112", slow),
+        ("PostToolUse", "Read", "read-context-inject", "",
+         {"timeout": 10}, "v0.2.101–v0.2.112", slow),
+        ("UserPromptSubmit", "", "prompt-context-inject", "",
+         {"timeout": 10}, "v0.2.102–v0.2.112", slow),
+        ("PreCompact", "*", "pre-compact-save", "", {},
+         "v0.2.102–v0.2.106", unbounded),
+        ("UserPromptSubmit", "", "agent-alerts-deliver", "", {},
+         "v0.2.102–v0.2.106", unbounded),
+        ("PostToolUse", "*", "agent-alerts-deliver", "", {},
+         "v0.2.102–v0.2.106", unbounded),
+        ("SubagentStart", "", "subagent-start-kg-inject", "", {},
+         "v0.2.102–v0.2.106", unbounded),
+        ("SubagentStop", "", "subagent-stop-reconcile", "", {},
+         "v0.2.102–v0.2.106", unbounded),
+        ("WorktreeCreate", "", "worktree-guard", "", {},
+         "v0.2.102–v0.2.106", unbounded),
+        ("PreToolUse", shell, "pre-vercel-token-guard", user_args,
+         {"timeout": 2, "if": vercel_if}, "v0.2.0–v0.2.79", vercel),
+        ("PreToolUse", shell, "pre-vercel-token-guard", tool_args,
+         {"timeout": 2, "if": vercel_if}, "2026-05-08 (main)", vercel),
+        ("PreToolUse", shell, "pre-vercel-token-guard", "",
+         {"timeout": 2, "if": vercel_if},
+         "v0.2.0–v0.2.10 (the root's own settings.json)", vercel),
+        ("PreToolUse", shell, "pre-vercel-token-guard", tool_args,
+         {"timeout": 2}, "v0.1.6", vercel),
+        ("PreToolUse", "*", "pre-tool-use", tool_args,
+         {"timeout": 3}, "v0.1.0–v0.1.6", early),
+        ("PreToolUse", "Edit", "pre-edit-context-inject", edit_args,
+         {"timeout": 8}, "v0.1.0–v0.1.6", early),
+        ("PreToolUse", "Edit", "pre-edit-context-inject", "",
+         {"timeout": 8}, "v0.1.x, command healed by a later update", early),
+        ("PreToolUse", "Edit", "pre-edit-context-inject", edit_args,
+         {"timeout": 8, "if": "Edit(*)"}, "2026-05-08 (main)", early),
+        ("PostToolUse", "Edit|Write", "post-file-edit", path_arg,
+         {"timeout": 5}, "v0.1.0–v0.1.6", early),
+        ("PostToolUse", "Edit|Write", "post-tool-security", path_arg,
+         {"timeout": 5}, "v0.1.0–v0.1.6", early),
+        ("PostToolUse", "Edit|Write", "post-file-edit", path_arg,
+         {"timeout": 5, "if": "Edit(*)|Write(*)"}, "2026-05-08 (main)", one_rule),
+        ("PostToolUse", "Edit|Write", "post-tool-security", path_arg,
+         {"timeout": 5, "if": "Edit(*)|Write(*)"}, "2026-05-08 (main)", one_rule),
+        ("PostToolUse", "Edit|Write", "post-file-edit", "",
+         {"timeout": 5, "if": "Edit(*)|Write(*)"}, "v0.2.0", one_rule),
+        ("PostToolUse", "Edit|Write", "post-tool-security", "",
+         {"timeout": 5, "if": "Edit(*)|Write(*)"}, "v0.2.0", one_rule),
+        ("PostToolUse", "Edit|Write", "py-compile-check", "",
+         {"timeout": 10, "if": "Write(*.py)"}, "v0.2.75–v0.2.79",
+         "the rule keeps the syntax check from running after an Edit"),
+    )
+    flavours = (
+        ("sh", 'bash "${{CLAUDE_PROJECT_DIR:-.}}/.claude/hooks/{script}"{args}'),
+        ("ps1", 'powershell -NoProfile -ExecutionPolicy Bypass -File '
+                '"${{CLAUDE_PROJECT_DIR}}/.claude/hooks/{script}"{args}'),
+    )
+    rows = []
+    for ext, cmd_fmt in flavours:
+        for event, matcher, stem, args, fields, shipped, why in table:
+            script = f"{stem}.{ext}"
+            rows.append(PriorShippedShape(
+                event=event, matcher=matcher, target=script,
+                command_key=hook_command_key(
+                    cmd_fmt.format(script=script, args=args)),
+                fields=tuple(sorted({"type": "command", **fields}.items())),
+                shipped=shipped,
+                retired_in="v0.2.113",
+                reason=why,
+                replacement=(
+                    f"the current template's {script} registration ({event})"
+                ),
+            ))
+    return tuple(rows)
+
+
 #: The table. One row per (event, matcher, script) shape VCO shipped and
 #: has since reshaped. ``tests/test_v02101_settings_reshape.py`` pins every
 #: row to BOTH settings templates: the template must still ship the script
 #: under the row's matcher (else the row is dead), and its shape must differ
 #: from the row (else there is nothing to reshape).
 PRIOR_SHIPPED_SHAPES: Tuple[PriorShippedShape, ...] = (
-    _v02101_reshape_rows() + _v02102_reshape_rows() + _v02110_reshape_rows())
+    _v02101_reshape_rows() + _v02102_reshape_rows() + _v02110_reshape_rows()
+    + _v02113_reshape_rows())
 
 
 # ── MIGRATED matchers (v0.2.102 W5-D) ──────────────────────────────────────
@@ -1291,6 +1435,27 @@ def _matcher_migrations() -> Tuple[MatcherMigration, ...]:
                 "edit_post_check reports py_compile as the Edit checker; the "
                 "Write-only group never ran it on an Edit"
             )),
+        # v0.2.113: the matchers v0.1.x shipped. Claude Code matches a group
+        # by tool name or regular expression; these are permission rules, and
+        # as regular expressions they are invalid ("nothing to repeat"), so
+        # the group never fired — and the merge, seeing the script registered,
+        # never added the working one beside it.
+        *(
+            MatcherMigration(
+                event=event, old=old, new=new, targets=both(*stems),
+                retired_in="v0.2.113",
+                reason=(
+                    "v0.1.x wrote a permission rule where Claude Code expects "
+                    "a tool-name matcher, so the hook never ran"
+                ))
+            for event, old, new, stems in (
+                ("PreToolUse", "Bash(*vercel*--token*)", "Bash|PowerShell",
+                 ("pre-vercel-token-guard",)),
+                ("PreToolUse", "Edit(*)", "Edit", ("pre-edit-context-inject",)),
+                ("PostToolUse", "Edit(*)|Write(*)", "Edit|Write",
+                 ("post-file-edit", "post-tool-security")),
+            )
+        ),
     )
 
 
@@ -1640,6 +1805,13 @@ def scrub_retired_registrations(user_hooks: dict) -> Tuple[dict, list]:
                 match = None
                 if cmd:
                     _async = h.get("async") if isinstance(h, dict) else None
+                    # v0.2.113: until v0.2.0 the same registrations shipped
+                    # with ``"background": true``, the key Claude Code never
+                    # read. It is the same positive evidence of VCO's own
+                    # async shape; without it these copies ran synchronously
+                    # beside the dispatcher that runs the script too.
+                    if _async is None and h.get("background") is True:
+                        _async = True
                     match = match_retired_registration(
                         event, cmd,
                         hook_identity=vco_hook_script_identity(h),
@@ -2293,12 +2465,14 @@ __all__ = [
     "migration_sources",
     "PRIOR_SHIPPED_SHAPES",
     "PriorShippedShape",
+    "UNREAD_HOOK_KEYS",
     "RETIRED_REGISTRATIONS",
     "RetiredRegistration",
     "build_parser",
     "carry_parked_async_disables",
     "emit_removal_audit_rows",
     "hook_command_key",
+    "hook_fields",
     "main",
     "match_prior_shipped_shape",
     "match_retired_registration",

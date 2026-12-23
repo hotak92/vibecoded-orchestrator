@@ -32,11 +32,13 @@ from pathlib import Path
 
 import pytest
 
+from tests.common import shipped_hook_shapes as shapes
 from vco_lib import settings_merge
 from vco_lib.hook_retirements import (
     PRIOR_SHIPPED_SHAPES,
     PriorShippedShape,
     hook_command_key,
+    hook_fields,
     match_retired_registration,
     migrated_matcher,
     removal_envelope_rows,
@@ -104,7 +106,7 @@ def test_v02100_install_receives_the_raised_edit_timeout(os_name: str) -> None:
     want = _handlers(template, "PreToolUse", "pre-edit-context-inject")
     assert got == want
     ((_m, h),) = got
-    assert h.get("timeout") == 10 and h.get("if") == "Edit(*)"
+    assert h.get("timeout") == 30 and h.get("if") == "Edit(*)"
 
 
 def test_every_router_surface_of_the_upgrade_equals_a_fresh_install(os_name: str) -> None:
@@ -390,10 +392,11 @@ def test_prior_shape_row_is_live(row: PriorShippedShape) -> None:
         f"{row.target}: the template no longer ships it under {row.matcher!r} "
         "— the row reshapes into nothing; retire the row (or declare a "
         "RETIRED_REGISTRATIONS entry)")
-    assert all(hook_command_key(h) == row.command_key for h in shipped), (
-        "the row's command_key must name the template's current command")
-    as_shipped = [{k: v for k, v in h.items() if k not in ("command", "args")} for h in shipped]
-    assert as_shipped != [dict(row.fields)], (
+    if row.retired_in != "v0.2.113":  # those rows also declare old spellings
+        assert all(hook_command_key(h) == row.command_key for h in shipped), (
+            "the row's command_key must name the template's current command")
+    as_shipped = [(hook_command_key(h), hook_fields(h)) for h in shipped]
+    assert as_shipped != [(row.command_key, dict(row.fields))], (
         "the template ships this exact shape again — the row is a no-op")
 
 
@@ -401,7 +404,19 @@ def test_prior_shape_row_is_live(row: PriorShippedShape) -> None:
                          ids=lambda r: f"{r.event}-{r.matcher}-{r.target}")
 def test_prior_shape_row_matches_the_v02100_template(row: PriorShippedShape) -> None:
     """Provenance: each row is a shape VCO actually shipped — in v0.2.100,
-    or (rows retired in v0.2.110) in v0.2.109, the release before."""
+    or (rows retired in v0.2.110) in v0.2.109, the release before. The
+    v0.2.113 rows reach back to v0.1.0, so they are looked up in the full
+    shape history: the settings and the command must each have shipped for
+    that script under that event and matcher (a later update could heal the
+    command of an old registration and leave its settings)."""
+    if row.retired_in == "v0.2.113":
+        past = [r for r in shapes.load()
+                if r["event"] == row.event
+                and vco_hook_script_identity(r["hook"]) == row.target
+                and migrated_matcher(row.event, r["matcher"], row.target) == row.matcher]
+        assert any(hook_fields(r["hook"]) == dict(row.fields) for r in past)
+        assert any(hook_command_key(r["hook"]) == row.command_key for r in past)
+        return
     os_name = "linux" if row.target.endswith(".sh") else "windows"
     shipped = (_load(V02109_FIXTURES / f"{os_name}.json")
                if row.retired_in == "v0.2.110" else _v02100(os_name))

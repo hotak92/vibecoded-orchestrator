@@ -6,8 +6,8 @@ Six registrations (pre-compact-save, agent-alerts-deliver on
 UserPromptSubmit and PostToolUse, subagent-start-kg-inject,
 subagent-stop-reconcile, worktree-guard) had none and ran on the harness's
 default. They were left without one on purpose -- each must never be killed
-mid-run -- so they now state 600 s, the harness's command-hook default:
-the same bound, written down. Shipped timeouts are deliberately long; this
+mid-run -- so they now state 600 s, the harness's command-hook default (on
+UserPromptSubmit that default is only 30 s, so there it is a raise). Shipped timeouts are deliberately long; this
 test also keeps every registration's timeout positive.
 """
 from __future__ import annotations

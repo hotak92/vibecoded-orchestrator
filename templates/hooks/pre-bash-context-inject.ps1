@@ -71,7 +71,7 @@ if ([System.IO.File]::Exists($PrefilterLib)) {
 # registered timeout in seconds -- MUST MATCH both settings templates). The
 # rest of the hook runs inside try/finally so every exit path ends the timing.
 if ([System.IO.File]::Exists("$PSScriptRoot/_lib/hook-timing.ps1")) {
-    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'pre-bash-context-inject' -BudgetS 10 } catch { }
+    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'pre-bash-context-inject' -BudgetS 30 } catch { }
 }
 try {
 
@@ -317,7 +317,7 @@ except Exception:
 "@
     # v0.2.105: a DETACHED process, never an inline call. Inline, the emit
     # (hub config resolve + event post: seconds under load) ran inside the
-    # hook's 10 s window and timed it out; the .sh sibling backgrounds it with
+    # hook's then 10 s window and timed it out; the .sh sibling backgrounds it with
     # its stdio detached (MUST MATCH). The spawn goes through the ONE guarded
     # spawn home (_lib/resolve-powershell.ps1), whose POSIX branch also
     # detaches the child's stdio from the hook's pipes. A missing helper is a

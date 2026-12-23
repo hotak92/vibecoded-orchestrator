@@ -16,7 +16,7 @@
 # event and the router's own kgi/cgi query cache already serves repeats at
 # ~ms; a second wrapper cache layer would only add staleness.
 #
-# Registration: PreToolUse(Write), beside the Edit entry, timeout 10
+# Registration: PreToolUse(Write), beside the Edit entry, timeout 30
 # (SF-1: above the router's 6 s inner budget, which since v0.2.104 E-2 is
 # counted from this wrapper's start — VCO_HOOK_STARTED_AT — not from the
 # router's own main())
@@ -35,7 +35,7 @@ unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_A
 # v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
 # slow or the harness kills it (_lib/hook-timing.sh; 10 = this hook's
 # registered timeout in seconds -- MUST MATCH both settings templates).
-{ . "${BASH_SOURCE[0]%/*}/_lib/hook-timing.sh" && vco_hook_timing_begin pre-write-context-inject 10; } 2>/dev/null || true
+{ . "${BASH_SOURCE[0]%/*}/_lib/hook-timing.sh" && vco_hook_timing_begin pre-write-context-inject 30; } 2>/dev/null || true
 
 # v0.2.105: the hook's start, for the router's run deadline AND its hard
 # end-to-end deadline (the harness timeout counts from HERE).

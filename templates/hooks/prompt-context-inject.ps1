@@ -23,7 +23,7 @@ if ($env:VCT_DISABLE_HOOKS) { exit 0 }
 # registered timeout in seconds -- MUST MATCH both settings templates). The
 # whole hook runs inside try/finally so every exit path ends the timing.
 if ([System.IO.File]::Exists("$PSScriptRoot/_lib/hook-timing.ps1")) {
-    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'prompt-context-inject' -BudgetS 10 } catch { }
+    try { . "$PSScriptRoot/_lib/hook-timing.ps1"; Start-VcoHookTiming -Hook 'prompt-context-inject' -BudgetS 30 } catch { }
 }
 try {
 . "$PSScriptRoot/_lib/hook-stdin.ps1"  # UTF-8 payload read + UTF-8 output (before stderr-cap)
