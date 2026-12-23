@@ -375,17 +375,10 @@ def _windows_powershell_version() -> tuple[int, int] | None:
 
 
 def _windows_has_git_bash() -> bool:
-    """Return True when Git Bash appears to be on PATH.
+    """True when Git Bash can be found (the WSL ``bash.exe`` does not count)."""
+    from vco_lib.windows_bash import find_bash
 
-    We resolve `bash.exe` via `shutil.which` and accept it as Git Bash if
-    its path contains a `Git/` (or `Git\\`) component — that excludes
-    Cygwin / MSYS standalone installs which the audit does not target.
-    """
-    bash = shutil.which("bash") or shutil.which("bash.exe")
-    if not bash:
-        return False
-    norm = bash.replace("\\", "/").lower()
-    return "/git/" in norm or norm.endswith("/git/usr/bin/bash.exe") or "/cmd/" in norm
+    return find_bash() is not None
 
 
 def _check_windows_shell_prereqs() -> None:

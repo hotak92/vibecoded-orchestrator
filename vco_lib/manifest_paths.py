@@ -70,10 +70,36 @@ def manifest_path(folder: "Path | str") -> Path:
     return Path(folder) / MANIFEST_REL
 
 
+#: The manifest sections keyed by a project-relative path.
+_PATH_KEYED_SECTIONS = ("files", "preserved_files", "provider_parked_agents")
+
+
+def posix_manifest_keys(manifest: dict) -> dict:
+    """``manifest`` with every path key spelled with ``/`` (in place).
+
+    VCO before v0.2.113 wrote the keys with the separator of the machine, so a
+    manifest from Windows has ``.claude\\hooks\\x.sh``. One spelling lets every
+    reader compare keys directly, and a project shared between Windows and
+    Linux has one entry per file. When both spellings are present, the ``/``
+    one, written later, wins.
+    """
+    from vco_lib.paths import to_posix_rel
+
+    for section in _PATH_KEYED_SECTIONS:
+        rows = manifest.get(section)
+        if isinstance(rows, dict) and any("\\" in str(key) for key in rows):
+            manifest[section] = {
+                **{to_posix_rel(k): v for k, v in rows.items() if "\\" in str(k)},
+                **{k: v for k, v in rows.items() if "\\" not in str(k)},
+            }
+    return manifest
+
+
 __all__ = [
     "MANIFEST_BASENAME",
     "MANIFEST_DIR_NAME",
     "MANIFEST_REL",
     "MANIFEST_REL_POSIX",
     "manifest_path",
+    "posix_manifest_keys",
 ]

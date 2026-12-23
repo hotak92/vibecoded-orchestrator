@@ -3181,7 +3181,7 @@ def _read_manifest(folder: Path) -> dict:
         # schema_version stays 2, matching the `dismissals` precedent.
         if not isinstance(data.get("packs"), dict):
             data["packs"] = {}
-        return data
+        return _manifest_paths.posix_manifest_keys(data)
     except Exception:
         # Corrupt manifest — treat as missing to avoid blocking the install.
         return dict(empty)
@@ -3244,6 +3244,10 @@ class _BundleFileOp:
     transform: Optional[Callable[[bytes], bytes]] = None
     always_overwrite: bool = False
     regenerated_data: bool = False
+
+    def __post_init__(self) -> None:
+        # One spelling on every OS: these are manifest keys (`posix_manifest_keys`).
+        self.dest_rel, self.source_rel = to_posix_rel(self.dest_rel), to_posix_rel(self.source_rel)
 
 
 def _enumerate_bundle_files(
@@ -6907,6 +6911,8 @@ def _legacy_kg_drop_revalidated(
     # F-2 self veto FIRST: it is readable even when launcher.db is not, and it
     # can only ever REFUSE — never widen the blast radius.
     if project_folder:
+        if not Path(project_folder).is_dir():
+            return False  # its settings pins cannot be read
         try:
             veto = _self_veto_tokens("", Path(project_folder))
             decomp_self = _strip_known_suffix(class_name, _KG_FAMILY_SUFFIXES_ALL)
@@ -6963,6 +6969,8 @@ def _legacy_codegraph_drop_revalidated(
     prefix, _sfx = decomp
     # F-2 self veto FIRST (readable without launcher.db; can only refuse).
     if project_folder:
+        if not Path(project_folder).is_dir():
+            return False  # its settings pins cannot be read
         try:
             if _keep_token_hit(
                 class_name, prefix, _self_veto_tokens("", Path(project_folder)),
@@ -6993,7 +7001,10 @@ def _embeddable_project_folder(project_folder: Optional[Path]) -> str:
     """
     if project_folder is None:
         return ""
-    raw = str(project_folder)
+    # `/` on Windows: Git Bash (the shell of Claude Code's Bash tool) halves the
+    # literal's doubled backslashes, Python then reads escapes, and the guard
+    # looked for the settings pin in a folder that does not exist.
+    raw = project_folder.as_posix()
     if '"' in raw or "'" in raw:
         return ""
     return raw

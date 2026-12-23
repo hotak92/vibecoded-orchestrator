@@ -57,7 +57,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -574,6 +574,27 @@ class EmittedCommandCarriesTheFolderTests(_Case):
         self.assertEqual(deleted, [],
                          "the emitted command DELETED a settings-pinned live class")
         self.assertTrue(printed and printed[0].startswith("REFUSED"), printed)
+
+    def test_a_windows_folder_survives_every_shell_unchanged(self):
+        """v0.2.113: Git Bash halves doubled backslashes inside double quotes,
+        so the pasted command named a folder that does not exist and the
+        settings pin was never read."""
+        folder = PureWindowsPath("C:/VCO/new\\tools/proj")
+        for render, cands in (
+                (project_init._format_legacy_kg_command, self.KG_CANDS),
+                (project_init._format_legacy_codegraph_command, self.CODE_CANDS)):
+            payload = self._payloads(render(REG_NAME, URL, cands, project_folder=folder))[0]
+            self.assertIn("f='C:/VCO/new/tools/proj'", payload)
+
+    def test_a_folder_that_is_gone_refuses_the_drop(self):
+        """Its settings pins cannot be read, so the class cannot be called dead."""
+        self.seed_registered()
+        gone = str(self.proj / "gone")
+        with self.pin():
+            self.assertFalse(project_init._legacy_kg_drop_revalidated(
+                "Nobody_KnowledgeGraph", gone))
+            self.assertFalse(project_init._legacy_codegraph_drop_revalidated(
+                "Nobody_CodeFunction", gone))
 
     def test_running_the_emitted_payload_still_drops_a_genuine_orphan(self):
         """ACT side of the same end-to-end: the remediation must still work."""

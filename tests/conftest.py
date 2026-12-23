@@ -134,6 +134,13 @@ for _root in reversed(_CHECKOUT_IMPORT_ROOTS):
         sys.path.remove(_root_str)
     sys.path.insert(0, _root_str)
 
+if sys.platform == "win32":
+    # v0.2.113: a test that asks for `bash` gets Git's, never WSL's; a `#!`
+    # fake can be started. Product calls are not touched (see the module).
+    from tests.common import windows_shell as _windows_shell
+
+    _windows_shell.install()
+
 def _evict_modules_imported_outside(package: str, root: Path, modules=None) -> list[str]:
     """Drop cached ``package[.sub]`` modules whose file lives outside *root*.
 

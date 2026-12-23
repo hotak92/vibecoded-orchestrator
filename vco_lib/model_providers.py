@@ -296,7 +296,7 @@ def _read_project_manifest(folder: Path) -> tuple:
     a USER-triggered action: a corrupt manifest is reported as a failed row,
     and a missing one as "not bundle-installed — nothing to park".
     """
-    from vco_lib.manifest_paths import manifest_path
+    from vco_lib.manifest_paths import manifest_path, posix_manifest_keys
 
     target = manifest_path(folder)
     if not target.is_file():
@@ -307,7 +307,7 @@ def _read_project_manifest(folder: Path) -> tuple:
         return None, f"corrupt ({type(exc).__name__})"
     if not isinstance(data, dict):
         return None, "corrupt (not a JSON object)"
-    return data, ""
+    return posix_manifest_keys(data), ""
 
 
 def _write_project_manifest(folder: Path, manifest: dict) -> None:

@@ -68,6 +68,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -255,9 +256,16 @@ def _iter_proc_candidates_psutil():
             continue
 
 
+def _has_proc() -> bool:
+    """Linux's process folder. On Windows ``/proc`` is ``\\proc`` of the current
+    drive: an ordinary folder there made every parent look dead, so a second
+    session stopped the knowledge server of the first."""
+    return sys.platform != "win32" and os.path.isdir("/proc")
+
+
 def _iter_weaviate_mcp_processes():
     """Platform-dispatch process enumeration. Never raises."""
-    if os.path.isdir("/proc"):
+    if _has_proc():
         yield from _iter_proc_candidates_linux()
     else:
         yield from _iter_proc_candidates_psutil()
@@ -296,7 +304,7 @@ def _peer_is_orphaned(ppid: int) -> bool:
     try:
         if ppid <= 1:
             return True  # init (or unknowable 0) — nobody holds its pipe
-        if os.path.isdir("/proc"):
+        if _has_proc():
             comm_path = f"/proc/{ppid}/comm"
             if not os.path.exists(f"/proc/{ppid}"):
                 return True  # parent gone entirely

@@ -48,7 +48,6 @@ from __future__ import annotations
 import hmac
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -503,7 +502,9 @@ _VCT_CLI = Path(__file__).resolve().parents[1] / "tools" / "vct-secrets" / "vct"
 
 
 def _vct_cli() -> Optional[list[str]]:
-    bash = shutil.which("bash")
+    from vco_lib.windows_bash import find_bash
+
+    bash = find_bash()
     return [bash, str(_VCT_CLI)] if bash and _VCT_CLI.is_file() else None
 
 
@@ -514,7 +515,7 @@ def _store_in_file_store(value: str) -> None:
     if argv is None:
         raise StoreFailed(
             f"the hub did not answer and the file-store CLI ({_VCT_CLI}) "
-            f"cannot run here (it needs bash)"
+            f"cannot run here (it needs bash; on Windows, install Git for Windows)"
         )
     done = subprocess.run(
         [*argv, "set", "--shared", "--key", OPENAI_SECRET_NAME],
