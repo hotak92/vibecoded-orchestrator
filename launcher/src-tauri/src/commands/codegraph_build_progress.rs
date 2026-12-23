@@ -262,6 +262,77 @@ mod tests {
         assert_eq!(WalkEntry::ExtrasSync.kind(), "code_graph_extras");
     }
 
+    /// The body of `fn <name>` in `src` (to its closing brace at column 0).
+    fn body_of<'a>(src: &'a str, name: &str) -> &'a str {
+        let start = src
+            .find(&format!("fn {name}("))
+            .unwrap_or_else(|| panic!("fn {name} not found"));
+        let end = src[start..]
+            .find("\n}\n")
+            .unwrap_or_else(|| panic!("end of fn {name}"));
+        &src[start..start + end]
+    }
+
+    /// Every button and background path that walks a code graph reaches the
+    /// activity registry. Source gates (none of these files is this one, so
+    /// a needle cannot match its own test): the entry points are Tauri
+    /// commands and spawned tasks that cannot be driven from a unit test.
+    #[test]
+    fn every_code_graph_entry_point_reaches_the_activity_registry() {
+        let codegraph = include_str!("codegraph.rs");
+        // The one task every launcher-run build goes through starts the
+        // activity before anything else...
+        let task = body_of(codegraph, "run_build_task");
+        let started = task
+            .find("ActivityGuard::start(")
+            .expect("run_build_task holds a guard");
+        assert!(task[started..].contains("WalkEntry::Build.spec(&project_id, &project_name)"));
+        assert!(started < task.find("run_build_task_reporting(").unwrap());
+        // ...and each way in ends there: the "Re-build code graph" button
+        // and the banner's "Retry build" (rebuild_code_graph -> spawn_build),
+        // project create and the build an Update all / Update bundle queues
+        // (projects_v2 -> spawn_build), boot resume (spawn_resumed_build).
+        assert!(body_of(codegraph, "spawn_build").contains("run_build_task(app, project_id"));
+        assert!(
+            body_of(codegraph, "spawn_resumed_build").contains("run_build_task(app, project_id")
+        );
+        assert!(body_of(codegraph, "rebuild_code_graph").contains("spawn_build(app, project.id"));
+        assert!(body_of(codegraph, "resume_pending_builds").contains("spawn_resumed_build("));
+        assert!(include_str!("projects_v2.rs").contains("codegraph::spawn_build("));
+
+        // Re-analyze (the "Re-analyze code graph" button and its modal).
+        let reanalyze = include_str!("codegraph_reanalyze.rs");
+        let command = body_of(reanalyze, "reanalyze_code_graph");
+        let begun = command
+            .find("WalkEntry::Reanalyze")
+            .expect("Re-analyze begins its activity");
+        let run = command.find("run_reanalysis_with_stream(").unwrap();
+        assert!(begun < run, "the activity starts before the analyzer");
+        assert!(command[run..].contains("activity.finish(&result);"));
+        assert!(body_of(reanalyze, "handle_stdout_line").contains("activity.line(&p);"));
+
+        // Extra code folders: "Sync" on one folder, and the re-index after
+        // a folder is added, removed or toggled.
+        let extras = include_str!("project_codegraph_extras.rs");
+        for command in [
+            "sync_project_codegraph_extra_path",
+            "reindex_project_codegraph_after_extras_change",
+        ] {
+            assert!(
+                body_of(extras, command).contains("run_analyzer_with_stream("),
+                "{command}"
+            );
+        }
+        let wrapper = body_of(extras, "run_analyzer_with_stream");
+        assert!(wrapper.contains("WalkEntry::ExtrasSync"));
+        assert!(wrapper.contains("activity.finish(&result);"));
+        assert!(body_of(extras, "handle_analyzer_line").contains("activity.line(&p);"));
+
+        // A walk another process runs: followed from its database row.
+        assert!(include_str!("codegraph_detached_watch.rs")
+            .contains("WalkEntry::DetachedWalk.spec(&project_id, &project_name)"));
+    }
+
     fn progress_line(json: &str) -> vct_launcher_core::analyzer_progress::AnalyzerProgress {
         use vct_launcher_core::analyzer_progress::{parse_line, AnalyzerLine};
         match parse_line(json) {

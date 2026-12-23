@@ -272,6 +272,29 @@ To show an operation's two lines on a page:
 has its own event (the module tile uses `module://install-progress`) passes
 the same five values from there.
 
+## Code graph: which button is which activity
+
+Every way the launcher walks a project's code graph is an activity; the id,
+kind and title of each are decided in one place,
+`commands/codegraph_build_progress.rs::WalkEntry`, and a test there checks
+that each entry point reaches the registry.
+
+| What the user does | Command / path | Activity id | Shown as |
+|---|---|---|---|
+| Project page header: **Re-build code graph** | `rebuild_code_graph` → `spawn_build` → `run_build_task` | `code_graph:<project id>` | Code graph |
+| Code-graph banner: **Retry build** / **Rebuild** | `rebuild_code_graph` (same path) | `code_graph:<project id>` | Code graph |
+| Legacy collections dialog: rebuild after cleanup | `rebuild_code_graph` (same path) | `code_graph:<project id>` | Code graph |
+| A new project, **Update bundle**, **Update all** (the build each project's update queues when its HEAD moved or a full walk is owed) | `projects_v2` → `spawn_build` → `run_build_task` | `code_graph:<project id>` | Code graph |
+| Launcher start with builds left pending | `resume_pending_builds` → `spawn_resumed_build` → `run_build_task` | `code_graph:<project id>` | Code graph |
+| A walk another process runs (the resync after an install or an update, the owed-work worker) | `codegraph_detached_watch` (follows the `code_graph_builds` row) | `code_graph:<project id>` | Code graph |
+| Project page, Knowledge & code graph tab: **Re-analyze code graph** | `reanalyze_code_graph` | `code_graph_reanalyze:<project id>` | Code graph re-analyze |
+| Extra code folders: **Sync** on a folder; adding, removing or toggling a folder | `sync_project_codegraph_extra_path` / `reindex_project_codegraph_after_extras_change` | `code_graph_extras:<project id>` | Extra code folders |
+
+Re-analyze and the extras sync do not write a `running` row to
+`code_graph_builds` (Re-analyze writes none, the extras sync writes its
+result at the end), so that table is not where to look for them while they
+run: the activity panel is.
+
 ## Database migration 056: number to confirm before merge
 
 The progress of a detached code-graph walk is stored in
