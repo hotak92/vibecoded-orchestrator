@@ -247,7 +247,9 @@ if not ok:
 sys.exit(0)
 "@
     try {
-        $pyCode | & $VenvPy - 2>$null
+        # As a file, never through `python -`: an interpreter still reading its
+        # program from a pipe outlived a killed hook on Windows (v0.2.113).
+        Invoke-VcoPythonProgram -Python $VenvPy -Body $pyCode 2>$null
         $EmitRc = $LASTEXITCODE
         if ($null -eq $EmitRc) { $EmitRc = 0 }
     } catch { $EmitRc = 1 }

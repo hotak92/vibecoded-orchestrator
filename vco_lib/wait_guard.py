@@ -254,6 +254,7 @@ from vco_lib.wait_guard_bounded import (
     loop_iterations,
 )
 from vco_lib.wait_guard_literal import literal_text_only
+from vco_lib.console_text import read_stdin_utf8
 
 __all__ = [
     "DEFAULT_REPEAT_MAX",
@@ -2297,7 +2298,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     mode = argv[0] if argv else "pretooluse"
     try:
-        raw = sys.stdin.read()
+        raw = read_stdin_utf8()
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             raise ValueError("hook input is not a JSON object")

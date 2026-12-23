@@ -100,6 +100,7 @@ from vco_lib.powershell_command import (
     POWERSHELL_TOOL,
     command_for_bash_readers,
 )
+from vco_lib.console_text import read_stdin_utf8
 
 # --- Vocabulary ----------------------------------------------------------
 
@@ -860,7 +861,7 @@ def _cli_main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        command = sys.stdin.read()
+        command = read_stdin_utf8()
     except (OSError, UnicodeDecodeError):
         return 0
     command = command_for_bash_readers(args.tool, command)

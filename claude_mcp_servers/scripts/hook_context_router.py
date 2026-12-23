@@ -155,6 +155,7 @@ from vco_lib.inject_intent import (  # noqa: E402
     turn_budget_chars,
 )
 from vco_lib.atomic import claim_by_rename  # noqa: E402
+from vco_lib.console_text import read_stdin_utf8  # noqa: E402
 from vco_lib.env_values import env_float, env_int  # noqa: E402
 from vco_lib.hook_agent_key import agent_state_key, sanitize_agent_id  # noqa: E402
 from vco_lib.prompt_edit_nudge import nudge_block as _prompt_nudge_block  # noqa: E402
@@ -1492,7 +1493,7 @@ def _warm_legs_main() -> int:
     held_events: List[Dict] = []
     _install_warm_hold_interceptor(held, held_events)
     try:
-        spec = json.loads(sys.stdin.read() or "{}")
+        spec = json.loads(read_stdin_utf8() or "{}")
     except (json.JSONDecodeError, UnicodeDecodeError):
         return 0
     if not isinstance(spec, dict):
@@ -2199,7 +2200,7 @@ def _main(argv: List[str]) -> int:
         return 0
 
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(read_stdin_utf8() or "{}")
         if not isinstance(payload, dict):
             payload = {}
     except (json.JSONDecodeError, UnicodeDecodeError):

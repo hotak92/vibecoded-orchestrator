@@ -82,6 +82,7 @@ from vco_lib.bash_write_targets import (
     prebash_query_parts,
     strip_heredocs,
 )
+from vco_lib.console_text import read_stdin_utf8
 
 # --- Intents -----------------------------------------------------------------
 
@@ -1505,7 +1506,7 @@ def _cli_main(argv: Optional[List[str]] = None) -> int:
 
     if args.cmd == "classify":
         try:
-            command = sys.stdin.read()
+            command = read_stdin_utf8()
         except (OSError, UnicodeDecodeError):
             command = ""
         bi = classify_bash(command, args.cwd, args.tool)

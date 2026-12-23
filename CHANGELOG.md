@@ -83,6 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the next update rewrites the address in the projects' settings, `~/.claude.json` and the root's files by itself, and
   creates no container anew. An address you set yourself with `localhost` stays as you wrote it: each VCO process tries
   both addresses at once the first time and then uses the one that answers.
+- **Windows: a hook's helper process does not stay behind for hours.** Python processes started by hooks that had been
+  killed were found a day and a half later, still waiting for input. A helper now leaves by itself after fifteen minutes
+  without an end of input, longer than any hook may run, and three hooks no longer send Python its program through a pipe.
 - **A local model server on another machine is reached there when the launcher starts a sync or a summary run.** The
   launcher passed `localhost` with the server's port to those runs instead of its address.
 - **Windows: VCO starts its bash scripts with Git Bash, never with WSL's bash.** On a machine with WSL a plain `bash` is

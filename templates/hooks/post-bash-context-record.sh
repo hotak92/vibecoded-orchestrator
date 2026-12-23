@@ -186,6 +186,7 @@ if [ -n "$VENV" ] && [ -f "$VENV" ]; then
     # could not run/complete pre-POST and the child already recorded an
     # `outcome_unsent` ledger line; anything else = the child itself
     # crashed (broken interpreter / traceback) — the hook ledgers below.
+    # (The .ps1 sibling runs its program from a temporary file: no `python -`.)
     VCT_PB_CLAIM_FILE="$CLAIM_FILE" "$VENV" -c "
 import json, os, sys
 # v0.2.94: pin the project root the hook already resolved for THIS child.

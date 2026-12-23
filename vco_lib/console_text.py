@@ -103,15 +103,44 @@ def subprocess_text_kwargs() -> dict[str, Any]:
 UTF8_PYTHON_FLAGS: tuple[str, ...] = ("-X", "utf8")
 
 
-def read_stdin_utf8() -> str:
+#: How long :func:`read_stdin_utf8` waits for the END of its input. Far above
+#: the longest hook timeout: a reader still waiting then belongs to nobody.
+STDIN_LIMIT_S = 900.0
+
+
+def _leave_orphaned(limit_s: float) -> None:
+    try:
+        os.write(2, b"vco: the program that started this one never finished its input "
+                    b"(%d s); leaving.\n" % int(limit_s))
+    except OSError:
+        pass
+    os._exit(1)  # the main thread is blocked in a read nothing else can end
+
+
+def read_stdin_utf8(limit_s: float = STDIN_LIMIT_S) -> str:
     """All of stdin as UTF-8, whatever the locale. ``sys.stdin.read()`` decodes
     with the ANSI code page on Windows, so a path like ``C:/Users/José`` in the
-    launcher's request arrived as another path. A UTF-8 mark is dropped; a
-    replaced stdin without bytes (a test's ``StringIO``) is read as it is."""
+    launcher's request arrived as another path. A UTF-8 mark is dropped, line
+    ends become ``\\n``; a replaced stdin without bytes (a test's ``StringIO``)
+    is read as it is.
+
+    The PROCESS ends after *limit_s* without an end of input (v0.2.113). On
+    Windows, children of hooks that had been killed were found a day and a
+    half later, still waiting here: the end of the pipe never came."""
+    import threading  # noqa: PLC0415
+
     raw = getattr(sys.stdin, "buffer", None)
     if raw is None:
         return sys.stdin.read()
-    return raw.read().decode("utf-8-sig", errors="replace")
+    guard = threading.Timer(limit_s, _leave_orphaned, args=(limit_s,))
+    guard.daemon = True
+    guard.start()
+    try:
+        data = raw.read()
+    finally:
+        guard.cancel()
+    text = data.decode("utf-8-sig", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def console_print(*args: Any, file: Any = None, **kwargs: Any) -> bool:
@@ -200,4 +229,4 @@ def harden_stdio(streams: Optional[Iterable[str]] = None, *, platform: Optional[
 
 
 __all__ = ["ASCII_ERROR_HANDLER", "ASCII_FALLBACKS", "console_print", "harden_stdio",
-           "UTF8_PYTHON_FLAGS", "read_stdin_utf8", "stream_plan", "subprocess_text_kwargs", "to_console_ascii"]
+           "STDIN_LIMIT_S", "UTF8_PYTHON_FLAGS", "read_stdin_utf8", "stream_plan", "subprocess_text_kwargs", "to_console_ascii"]

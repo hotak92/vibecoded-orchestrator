@@ -28,6 +28,7 @@ from vco_lib.codegraph_row_classify import CODEGRAPH_IGNORE_PARTS
 from vco_lib.codegraph_source_filter import NEEDS_MANIFEST
 from vco_lib.env_values import env_int
 from vco_lib.lane_reservation import LANES_SUFFIX
+from vco_lib.console_text import read_stdin_utf8
 
 COUNT_ENV = "VCO_SNAPSHOT_FILELIST_N"
 DEFAULT_COUNT = 30
@@ -96,7 +97,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--project", required=True)
     args = parser.parse_args(argv)
     try:
-        payload = json.loads(sys.stdin.read())
+        payload = json.loads(read_stdin_utf8())
     except ValueError:
         payload = {}
     if not isinstance(payload, dict):

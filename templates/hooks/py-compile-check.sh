@@ -60,6 +60,7 @@ fi
 #   ""            → no file to check (malformed/absent file_path) → exit 0
 #   "OK"          → compiled clean
 #   "ERR:<msg>"   → real syntax/compile error with the true message
+# (The .ps1 sibling runs its program from a temporary file: no `python -`.)
 RESULT=$(printf '%s' "$HOOK_STDIN" | "$PY" -c '
 import json, sys, py_compile
 

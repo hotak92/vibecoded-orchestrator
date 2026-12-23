@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -88,3 +89,71 @@ def test_the_url_guard_understands_a_python_that_ends_lines_with_crlf(tmp_path: 
          "vco_ssrf_run http://x/ /nowhere\nprintf '%s|%s|' \"$_vco_ssrf_verdict\" \"$_vco_ssrf_pairs\""],
         capture_output=True, timeout=60, env=dict(os.environ))
     assert done.stdout == b"block|127.0.0.1:8081|", done.stderr
+
+
+# ─── a reader whose input never ends ────────────────────────────────────
+
+
+def _reader(limit: float) -> "subprocess.Popen[bytes]":
+    code = ("import sys\nfrom vco_lib import console_text as c\n"
+            f"sys.stdout.write(ascii(c.read_stdin_utf8({limit})))")
+    return subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, cwd=REPO_ROOT,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def test_a_reader_whose_input_never_ends_leaves_by_itself():
+    """Children of killed hooks waited on Windows for a day and a half."""
+    child = _reader(0.5)
+    assert child.stdin is not None and child.stderr is not None and child.stdout is not None
+    try:
+        child.stdin.write(b"{")
+        child.stdin.flush()
+        assert child.wait(timeout=60) == 1  # stdin is still open here
+        assert b"never finished its input" in child.stderr.read()
+    finally:
+        child.kill()
+        for stream in (child.stdin, child.stdout, child.stderr):
+            stream.close()
+
+
+def test_a_complete_input_is_read_whole():
+    out, err = _reader(30).communicate("a\r\nJosé".encode("utf-8"), timeout=60)
+    assert (out.decode("ascii"), err) == (ascii("a\nJosé"), b"")
+
+
+def test_the_limit_is_longer_than_every_hook_timeout():
+    root = REPO_ROOT / "templates"
+    timeouts = [int(n) for f in root.rglob("settings*.template")
+                for n in re.findall(r'"timeout":\s*(\d+)', f.read_text(encoding="utf-8"))]
+    assert timeouts
+    from vco_lib.console_text import STDIN_LIMIT_S
+
+    assert STDIN_LIMIT_S > max(timeouts)
+
+
+@pytest.mark.parametrize("args", [
+    ["vco_lib.gateway_preflight"],
+    ["vco_lib.kill_guard", "rewrite"],
+    ["vco_lib.kill_guard", "static"],
+    ["vco_lib.wait_guard", "pretooluse"],
+    ["vco_lib.bash_write_targets"],
+    ["vco_lib.git_commit_gate"],
+    ["vco_lib.inject_intent", "classify"],
+    ["vco_lib.recent_files", "--project", "."],
+    ["vco_lib.powershell_command", "translate"],
+])
+def test_every_hook_helper_reads_through_the_bounded_reader(args):
+    """Run for real with the limit lowered and an input that never ends."""
+    code = ("import runpy, sys\nfrom vco_lib import console_text as c\nreal = c.read_stdin_utf8\n"
+            "c.read_stdin_utf8 = lambda *_a: real(0.5)\n"
+            f"sys.argv = {args!r}\nrunpy.run_module({args[0]!r}, run_name='__main__')")
+    child = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                             cwd=REPO_ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    assert child.stdin is not None and child.stderr is not None
+    try:
+        child.wait(timeout=60)
+        assert b"never finished its input" in child.stderr.read()
+    finally:
+        child.kill()
+        child.stdin.close()
+        child.stderr.close()

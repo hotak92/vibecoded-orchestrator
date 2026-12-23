@@ -42,6 +42,7 @@ from typing import List, Optional
 from vco_lib.bash_command_walk import command_words, walk_command
 from vco_lib.bash_write_targets import ShellCwd, strip_heredocs
 from vco_lib.powershell_command import BASH_TOOL, POWERSHELL_TOOL, command_for_bash_readers
+from vco_lib.console_text import read_stdin_utf8
 
 __all__ = ["command_has_git_commit", "command_commit_dirs"]
 
@@ -169,7 +170,7 @@ def _cli_main(argv: Optional[List[str]] = None) -> int:
                         choices=(BASH_TOOL, POWERSHELL_TOOL))
     args = parser.parse_args(argv)
     try:
-        command = sys.stdin.read()
+        command = read_stdin_utf8()
     except (OSError, UnicodeDecodeError):
         command = ""
     sys.stdout.write("1\n" if command_has_git_commit(command, args.tool) else "0\n")

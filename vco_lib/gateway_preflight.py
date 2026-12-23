@@ -46,6 +46,8 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from vco_lib.console_text import read_stdin_utf8
+
 #: The gateway route. MUST MATCH ``create_app`` in
 #: ``claude_mcp_servers/model_router/server.py``.
 ROUTE = "/vendor-keys"
@@ -249,7 +251,7 @@ def run(
 
 def main(argv: Optional[list[str]] = None) -> int:
     del argv
-    raw = sys.stdin.read()
+    raw = read_stdin_utf8()
     try:
         payload = json.loads(raw) if raw.strip() else {}
     except ValueError:
