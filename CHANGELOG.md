@@ -97,6 +97,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   squeezed into the icon column; they are one under the other.
 - Modules: the row of actions at the bottom of a card wraps, so the per-project switch takes its own line instead of
   being pushed beside the Install button.
+- On a Docker host the launcher never cleaned up broken or orphaned module containers: it read the container list in
+  podman's format only, so every pass failed ("parse podman ps json: trailing characters") and was skipped. Both
+  formats are read now. The rules for what may be removed are unchanged: only module containers this install created
+  (its label) that no project claims or that run an outdated image.
 - Launcher tests that start a real module container removed it with `podman` only; on a Docker host the container
   stayed and restarted forever after the run. They now remove it with the runtime that started it. A test git fetch
   may take up to 2 s (it was 0.4 s, too little on a slow Windows machine).

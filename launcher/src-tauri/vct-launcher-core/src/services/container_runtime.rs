@@ -1675,46 +1675,76 @@ pub fn image_refs_equivalent(a: &str, b: &str) -> bool {
     a_tail == b_tail
 }
 
-/// v0.2.52 V52-D.2: parse `podman ps -a --format json` output into a
-/// vec of `ContainerSnapshot`. Podman emits an array of objects;
-/// each object's relevant fields are `Names` (array of strings,
-/// usually 1 element), `Image` (string), and `Command` (array of
-/// strings — argv).
+/// v0.2.52 V52-D.2: parse `<runtime> ps -a --format json` output into a
+/// vec of `ContainerSnapshot`. The two runtimes print different shapes,
+/// and both are read:
+///
+/// * podman: ONE JSON array of objects; `Names` and `Command` are arrays
+///   of strings (`Command` is the argv).
+/// * docker: one JSON object PER LINE (JSON Lines); `Names` is a string
+///   (comma-separated when a container has several names) and `Command`
+///   is a string wrapped in double quotes, truncated unless `--no-trunc`.
+///   The only reader of the command is the `{module_image}` check, so a
+///   truncated command can at worst miss a broken container, never flag a
+///   healthy one. `Labels` (a `k=v,k2=v2` string on docker) is read by
+///   `labels_from_ps_row`, which already accepts both shapes.
+///
+/// Reading only the podman shape made every reaper pass on a Docker host
+/// fail with "trailing characters" and skip.
 ///
 /// Soft-fail: missing fields produce empty strings; malformed JSON
 /// returns `Err`. The reaper treats `Err` as "skip this pass" rather
 /// than "panic" — a failed parse should not block the launcher boot.
 pub fn parse_podman_ps_json(json_str: &str) -> Result<Vec<ContainerSnapshot>, String> {
-    let raw: serde_json::Value =
-        serde_json::from_str(json_str).map_err(|e| format!("parse podman ps json: {}", e))?;
-    let arr = raw
-        .as_array()
-        .ok_or_else(|| "podman ps json: top-level not an array".to_string())?;
+    let trimmed = json_str.trim();
+    let rows: Vec<serde_json::Value> = if trimmed.starts_with('[') {
+        let raw: serde_json::Value =
+            serde_json::from_str(trimmed).map_err(|e| format!("parse ps json: {}", e))?;
+        raw.as_array()
+            .cloned()
+            .ok_or_else(|| "ps json: top-level not an array".to_string())?
+    } else {
+        trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                serde_json::from_str::<serde_json::Value>(l)
+                    .map_err(|e| format!("parse ps json line: {}", e))
+            })
+            .collect::<Result<_, _>>()?
+    };
 
-    let mut out = Vec::with_capacity(arr.len());
-    for entry in arr {
-        let name = entry
-            .get("Names")
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .unwrap_or_default();
+    let mut out = Vec::with_capacity(rows.len());
+    for entry in &rows {
+        if !entry.is_object() {
+            return Err("ps json: a row is not an object".to_string());
+        }
+        let name = match entry.get("Names") {
+            Some(serde_json::Value::Array(a)) => a
+                .first()
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default(),
+            Some(serde_json::Value::String(s)) => {
+                s.split(',').next().unwrap_or("").trim().to_string()
+            }
+            _ => String::new(),
+        };
         let image = entry
             .get("Image")
             .and_then(|v| v.as_str())
             .map(String::from)
             .unwrap_or_default();
-        let cmd_parts = entry
-            .get("Command")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_default();
+        let cmd_parts = match entry.get("Command") {
+            Some(serde_json::Value::Array(a)) => a
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            Some(serde_json::Value::String(s)) => s.trim().trim_matches('"').to_string(),
+            _ => String::new(),
+        };
         if name.is_empty() {
             // No usable name → cannot reap by name; skip.
             continue;
@@ -6542,11 +6572,52 @@ mod tests {
     #[test]
     fn v0252_d2_parse_podman_ps_json_rejects_malformed() {
         let err = parse_podman_ps_json("not json").expect_err("must fail on malformed");
-        assert!(err.contains("parse podman ps json"));
+        assert!(err.contains("parse ps json"));
 
-        let err = parse_podman_ps_json(r#"{"top": "object not array"}"#)
-            .expect_err("must fail on non-array top-level");
-        assert!(err.contains("not an array"));
+        // A docker line that is not JSON fails the whole pass (skip, never
+        // a partial read that could miss a claimed container).
+        let err = parse_podman_ps_json("{\"Names\":\"a\"}\nnot json")
+            .expect_err("must fail on a malformed line");
+        assert!(err.contains("parse ps json line"));
+
+        let err = parse_podman_ps_json(r#"[1, 2]"#).expect_err("rows must be objects");
+        assert!(err.contains("not an object"));
+    }
+
+    /// Docker prints one JSON object per line, `Names` and `Command` as
+    /// strings and `Labels` as `k=v,...`. Before this was read, every
+    /// reaper pass on a Docker host failed with "trailing characters".
+    #[test]
+    fn parse_ps_json_reads_docker_json_lines() {
+        let out = concat!(
+            r#"{"Command":"\"python -m rl_server --port 11450\"","Image":"localhost/vco-rl-reranker:0.3.2-cuda","Labels":"io.vibecoded.vct.launcher=607c758d3ee0229f,org.opencontainers.image.licenses=AGPL-3.0-or-later","Names":"vct-rl-reranker","State":"running"}"#,
+            "\n",
+            r#"{"Command":"\"podman run {module_image}\"","Image":"ghcr.io/hotak92/vct-rl-reranker:0.1.0","Labels":"","Names":"vct-rl-reranker-old,alias-two","State":"exited"}"#,
+            "\n",
+        );
+        let parsed = parse_podman_ps_json(out).expect("docker JSON lines parse");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "vct-rl-reranker");
+        assert_eq!(parsed[0].image, "localhost/vco-rl-reranker:0.3.2-cuda");
+        assert_eq!(parsed[0].cmd, "python -m rl_server --port 11450");
+        assert_eq!(
+            parsed[0].labels.get("io.vibecoded.vct.launcher").map(String::as_str),
+            Some("607c758d3ee0229f")
+        );
+        // First of several names; the quoted command still shows the
+        // broken-manifest marker.
+        assert_eq!(parsed[1].name, "vct-rl-reranker-old");
+        assert!(parsed[1].cmd.contains("{module_image}"));
+    }
+
+    /// A single docker container is one line holding one object: a valid
+    /// listing, not a "top-level not an array" error.
+    #[test]
+    fn parse_ps_json_reads_a_single_docker_line() {
+        let parsed = parse_podman_ps_json(r#"{"Names":"only","Image":"img:1"}"#).expect("parse");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "only");
+        assert_eq!(parsed[0].image, "img:1");
     }
 
     /// V52-E + V52-D.2 integration: the bare `vct-rl-reranker`
@@ -7106,6 +7177,60 @@ mod tests {
             .cloned()
             .collect();
         (report, rms)
+    }
+
+    /// Docker host: the same decision on `docker ps --format json` output
+    /// (one object per line, string Names/Labels). KEEP the claimed
+    /// container whose image matches, even though it carries this
+    /// install's label; ACT on the labelled orphan only.
+    #[tokio::test]
+    async fn reaper_on_docker_keeps_the_healthy_container_and_removes_the_orphan() {
+        use crate::services::container_ownership::fake::{ok, FakeRunner};
+        let label = crate::services::container_ownership::LAUNCHER_LABEL;
+        let out = format!(
+            "{}\n{}\n",
+            serde_json::json!({
+                "Names": "vct-rl-reranker",
+                "Image": "localhost/vco-rl-reranker:0.3.2-cuda",
+                "Command": "\"python -m rl_server\"",
+                "Labels": format!("{label}=ours0123456789ab,other=x"),
+            }),
+            serde_json::json!({
+                "Names": "vct-rl-reranker-gone",
+                "Image": "ghcr.io/hotak92/vct-rl-reranker:0.1.0",
+                "Command": "\"python -m rl_server\"",
+                "Labels": format!("{label}=ours0123456789ab"),
+            }),
+        );
+        let r = FakeRunner::new("docker");
+        r.on("ps", ok(&out));
+        r.on("rm", ok(""));
+        let claimed = claimed_set(&["vct-rl-reranker"]);
+        let ids: std::collections::HashSet<String> =
+            ["vct-rl-reranker".to_string()].into_iter().collect();
+        let report = reap_with(
+            &r,
+            &claimed,
+            |n: &str| {
+                (n == "vct-rl-reranker").then(|| "localhost/vco-rl-reranker:0.3.2-cuda".to_string())
+            },
+            move |n: &str| module_name_matches(&ids, n),
+            Some("ours0123456789ab"),
+        )
+        .await;
+        let rms: Vec<Vec<String>> = r
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c[0] == "rm")
+            .cloned()
+            .collect();
+        assert_eq!(report.errors, 0, "the docker listing must parse");
+        assert_eq!(report.reaped, 1);
+        assert_eq!(
+            rms,
+            vec![vec!["rm".to_string(), "-f".into(), "vct-rl-reranker-gone".into()]]
+        );
     }
 
     /// ACT: an orphan this install labelled is removed.
