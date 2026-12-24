@@ -137,6 +137,10 @@ pub mod services;
 pub mod state;
 #[cfg(any(test, debug_assertions))]
 pub mod test_env;
+// The one removal of a container a test really started (resolved runtime,
+// then podman and docker), shared by the launcher and hub fixtures.
+#[cfg(any(test, debug_assertions))]
+pub mod test_containers;
 // v0.2.111: the one `tracing` capture tests assert logged output with.
 #[cfg(any(test, debug_assertions))]
 pub mod test_logs;

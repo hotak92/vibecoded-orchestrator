@@ -124,6 +124,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Launcher tests that start a real module container removed it with `podman` only; on a Docker host the container
   stayed and restarted forever after the run. They now remove it with the runtime that started it. A test git fetch
   may take up to 2 s (it was 0.4 s, too little on a slow Windows machine).
+- Hub tests that start a real module container left it running on a Docker host too (`vct-rl-reranker-rs-slug`,
+  up for hours after `cargo test`). Every test that can start one, in the hub and in the launcher, now uses a name of
+  its own and removes the container at the end with the runtime that started it, also when the test fails.
 - Knowledge Graph: changing the access to a collection from a project that only reads it no longer takes it away from
   its owner. The page could also open on a project's docs, or on the shared notes, instead of the project's own notes.
 - Knowledge Graph and Code Graph: the access dialogs can no longer be closed during a save, which hid a failed one. A
