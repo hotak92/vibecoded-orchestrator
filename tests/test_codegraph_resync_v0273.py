@@ -8,6 +8,7 @@ R-5 (RT-2): detached children log to <vct_root_dir>/logs/resync-<proj>-<ts>.log
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -741,15 +742,17 @@ def test_spawn_never_forwards_prune_stale(monkeypatch, tmp_path):
     )
 
 
-def test_spawn_registers_driver_pid_with_hub(monkeypatch, tmp_path):
+def test_spawn_leaves_registration_to_the_driver(monkeypatch, tmp_path):
+    """The spawn registers nothing: ``Popen().pid`` (4321 here) is not the
+    driver's pid on Windows (venv redirector), so the DRIVER registers itself
+    with ``os.getpid()`` — the pid its progress and terminal reports carry.
+    Pinned end to end in tests/test_codegraph_driver_walk_identity.py."""
     monkeypatch.setattr(cr, "code_embed_service_healthy", lambda *a, **k: True)
     monkeypatch.setattr(cr, "count_stale_rows", lambda *a, **k: None)
     registered = []
     monkeypatch.setattr(
         cr, "_register_spawn_with_hub",
-        lambda name, pid, repo_root=None: registered.append(
-            (name, pid, str(repo_root) if repo_root is not None else None)
-        ),
+        lambda *a, **k: registered.append((a, k)),
     )
     _stub_analyzer_tree(tmp_path)
     monkeypatch.setattr(cr.subprocess, "Popen", lambda *a, **k: _FakeProc())
@@ -757,12 +760,25 @@ def test_spawn_registers_driver_pid_with_hub(monkeypatch, tmp_path):
         tmp_path, "MyProj", python_exe=sys.executable
     )
     assert result.status == "launched"
-    # name, pid, AND the repo_root path (the C-3 primary resolver) are passed.
-    assert len(registered) == 1
-    name, pid, repo_root = registered[0]
-    assert name == "MyProj"
-    assert pid == 4321
-    assert repo_root == str(tmp_path)
+    assert result.pid == 4321, "the spawn still reports the pid it started"
+    assert registered == []
+
+
+def test_driver_registers_itself_with_its_own_pid(monkeypatch, tmp_path):
+    """name, the driver's own pid, AND the repo_root path (the C-3 primary
+    resolver) are passed — by the driver, once, before the walk."""
+    registered = []
+    monkeypatch.setattr(
+        cr, "_register_spawn_with_hub",
+        lambda name, pid, repo_root=None: registered.append(
+            (name, pid, str(repo_root) if repo_root is not None else None)
+        ),
+    )
+    monkeypatch.setattr(cr, "_run_resync_and_verify_slotted", lambda *a, **k: 0)
+    assert cr.run_resync_and_verify(
+        "MyProj", tmp_path, tmp_path / "analyze_code_graph.py"
+    ) == 0
+    assert registered == [("MyProj", os.getpid(), str(tmp_path))]
 
 
 def test_hub_registration_is_soft_when_hub_down(monkeypatch, tmp_path):

@@ -357,11 +357,16 @@ async fn get_project_by_slug_route(
 
 #[derive(Debug, Deserialize)]
 struct RegisterCodegraphBuildReq {
-    /// OS pid of the DETACHED analyzer driver (must be > 0). This is the
-    /// wrapper/driver pid (`codegraph_resync.py --run-resync`), NOT the
-    /// analyzer child — the driver is what outlives the launcher. On a
-    /// terminal report it is the row-match guard: only a still-`running`
-    /// row carrying exactly this pid finalizes.
+    /// OS pid of the DETACHED analyzer driver (must be > 0): the driver
+    /// process (`codegraph_resync --run-resync`) itself, NOT the analyzer
+    /// child — the driver is what outlives the launcher. The driver
+    /// registers ITSELF with its own `os.getpid()`, the pid its progress and
+    /// terminal reports carry; its spawner never registers it, because on
+    /// Windows the spawner's `Popen().pid` is a venv redirector's (a venv's
+    /// `Scripts\python.exe` runs the real interpreter as a child), which no
+    /// report would ever match. On a progress or terminal report it is the
+    /// row-match guard: only a still-`running` row carrying exactly this pid
+    /// takes it.
     pid: u32,
     /// Free-text origin marker (e.g. "install_resync"). Advisory only.
     #[serde(default)]

@@ -3552,10 +3552,10 @@ def clear_orphan_deferral_after_reaping(analyzer: Any) -> None:
 #
 # NO LATCH here (deliberate, verified): the shared wire helper
 # `_hub_post_codegraph_build` has exactly two one-shot callers, each in its
-# own short-lived process — `_register_spawn_with_hub` fires ONCE per resync
-# spawn (install process) and `_report_terminal_to_hub` fires ONCE per walk
-# completion (detached driver process) — unlike the MCP surfaces, there is
-# no long-lived process that would re-present the dead pin.
+# own short-lived process — `_register_spawn_with_hub` fires ONCE per driver
+# run (at its start) and `_report_terminal_to_hub` fires ONCE per walk
+# completion (both in the detached driver process) — unlike the MCP surfaces,
+# there is no long-lived process that would re-present the dead pin.
 
 #: The ONE definitive line. Byte-identical to every mirror.
 STALE_ENV_TOKEN_MESSAGE = (
@@ -3748,6 +3748,13 @@ def _register_spawn_with_hub(
     via vct-hub, so the GUI top progress shows the walk and the boot
     orphan-sweep can death-detect it (pid-aliveness).
 
+    Called by the DRIVER with its own ``os.getpid()``
+    (:func:`run_resync_and_verify`), never by the spawner: the hub matches
+    the walk's progress and terminal reports by exact pid, and the spawner's
+    ``Popen().pid`` is not the driver's on Windows, where a venv's
+    ``Scripts\\python.exe`` is a redirector that runs the real interpreter as
+    its child. The name is historical.
+
     Body: ``{"status": "running", "pid": <pid>, "source": "install_resync",
     "repo_root": "<abs repo root>"}`` — see ``_hub_post_codegraph_build``
     for the shared wire contract. The COMPLETION half of this contract is
@@ -3938,9 +3945,11 @@ def _report_terminal_to_hub(
     "repo_root":
     ..., "files_analyzed": N?, "duration_ms": M?, "error_message": ...?,
     "log_tail": ...?, "analyzed_commit": ...?}``. ``pid`` is this driver
-    process (== the pid the spawn registered, os.getpid()); the hub finalizes
-    ONLY a still-``running`` row carrying this exact pid, so a superseding
-    walk's fresh registration is never clobbered by a stale report.
+    process, ``os.getpid()`` — the pid the driver registered itself with in
+    :func:`run_resync_and_verify` (never the spawner's ``Popen().pid``, which
+    on Windows is the venv redirector's); the hub finalizes ONLY a
+    still-``running`` row carrying this exact pid, so a superseding walk's
+    fresh registration is never clobbered by a stale report.
 
     Same soft-fail posture as registration: hub down / endpoint absent /
     token missing → debug log, never a gate on the driver's exit.
@@ -4004,8 +4013,9 @@ def _is_invalid_status_refusal(exc: BaseException) -> bool:
 def _report_skip_to_hub(project_name: str, repo_root: "Path | str | None",
                         reason: str) -> None:
     """The ONE home of a driver's "this run was skipped" terminal report
-    (the driver-claim skip and the walk-claim skip). A no-op on the hub
-    whenever this driver's pid does not own a running row. Soft-fail."""
+    (the walk-claim skip and the revision heal that re-extracts nothing).
+    A no-op on the hub whenever this driver's pid does not own a running
+    row. Soft-fail."""
     try:
         _report_terminal_to_hub(
             project_name, "skipped", repo_root=repo_root,
@@ -4449,20 +4459,22 @@ def run_resync_and_verify(
             f"is already running — skipping",
             flush=True,
         )
-        # v0.2.106 fix round 1 (U1-1): close THIS driver's row as skipped
-        # when its spawn registration took one. Against a current hub the
-        # registration was refused while the twin was alive, so this is a
-        # no-op (the hub finalizes only a running row with this pid); against
-        # an older hub, which let the registration steal the twin's row, it
-        # turns the later "died before completing" sweep into "skipped".
-        _report_skip_to_hub(
-            project_name, repo_root,
-            "another resync for this project is already running — this run "
-            "was skipped, not failed; the running resync reports the build's "
-            "real outcome",
-        )
+        # No hub report here: this driver registers itself only AFTER taking
+        # the claim (below), so a driver that loses it owns no build row —
+        # the twin holding the claim keeps its row and reports its outcome.
+        # (Before the driver registered itself, the SPAWN registered it and
+        # this arm closed that row as "skipped".)
         return 0
     try:
+        # R-4 registration, by the driver itself: registration, the progress
+        # relay (`_walk_progress_channel`) and the terminal report
+        # (`_report_terminal_to_hub`) all carry this process's os.getpid(),
+        # the one pid the hub's exact-pid guard can match. Before the
+        # queueing below, so a walk waiting for a machine slot already shows
+        # as running. Soft: a refused registration (a live twin's row) or a
+        # hub that is down never gates the walk.
+        _register_spawn_with_hub(project_name, os.getpid(), repo_root=repo_root)
+
         slots = machine_slot_count()
         wait_s = max(0, env_float(_DRIVER_WAIT_ENV, _DRIVER_WAIT_DEFAULT_S))
 
@@ -4564,7 +4576,8 @@ def _run_resync_and_verify_slotted(
        owed but deleted-file rows awaiting the sweep, or a code-model slot
        fill owed → the whole-repo walk.
     2. Posts the TERMINAL build status to the hub (v0.2.91 #31 — the
-       completion half of the R-4 spawn registration; without it the
+       completion half of the R-4 registration the driver made of itself
+       in :func:`run_resync_and_verify`; without it the
        pid-aliveness reconciler false-failed every successful walk).
        ``log_path`` (the spawn's shared per-run log, forwarded via
        ``--log-path``) is where the analyzer's end-of-walk summary lines
@@ -4600,10 +4613,12 @@ def _run_resync_and_verify_slotted(
             _python_exe.resolve_or_current(), Path(repo_root), Path(analyzer_path),
             project_name, index_dot_claude=index_dot_claude, force_rewalk=force_rewalk,
         ))
-        # #31 discipline: the spawn's registration (when there was one — the
-        # retry and manual paths register nothing) must not be left to the
-        # pid-aliveness reconciler's false "died before completing" verdict
-        # ~24 min later. An unregistered pid is a soft no-op server-side.
+        # #31 discipline: this driver's own registration (made in
+        # `run_resync_and_verify` on every entry path — update spawn, retry,
+        # manual) must not be left to the pid-aliveness reconciler's false
+        # "died before completing" verdict. An unregistered pid (the hub
+        # refused it for a live twin, or was down) is a soft no-op
+        # server-side.
         # Soft-fail as everywhere: observability never gates the exit.
         try:
             _report_terminal_to_hub(
@@ -4835,8 +4850,8 @@ def _run_resync_and_verify_slotted(
             flush=True,
         )
         # v0.2.103 (review R1-2), the #31 discipline the stale-image refusal
-        # ~100 lines above already follows: when THIS driver was spawned by a
-        # REGISTERING path (``_register_spawn_with_hub``), the build row
+        # ~100 lines above already follows: when THIS driver's own
+        # registration (``run_resync_and_verify``) took the row, the build row
         # carries this pid, and without a terminal write the pid-aliveness
         # reconciler would later false-fail it ("a success-exit and a
         # mid-run death are indistinguishable from pid-gone alone"). When the
@@ -4851,7 +4866,7 @@ def _run_resync_and_verify_slotted(
         #   "… skipping this run (no twin walks) … reported terminal 'failed'"
         # — a red row for a project whose graph was in fact being rebuilt.
         # Fix round 1 (U1-2): whose row this closes. A LIVE twin's running
-        # row is never taken by this driver's spawn registration (the hub
+        # row is never taken by this driver's registration (the hub
         # refuses to supersede a launcher build with a fresh heartbeat or a
         # detached walk whose pid is alive), so for a launcher build /
         # Re-analyze twin this report matches nothing and that walk's own
@@ -5829,13 +5844,12 @@ def spawn_background_resync(
             except Exception:  # noqa: BLE001
                 pass
 
-    # R-4 (Python half): best-effort GUI/death-detection registration of the
-    # driver pid via vct-hub. Soft no-op when the hub or the endpoint isn't
-    # available — never gates the spawn.
-    try:
-        _register_spawn_with_hub(project_name, proc.pid, repo_root=repo_root)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("codegraph resync: hub registration raised: %s", exc)
+    # R-4 registration is NOT done here: the driver registers ITSELF
+    # (`run_resync_and_verify`, with its own os.getpid()). `proc.pid` is not
+    # the driver's pid on Windows — a venv's Scripts\python.exe is a redirector
+    # that runs the real interpreter as its CHILD — so a row keyed on it was
+    # never matched by the driver's progress and terminal reports and stayed
+    # 'running' for good (field failure, v0.2.113 "Update all").
 
     log_note = f" (log: {log_path})" if log_handle is not None else ""
     return ResyncTriggerResult(

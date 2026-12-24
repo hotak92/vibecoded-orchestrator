@@ -141,6 +141,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "no keys".
 - Coordination no longer keeps the previous project's data or typed keys after switching project, and cannot save an
   empty form over settings it could not read.
+- On Windows, the background code-graph walk of an update ("Update all") now ends as finished, failed or skipped when
+  it is done, and shows its file count while it runs. Before, every such walk stayed "running" for good, with no count,
+  although it had finished: it was registered under the process that started Python and reported under the Python
+  process itself, so its reports never matched. The walk now registers itself, which also makes a walk started by a
+  retry or by hand (`--run-resync`) appear in the launcher. Rows already stuck this way are closed at the next launcher
+  start; their outcome was lost, so they show as failed, and a Re-analyze is only needed for a project whose code
+  graph looks incomplete.
 
 ## [0.2.113] - 2026-12-24
 
