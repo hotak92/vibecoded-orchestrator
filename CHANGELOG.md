@@ -83,8 +83,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   downloaded now finish with a warning (amber) instead of a red failure.
 - Updating one project's bundle ends green when all it has to report is information (a note about kept files, a module
   that recovered by itself, a schema migration already applied). Amber is kept for something you should look at.
+- The Update-all report lists one line per project, with the count of its warnings and notes, and filters on top:
+  Needs attention, All, With warnings, Skipped, Failed. It opens on the projects that failed, have warnings or have
+  collections to re-sync when there are any, else on all of them; a project's messages open with a click on its name.
+- Modules: every card has the same height and the same layout. The description is cut at two lines; Details opens the
+  whole description, the hosts and, for a module with a per-project switch, that switch with its full explanation;
+  for the RL reranker, its training status too. The switch on the card keeps a short "?" instead of the long text.
+  On a module already installed for every project, Install is now Reinstall: it repairs the install and does not turn
+  the module on or off.
 
 ### Fixed
+- Update-all report: the two notes of a project (code graph, knowledge sync) no longer sit side by side with the first
+  squeezed into the icon column; they are one under the other.
+- Modules: the row of actions at the bottom of a card wraps, so the per-project switch takes its own line instead of
+  being pushed beside the Install button.
+- Launcher tests that start a real module container removed it with `podman` only; on a Docker host the container
+  stayed and restarted forever after the run. They now remove it with the runtime that started it. A test git fetch
+  may take up to 2 s (it was 0.4 s, too little on a slow Windows machine).
 - Code Graph: "Assign access..." did not show the access already given and removed it on Save, and it did not find
   projects with a dash or a space in their name.
 - Knowledge Graph: changing the access to a collection from a project that only reads it no longer takes it away from
