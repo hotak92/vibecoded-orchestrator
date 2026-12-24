@@ -45,14 +45,13 @@ use crate::commands::git_user_editable_merge::{
 use crate::commands::installer::{
     abort_update_restore_binaries_and_hub, assert_head_reached_upstream,
     clear_update_resume_deferral_if_solo, clear_update_resume_sentinel, collect_conflicted_files,
-    collect_diverged_files, emit_progress, ensure_hub_stopped_for_update,
+    collect_diverged_files, emit_progress, emit_progress_lines, ensure_hub_stopped_for_update,
     handle_install_phase_exit, handle_merge_in_progress_refusal,
-    handle_untracked_overwrite_post_pull, installer_step_to_user_label,
-    is_merge_or_rebase_conflict, log_conflict_payload_return, log_generic_pull_failure,
-    maybe_emit_pre_merge_deferrals, pre_pull_rename_vct_hub_binary, read_head_sha, read_remote_sha,
-    record_install_spawn_failure, refuse_if_merge_or_rebase_in_progress,
-    run_pre_merge_user_editable, write_resume_sentinel_and_deferral, DivergedFiles,
-    HeadAdvanceOutcome,
+    handle_untracked_overwrite_post_pull, install_step_known_label, is_merge_or_rebase_conflict,
+    log_conflict_payload_return, log_generic_pull_failure, maybe_emit_pre_merge_deferrals,
+    pre_pull_rename_vct_hub_binary, read_head_sha, read_remote_sha, record_install_spawn_failure,
+    refuse_if_merge_or_rebase_in_progress, run_pre_merge_user_editable,
+    write_resume_sentinel_and_deferral, DivergedFiles, HeadAdvanceOutcome,
 };
 use crate::commands::update_autostash::{stopped_on_pop_conflict, Settled, Watch};
 use crate::commands::update_gate::UpdateInProgressGuard;
@@ -1830,55 +1829,59 @@ pub(crate) const INSTALL_PCT_END: f32 = 90.0;
 /// (`"doctor"`, `"register_mcps"`, …) carry no position (`None`). A step that
 /// STARTS sits at the beginning of its slot, one that is `ok` at its end, and
 /// the final `session ok` event is the end of the band.
+///
+/// The update band's spelling of [`band_percentage`], kept for the tests
+/// that pin the band through it; the reader goes through
+/// [`InstallProgressBand`], which carries its own band.
+#[cfg(test)]
 pub(crate) fn install_step_percentage(step: &str, phase: &str) -> Option<f32> {
-    if step == "session" {
-        return (phase == "ok").then_some(INSTALL_PCT_END);
-    }
-    let (n_part, m_part) = step.split_once('/')?;
-    let total: f32 = m_part.trim().parse::<u32>().ok().filter(|m| *m > 0)? as f32;
-    let digits_end = n_part
-        .char_indices()
-        .find(|(_, c)| !c.is_ascii_digit())
-        .map(|(i, _)| i)
-        .unwrap_or(n_part.len());
-    let n: f32 = n_part[..digits_end].parse::<u32>().ok()? as f32;
-    // a sub-step letter: b = 1/5 of the slot, c = 2/5, … (capped below the
-    // next main step).
-    let sub = n_part[digits_end..]
-        .chars()
-        .next()
-        .filter(|c| c.is_ascii_lowercase())
-        .map(|c| ((c as u8 - b'a') as f32 / 5.0).min(0.8))
-        .unwrap_or(0.0);
-    let done = if phase == "ok" { 1.0 / 5.0 } else { 0.0 };
-    let slot = ((n - 1.0).max(0.0) + sub + done) / total;
-    let pct = INSTALL_PCT_START + (INSTALL_PCT_END - INSTALL_PCT_START) * slot.clamp(0.0, 1.0);
-    Some(pct)
+    band_percentage((INSTALL_PCT_START, INSTALL_PCT_END), step, phase)
 }
 
-/// The install band's running maximum: install.py's steps only ever move the
-/// bar forward (an `ok` for an earlier step, or an un-numbered event, keeps
-/// the current value). Thread-safe because the stall watchdog reads it from
-/// the same `tokio::join!` as the stdout reader.
-pub(crate) struct InstallProgressBand(std::sync::atomic::AtomicU32);
+/// Where in `band` (start %, end %) an install.py event puts the bar. The
+/// position inside the run is `install_lines::step_fraction` (one parser for
+/// the step tag, shared with the two-line fold).
+pub(crate) fn band_percentage(band: (f32, f32), step: &str, phase: &str) -> Option<f32> {
+    let slot = vct_launcher_core::install_lines::step_fraction(step, phase)?;
+    Some(band.0 + (band.1 - band.0) * slot)
+}
+
+/// A band's running maximum: install.py's steps only ever move the bar
+/// forward (an `ok` for an earlier step, or an un-numbered event, keeps the
+/// current value). Thread-safe because the stall watchdog reads it from the
+/// same `tokio::join!` as the stdout reader.
+pub(crate) struct InstallProgressBand {
+    band: (f32, f32),
+    current: std::sync::atomic::AtomicU32,
+}
 
 impl InstallProgressBand {
+    /// The orchestrator UPDATE's band
+    /// ([`INSTALL_PCT_START`]..[`INSTALL_PCT_END`]).
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
-        Self(std::sync::atomic::AtomicU32::new(
-            INSTALL_PCT_START.to_bits(),
-        ))
+        Self::with_band((INSTALL_PCT_START, INSTALL_PCT_END))
+    }
+
+    /// A band of the caller's own overlay (the first install runs install.py
+    /// between its copy and its registration phases).
+    pub(crate) fn with_band(band: (f32, f32)) -> Self {
+        Self {
+            band,
+            current: std::sync::atomic::AtomicU32::new(band.0.to_bits()),
+        }
     }
 
     pub(crate) fn current(&self) -> f32 {
-        f32::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed))
+        f32::from_bits(self.current.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Fold one event in and return the percentage to show.
     pub(crate) fn advance(&self, step: &str, phase: &str) -> f32 {
         let now = self.current();
-        match install_step_percentage(step, phase) {
+        match band_percentage(self.band, step, phase) {
             Some(p) if p > now => {
-                self.0
+                self.current
                     .store(p.to_bits(), std::sync::atomic::Ordering::Relaxed);
                 p
             }
@@ -1886,6 +1889,46 @@ impl InstallProgressBand {
         }
     }
 }
+
+/// What differs between the install.py runs the launcher drives through
+/// [`run_install_py`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InstallPyMode<'a> {
+    /// install.py's arguments.
+    pub args: &'a [String],
+    /// How the run is named in messages and logs.
+    pub what: &'static str,
+    /// The slice of the caller's percentage that install.py's numbered
+    /// steps fill (start %, end %).
+    pub band: (f32, f32),
+    /// `true` for `--update`: the launcher-restart env pair is set and every
+    /// exit is recorded in the install-phase ledger. A first install has no
+    /// running install to leave half-updated, so neither applies.
+    pub is_update: bool,
+    /// The running operation's name in the activity registry.
+    pub activity_title: &'static str,
+}
+
+/// The activity id of a streamed install.py run (an install and an update
+/// never run at once: the update gate refuses).
+pub(crate) const INSTALL_PY_ACTIVITY_ID: &str = "orchestrator:install";
+
+impl<'a> InstallPyMode<'a> {
+    /// The first install from the onboarding wizard: install.py runs between
+    /// the file copy (ends at 75 %) and the MCP registration (starts at 92 %).
+    pub(crate) fn first_install(args: &'a [String]) -> Self {
+        Self {
+            args,
+            what: "install.py",
+            band: (75.0, 90.0),
+            is_update: false,
+            activity_title: "Orchestrator install",
+        }
+    }
+}
+
+/// `install.py --update`, the mode of [`run_install_py_update`].
+const UPDATE_ARGS: &[&str] = &["--update"];
 
 /// Run `python install.py --update` in `install_path`, record the outcome, and
 /// hand the caller the facts.
@@ -1917,17 +1960,69 @@ pub(crate) async fn run_install_py_update(
     surface: &str,
     stream_to: Option<&Window>,
 ) -> Result<InstallPyRun, String> {
+    let args: Vec<String> = UPDATE_ARGS.iter().map(|a| a.to_string()).collect();
+    run_install_py(
+        install_path,
+        python_cmd,
+        surface,
+        stream_to,
+        InstallPyMode {
+            args: &args,
+            what: "install.py --update",
+            band: (INSTALL_PCT_START, INSTALL_PCT_END),
+            is_update: true,
+            activity_title: "Orchestrator update",
+        },
+    )
+    .await
+}
+
+/// Run `python install.py <mode.args>` in `install_path` and hand the caller
+/// the facts — the ONE home for an install.py spawn that streams, whatever
+/// its arguments: `--update` ([`run_install_py_update`]) and the onboarding
+/// wizard's first install (`installer::install_orchestrator`, which used to
+/// be a second spawn that waited with `.output()` and showed nothing).
+///
+/// Everything [`run_install_py_update`]'s documentation says about streaming,
+/// the two concurrently drained pipes and the stall watchdog is implemented
+/// HERE and holds for every mode. What `mode` changes: the arguments, the
+/// percentage band, and — `is_update` only — the launcher-restart env pair
+/// and the install-phase ledger.
+///
+/// With a progress surface (`stream_to`) the run is also an activity
+/// ([`INSTALL_PY_ACTIVITY_ID`]): the same two lines, for the tray.
+pub(crate) async fn run_install_py(
+    install_path: &Path,
+    python_cmd: &str,
+    surface: &str,
+    stream_to: Option<&Window>,
+    mode: InstallPyMode<'_>,
+) -> Result<InstallPyRun, String> {
     // v0.2.95 phase 3 (WP-3): the ONE home for the spawn setup — interpreter,
     // `install.py`, `.silent()`, stdin-null, cwd and the UTF-8 pair.
     let mut cmd =
-        crate::commands::installer::install_py_command(python_cmd, install_path, ["--update"]);
-    // v0.2.15 (Agent D): install.py names this PID in the
-    // `launcher_restart_required` deferral. Absence is a soft fallback.
-    cmd.env("VCT_LAUNCHER_PID", std::process::id().to_string());
-    // v0.2.17 (plan 0.0): "the Rust side is handling the restart" —
-    // install.py then skips the now-redundant `launcher_restart_required`
-    // deferral. A manual terminal run (no env) still emits it.
-    cmd.env("VCT_AUTO_RESTART_LAUNCHER", "1");
+        crate::commands::installer::install_py_command(python_cmd, install_path, mode.args);
+    if mode.is_update {
+        // v0.2.15 (Agent D): install.py names this PID in the
+        // `launcher_restart_required` deferral. Absence is a soft fallback.
+        cmd.env("VCT_LAUNCHER_PID", std::process::id().to_string());
+        // v0.2.17 (plan 0.0): "the Rust side is handling the restart" —
+        // install.py then skips the now-redundant `launcher_restart_required`
+        // deferral. A manual terminal run (no env) still emits it.
+        cmd.env("VCT_AUTO_RESTART_LAUNCHER", "1");
+    }
+    // Held by a guard: a run that is dropped or panics before its result
+    // ends the activity as interrupted instead of leaving it "running".
+    let mut job = stream_to.map(|_| {
+        use vct_launcher_core::activity::{ActivityGuard, ActivitySpec};
+        ActivityGuard::start(ActivitySpec::new(
+            INSTALL_PY_ACTIVITY_ID,
+            "install_step",
+            "VibeCoded Orchestrator",
+            mode.activity_title,
+        ))
+    });
+    let activity = job.as_ref().map(|_| INSTALL_PY_ACTIVITY_ID);
     if stream_to.is_some() {
         // v0.2.49 batch 4: mirror `_log_install_event` to stdout so the
         // multi-minute re-embed phase is not a static "Applying updates…".
@@ -1939,8 +2034,13 @@ pub(crate) async fn run_install_py_update(
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            let msg = format!("install.py --update failed to spawn: {}", e);
-            record_install_spawn_failure(install_path, install_path, surface, &msg);
+            let msg = format!("{} failed to spawn: {}", mode.what, e);
+            if mode.is_update {
+                record_install_spawn_failure(install_path, install_path, surface, &msg);
+            }
+            if let Some(job) = job.take() {
+                job.finish_err(&msg);
+            }
             return Err(msg);
         }
     };
@@ -1991,7 +2091,13 @@ pub(crate) async fn run_install_py_update(
 
     // Shared by the stdout reader (advances it) and the stall watchdog (reads
     // it), so a stall notice repeats the current percentage.
-    let install_pct = InstallProgressBand::new();
+    let install_pct = InstallProgressBand::with_band(mode.band);
+    // The two lines the modal shows, folded from install.py's events: a
+    // numbered step is line 1, anything un-numbered (a pip line, a download's
+    // bytes, a KG-sync tick) is line 2 under it. Shared with the watchdog,
+    // whose notice goes under the current step instead of replacing it.
+    let install_lines =
+        std::sync::Mutex::new(vct_launcher_core::install_lines::InstallLines::new());
 
     let read_stdout = async {
         let mut buf = Vec::<u8>::new();
@@ -2005,7 +2111,19 @@ pub(crate) async fn run_install_py_update(
                 Ok(Some(line)) => {
                     buf.extend_from_slice(line.as_bytes());
                     buf.push(b'\n');
-                    // ANY stdout line is heartbeat. install.py blocks on a
+                    // The grammar's one Rust home (and its "must match the
+                    // Python producer" contract) is
+                    // `install_lines::parse_event_line`.
+                    let event = vct_launcher_core::install_lines::parse_event_line(&line);
+                    // "My child is running and has been silent for N s":
+                    // not a sign of progress. It sets the stall clock to
+                    // the child's last REAL output, so a hung pip is still
+                    // reported as stalled however long its runner keeps
+                    // reporting that it is alive.
+                    let idle = event
+                        .as_ref()
+                        .and_then(vct_launcher_core::install_lines::IdleReport::parse);
+                    // Every OTHER stdout line is heartbeat. install.py blocks on a
                     // seed child only for the inline per-file diffs (or
                     // when the whole-tree seed's detach fails); there it
                     // is silent itself and the producer is the CHILD's own
@@ -2016,38 +2134,30 @@ pub(crate) async fn run_install_py_update(
                     // slow but healthy re-embed from looking stalled. See
                     // the stall-watchdog block below (WP-8) for the rest.
                     if let Some(state) = watchdog_state.as_ref() {
-                        state
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .note_progress();
+                        let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
+                        match &idle {
+                            Some(report) => state.note_silent_for(report.silent_for),
+                            None => state.note_progress(),
+                        }
                     }
                     let Some(window) = stream_to else { continue };
-                    // MUST MATCH `vco_lib/progress_event.py` — `EVENT_PREFIX`
-                    // (this literal, trailing space included) and
-                    // `EVENT_FIELD_COUNT` (the `splitn` below). That module is
-                    // the ONE Python home for the grammar; both producers
-                    // (`install.py::_log_install_event`,
-                    // `templates/scripts/sync_knowledge_graph.py::_emit_sync_event`)
-                    // and the relay filter
-                    // (`vco_lib/child_process.py::_EVENT_LINE_RE`) build their
-                    // lines from it. Parity is enforced by
-                    // `tests/test_v0296_lane_python_core.py::VcoEventLineGrammarParity`,
-                    // which reads THIS file and compares — not a marker scan.
-                    // Change either side alone and every progress tick stops
-                    // reaching the modal, which looks identical to a stalled
-                    // update.
-                    let Some(rest) = line.strip_prefix("[VCO-EVENT] ") else {
+                    let Some(event) = event else {
                         continue;
                     };
-                    // Format: `<step> <phase> <detail...>`. Only `start` / `ok`
-                    // become progress messages — warn/error/skip stay silent
-                    // here; they are already in the JSONL log + the failure
-                    // path's stderr.
-                    let mut parts = rest.splitn(3, ' ');
-                    let step = parts.next().unwrap_or("");
-                    let phase = parts.next().unwrap_or("");
-                    let detail = parts.next().unwrap_or("");
-                    if phase != "start" && phase != "ok" {
+                    // A download's byte report (`model-download bytes …`)
+                    // is numbers: formatted here, shown as line 2.
+                    let bytes = vct_launcher_core::install_lines::DownloadBytes::parse(&event);
+                    let (step, phase) = (event.step, event.phase);
+                    let detail: std::borrow::Cow<'_, str> = match (&bytes, &idle) {
+                        (Some(b), _) => b.line().into(),
+                        // The silent child's last line stays on line 2.
+                        (None, Some(report)) => report.text.into(),
+                        (None, None) => event.detail.into(),
+                    };
+                    // Otherwise only `start` / `ok` become progress
+                    // messages — warn/error/skip stay silent here; they are
+                    // already in the JSONL log + the failure path's stderr.
+                    if bytes.is_none() && idle.is_none() && phase != "start" && phase != "ok" {
                         continue;
                     }
                     // v0.2.106: the bar follows install.py's own step
@@ -2055,10 +2165,36 @@ pub(crate) async fn run_install_py_update(
                     // never moves backwards. It used to be pinned at 50 %
                     // for the whole run, so a finished install.py still
                     // read "50 %" until the post-install phases spoke.
+                    //
+                    // An un-numbered event (`kg-sync`, a pip line, a model
+                    // download) has no position: it changes line 2 and
+                    // leaves the step and the percentage where they are.
                     let pct = install_pct.advance(step, phase);
-                    let sub_msg = installer_step_to_user_label(step, detail);
-                    if !sub_msg.is_empty() {
-                        emit_progress(window, "install", &sub_msg, pct);
+                    // A detail can be a child's own output line (pip, a
+                    // download): shown without colour codes or redraw
+                    // frames, bounded.
+                    let shown =
+                        vct_launcher_core::line_stream::display_line(&detail).unwrap_or_default();
+                    let report = install_lines
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .event(step, &shown, install_step_known_label(step));
+                    if let Some(report) = report {
+                        emit_progress_lines(
+                            window,
+                            "install",
+                            &report.line1,
+                            report.line2.as_deref(),
+                            pct,
+                        );
+                        if let Some(id) = activity {
+                            let mut progress =
+                                vct_launcher_core::activity::Progress::step(&report.line1);
+                            if let Some(line2) = report.line2.as_deref() {
+                                progress = progress.detail(line2);
+                            }
+                            vct_launcher_core::activity::progress(id, progress);
+                        }
                     }
                 }
                 Ok(None) => break, // EOF
@@ -2105,7 +2241,18 @@ pub(crate) async fn run_install_py_update(
                     // feeds (see `read_stdout` above); the message is short
                     // by construction to honour the GUI's <200-char detail
                     // contract (progress.rs unknown-step fallback).
-                    emit_progress(window, "install", &msg, install_pct.current());
+                    // Under the current step (line 2), not in its place.
+                    let report = install_lines
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .notice(&msg);
+                    emit_progress_lines(
+                        window,
+                        "install",
+                        &report.line1,
+                        report.line2.as_deref(),
+                        install_pct.current(),
+                    );
                     tracing::warn!("[vct] {}: {}", surface, msg);
                 },
             )
@@ -2117,25 +2264,41 @@ pub(crate) async fn run_install_py_update(
 
     // Both pipes are at EOF, so the child has closed them — `wait()` reaps a
     // process that is already finishing rather than one we are still starving.
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("install.py --update wait failed: {}", e))?;
+    let status = match child.wait().await {
+        Ok(status) => status,
+        Err(e) => {
+            let msg = format!("{} wait failed: {}", mode.what, e);
+            if let Some(job) = job.take() {
+                job.finish_err(&msg);
+            }
+            return Err(msg);
+        }
+    };
+    if let Some(job) = job.take() {
+        if status.success() {
+            job.finish_ok();
+        } else {
+            job.finish_err(format!("{} exited with {}", mode.what, status));
+        }
+    }
 
     let stdout = String::from_utf8_lossy(&stdout_buf).into_owned();
     let stderr = String::from_utf8_lossy(&stderr_buf).into_owned();
 
     // v0.2.93: record a failed install phase (ERROR log + action_required
-    // ledger row) or settle a prior one on success.
-    handle_install_phase_exit(
-        install_path,
-        install_path,
-        surface,
-        status.success(),
-        status.code(),
-        &stdout,
-        &stderr,
-    );
+    // ledger row) or settle a prior one on success. `--update` only: the
+    // ledger row describes a partly-updated install.
+    if mode.is_update {
+        handle_install_phase_exit(
+            install_path,
+            install_path,
+            surface,
+            status.success(),
+            status.code(),
+            &stdout,
+            &stderr,
+        );
+    }
 
     let last_step = crate::commands::installer::classify_install_phase_exit(
         false,
@@ -2214,9 +2377,26 @@ impl StallWatchdogState {
         }
     }
 
-    /// Any stdout line counts as progress — the heartbeat contract.
+    /// A stdout line counts as progress — the heartbeat contract. (Not an
+    /// idle report: see [`Self::note_silent_for`].)
     fn note_progress(&mut self) {
         self.last_progress = std::time::Instant::now();
+    }
+
+    /// A runner reported that its child has printed nothing for `silent`:
+    /// the child's last real output was that long ago. The clock is moved
+    /// there only when that is LATER than the progress already known —
+    /// such a report never counts as progress itself, and it never hides
+    /// progress another line showed since.
+    fn note_silent_for(&mut self, silent: std::time::Duration) {
+        self.note_silent_for_at(silent, std::time::Instant::now());
+    }
+
+    fn note_silent_for_at(&mut self, silent: std::time::Duration, now: std::time::Instant) {
+        let last_real_output = now.checked_sub(silent).unwrap_or(self.last_progress);
+        if last_real_output > self.last_progress {
+            self.last_progress = last_real_output;
+        }
     }
 
     /// Should a stall notice fire at `now`? At most one notice per stall
@@ -2326,6 +2506,42 @@ mod tests {
             install_step_percentage("7c/10", "start").unwrap() > 60.0,
             "step 7 of 10 is well past the middle of the band, not pinned at 50"
         );
+    }
+
+    /// The first install gives install.py its own slice of the wizard's
+    /// percentage: the same steps fill 75..90 there, forward only, and an
+    /// un-numbered event (a pip line, a download's bytes) moves nothing.
+    #[test]
+    fn the_first_install_band_follows_the_same_steps_in_its_own_slice() {
+        let args: Vec<String> = vec!["--quiet".into()];
+        let mode = InstallPyMode::first_install(&args);
+        assert!(!mode.is_update, "no ledger row, no launcher-restart env");
+        assert_eq!(mode.band, (75.0, 90.0));
+        let band = InstallProgressBand::with_band(mode.band);
+        assert_eq!(band.current(), 75.0);
+        let mut last = band.current();
+        for (step, phase) in [
+            ("1/10", "start"),
+            ("4/10", "start"),
+            ("pip-install", "start"),
+            ("7/10", "start"),
+            ("model-download", "bytes"),
+            ("3/10", "ok"),
+            ("10/10", "ok"),
+            ("session", "ok"),
+        ] {
+            let p = band.advance(step, phase);
+            assert!(
+                p >= last && (75.0..=90.0).contains(&p),
+                "{step} {phase}: {p}"
+            );
+            if !step.contains('/') && step != "session" {
+                assert_eq!(p, last, "{step} carries no position");
+            }
+            last = p;
+        }
+        assert_eq!(last, 90.0);
+        assert_eq!(band_percentage((75.0, 90.0), "kg-sync", "start"), None);
     }
 
     #[test]
@@ -3016,6 +3232,54 @@ mod tests {
             st.notice_due(t0 + std::time::Duration::from_millis(330)),
             "and the window restarts from the heartbeat, not from the notice"
         );
+    }
+
+    /// A child that hangs: its runner keeps reporting "alive, silent for N s"
+    /// every 30 s. Those reports must not reset the clock — the notice
+    /// fires once the REAL silence reaches the window.
+    #[test]
+    fn idle_reports_do_not_hide_a_child_that_stopped_printing() {
+        use std::time::Duration;
+        let stall = Duration::from_secs(600);
+        let mut st = StallWatchdogState::new(stall);
+        let t0 = st.last_progress;
+        // The child's last real line arrived at t0. Reports every 30 s.
+        for n in 1..=19u64 {
+            let now = t0 + Duration::from_secs(30 * n);
+            st.note_silent_for_at(Duration::from_secs(30 * n), now);
+            assert_eq!(st.last_progress, t0, "report {n} moved the clock");
+            assert!(!st.notice_due(now), "{} s of silence", 30 * n);
+        }
+        let now = t0 + Duration::from_secs(600);
+        st.note_silent_for_at(Duration::from_secs(600), now);
+        assert!(st.notice_due(now), "ten minutes of real silence");
+    }
+
+    /// The other leg: a child that printed recently. The report places the
+    /// clock at its last real output, so no notice fires inside the window —
+    /// and a report never moves the clock BACK past progress already seen.
+    #[test]
+    fn idle_reports_place_the_clock_at_the_last_real_output() {
+        use std::time::Duration;
+        let stall = Duration::from_secs(600);
+        let mut st = StallWatchdogState::new(stall);
+        let t0 = st.last_progress;
+        // install.py itself was quiet for 9 min while its child kept
+        // printing lines that were throttled away; the child's last output
+        // was 40 s ago.
+        let now = t0 + Duration::from_secs(540);
+        st.note_silent_for_at(Duration::from_secs(40), now);
+        assert_eq!(st.last_progress, t0 + Duration::from_secs(500));
+        assert!(!st.notice_due(t0 + Duration::from_secs(700)));
+        assert!(st.notice_due(t0 + Duration::from_secs(1100)));
+        // A report claiming a longer silence than the progress already
+        // known changes nothing.
+        let known = st.last_progress;
+        st.note_silent_for_at(Duration::from_secs(3600), t0 + Duration::from_secs(1200));
+        assert_eq!(st.last_progress, known);
+        // A silence longer than the process has been up cannot underflow.
+        st.note_silent_for_at(Duration::from_secs(u64::MAX / 4), t0);
+        assert_eq!(st.last_progress, known);
     }
 
     #[tokio::test]

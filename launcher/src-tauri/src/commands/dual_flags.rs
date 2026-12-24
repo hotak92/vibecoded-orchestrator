@@ -201,9 +201,33 @@ pub fn parse_model_ensure_output(
     }
 }
 
+/// The activity id of a model ensure: one per scope, so a project panel
+/// shows only its own run and the host-wide surfaces only the host-wide one.
+/// MUST MATCH `modelEnsureActivityId` in `launcher/src/lib/dual-flags.ts`.
+pub fn model_ensure_activity_id(project_id: Option<&str>) -> String {
+    format!("model_ensure:{}", project_id.unwrap_or("global"))
+}
+
+/// Line 1 of an ensure before (and between) downloads: it lists what the
+/// local model server already has, which takes seconds.
+pub const MODEL_ENSURE_CHECKING: &str = "Checking the local models";
+
+/// What one stdout line of the running ensure says about its progress:
+/// a download's byte report becomes the step `Downloading <model>` with the
+/// bytes and — from the registry's pinned size, a real total — a bar. Every
+/// other line (the final JSON included) says nothing. Pure.
+pub fn model_ensure_line_progress(line: &str) -> Option<vct_launcher_core::activity::Progress> {
+    let event = vct_launcher_core::install_lines::parse_event_line(line)?;
+    let bytes = vct_launcher_core::install_lines::DownloadBytes::parse(&event)?;
+    Some(bytes.activity_progress())
+}
+
 /// Start the background ensure; `false` when python or the install root
 /// cannot be resolved (logged — the next install run still derives the plan).
-/// The finished outcome is logged AND emitted as [`MODEL_ENSURE_EVENT`].
+/// While it runs, each download reports its bytes to the activity registry
+/// ([`model_ensure_activity_id`]; the panel that started it shows the two
+/// lines and the bar). The finished outcome is logged AND emitted as
+/// [`MODEL_ENSURE_EVENT`].
 pub(crate) fn start_model_ensure(db: &Db, app: AppHandle, project_id: Option<String>) -> bool {
     let Some(root) = crate::commands::installer::resolve_install_root_sync(db) else {
         tracing::warn!("[vct] dual-flag model ensure skipped: install root not resolvable");
@@ -213,14 +237,46 @@ pub(crate) fn start_model_ensure(db: &Db, app: AppHandle, project_id: Option<Str
         tracing::warn!("[vct] dual-flag model ensure skipped: no python for vco_lib");
         return false;
     };
-    std::thread::spawn(move || {
-        let outcome = match model_ensure_command(&python, &root).output() {
-            Ok(o) => parse_model_ensure_output(o.status.success(), &o.stdout, &o.stderr),
-            Err(e) => ModelEnsureOutcome {
-                error: Some(format!("spawn failed: {e}")),
-                ..Default::default()
-            },
+    tauri::async_runtime::spawn(async move {
+        use vct_launcher_core::activity::{self, ActivityGuard, ActivitySpec, Progress};
+        let activity_id = model_ensure_activity_id(project_id.as_deref());
+        // Held by a guard: a panic in this task ends it as interrupted.
+        let job = ActivityGuard::start(ActivitySpec::new(
+            &activity_id,
+            "model_download",
+            "Local models",
+            "Model download",
+        ));
+        activity::progress(&activity_id, Progress::step(MODEL_ENSURE_CHECKING));
+        let mut cmd = tokio::process::Command::from(model_ensure_command(&python, &root));
+        // The download loop prints its byte reports only when asked
+        // (`vco_lib.progress_event`); the JSON result stays the last line.
+        cmd.env("VCO_PROGRESS_STREAM", "1");
+        let report = |stream: vct_launcher_core::line_stream::Stream, line: &str| {
+            if stream != vct_launcher_core::line_stream::Stream::Stdout {
+                return;
+            }
+            if let Some(progress) = model_ensure_line_progress(line) {
+                activity::progress(&activity_id, progress);
+            }
         };
+        let outcome =
+            match vct_launcher_core::line_stream::output_streaming(&mut cmd, &report).await {
+                Ok(o) => parse_model_ensure_output(
+                    o.status.success(),
+                    o.stdout.as_bytes(),
+                    o.stderr.as_bytes(),
+                ),
+                Err(e) => ModelEnsureOutcome {
+                    error: Some(format!("spawn failed: {e}")),
+                    ..Default::default()
+                },
+            };
+        if outcome.ok {
+            job.finish_ok();
+        } else {
+            job.finish_err(outcome.error.as_deref().unwrap_or("model ensure failed"));
+        }
         if outcome.ok {
             tracing::info!(
                 "[vct] dual-flag model ensure: present={:?} pulled={:?}",
@@ -408,6 +464,35 @@ mod tests {
 
     /// The command layer's own contract: an unknown flag name is refused, not
     /// silently ignored. (The cascade itself is tested in vct-launcher-core.)
+    /// A download's byte report moves the ensure's progress (step, bytes,
+    /// real bar); nothing else on its stdout does — not the final JSON, not
+    /// another producer's event, not plain text.
+    #[test]
+    fn only_a_byte_report_moves_the_ensure_progress() {
+        let p = model_ensure_line_progress(
+            "[VCO-EVENT] model-download bytes 412300000 639150592 qwen3-embedding:0.6b",
+        )
+        .expect("a byte report");
+        assert_eq!(p.line1.as_deref(), Some("Downloading qwen3-embedding:0.6b"));
+        assert_eq!(p.line2.as_deref(), Some("393.2 MB / 609.5 MB"));
+        assert_eq!((p.done, p.total), (Some(412_300_000), Some(639_150_592)));
+        for other in [
+            r#"{"ok": true, "pulled": ["qwen3-embedding:0.6b"]}"#,
+            "[VCO-EVENT] kg-sync start knowledge 1/2",
+            "[VCO-EVENT] model-download start Downloading x",
+            "  qwen3-embedding:0.6b ... present",
+            "",
+        ] {
+            assert_eq!(model_ensure_line_progress(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_ensure_activity_id_separates_the_host_wide_run_from_each_project() {
+        assert_eq!(model_ensure_activity_id(None), "model_ensure:global");
+        assert_eq!(model_ensure_activity_id(Some("p-1")), "model_ensure:p-1");
+    }
+
     #[test]
     fn unknown_flag_names_are_refused() {
         assert!(DualFlag::from_wire("dual_write").is_err());

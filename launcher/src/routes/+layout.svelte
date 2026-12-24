@@ -60,6 +60,7 @@
   // After an orchestrator update: "N projects still use the previous VCO
   // files" + one-click update of the stale ones (reuses Update all).
   import PostUpdateProjectsPrompt from '$lib/components/PostUpdateProjectsPrompt.svelte';
+  import MinimizedRunsHost from '$lib/components/MinimizedRunsHost.svelte';
   import InstallWizard from '$lib/components/InstallWizard.svelte';
   import McpDashboard from '$lib/components/McpDashboard.svelte';
   import OnboardingWizard from '$lib/components/OnboardingWizard.svelte';
@@ -130,8 +131,13 @@
   import { startChangePoller, onChange } from '$lib/stores/changes';
   import { startWindowActivity } from '$lib/window-activity';
   import type { LegacyCodegraphReport } from '$lib/types/identity';
+  // Routes shown in their own small window (the tray's activity panel):
+  // no shell, no auth redirect, none of the startup work below.
+  import { isBareRoute } from '$lib/layout/bare-routes';
 
   let { children } = $props();
+
+  const bare = $derived(isBareRoute($page.url.pathname));
 
   const uiState = $derived($ui);
 
@@ -192,6 +198,7 @@
   // InstallWizard and McpDashboard above. Single source of truth.
 
   $effect(() => {
+    if (bare) return;
     if ($authLoading) return; // Wait for session check
 
     const onAuthPage = $page.url.pathname.startsWith('/auth');
@@ -203,7 +210,22 @@
     }
   });
 
+  function hideSplash() {
+    const splash = document.getElementById('vct-splash');
+    if (splash) {
+      splash.classList.add('vct-splash-hide');
+      setTimeout(() => splash.remove(), 320);
+    }
+  }
+
   onMount(() => {
+    // A bare route (the tray's activity panel) is not the app shell: it
+    // only needs the boot splash gone. The main window polls, listens and
+    // gates; a second window doing the same would double all of it.
+    if (bare) {
+      hideSplash();
+      return;
+    }
     // v0.2.100 (WP-08, L3-F13): the update-status polling is registered
     // FIRST — before the splash code, the freshness check and the change
     // poller — so a synchronous throw in any of those can never skip it.
@@ -243,13 +265,7 @@
     // We add `.vct-splash-hide` (opacity→0 over 280ms) then remove the node
     // after the fade so it never intercepts pointer events. Wrapped in a guard
     // because the element is absent in unit/SSR contexts.
-    {
-      const splash = document.getElementById('vct-splash');
-      if (splash) {
-        splash.classList.add('vct-splash-hide');
-        setTimeout(() => splash.remove(), 320);
-      }
-    }
+    hideSplash();
 
     // v0.2.97: after the boot probes have settled, ask whether the running
     // model gateway is behind the checkout (read-only; see the import note).
@@ -389,6 +405,7 @@
     $projects.projects.map((p) => p.folder_path).join('\n'),
   );
   $effect(() => {
+    if (bare) return;
     const key = registeredPathsKey;
     if (!key) return;
     void codegraphParsers.check(key.split('\n'));
@@ -418,7 +435,9 @@
   });
 </script>
 
-{#if $authLoading}
+{#if bare}
+  {@render children()}
+{:else if $authLoading}
   <div class="loading-screen">
     <div class="loading-logo">
       <div class="loading-icon">
@@ -546,6 +565,9 @@
        launch after an update that relaunched the launcher) when the bundle
        census proves projects stale. Rules: `$lib/post-update-projects.ts`. -->
   <PostUpdateProjectsPrompt />
+  <!-- "Run in background": the chips of dialogs that were put away, and the
+       dialog itself when the page that hosted it was left. -->
+  <MinimizedRunsHost />
   <ChangelogModal bind:open={showChangelog} />
   <ExternalServicesDialog />
   <NoContainerRuntimeDialog />

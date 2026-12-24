@@ -75,9 +75,11 @@ function stripTsNoise(body: string): string {
     .join('\n');
 }
 
-/** `pub <name>: …` field names of a Rust struct body. */
+/** `pub <name>: …` field names of a Rust struct body, as they reach the wire:
+ *  a field under `#[serde(skip)]` never does, so it has no TS twin. */
 export function rustFieldNames(body: string): string[] {
-  return [...stripRustNoise(body).matchAll(/^\s*pub\s+([A-Za-z_]\w*)\s*:/gm)].map(
+  const sent = body.replace(/^\s*#\[serde\(skip\)\]\s*\n(?:\s*(?:\/\/|#\[).*\n)*.*$/gm, '');
+  return [...stripRustNoise(sent).matchAll(/^\s*pub\s+([A-Za-z_]\w*)\s*:/gm)].map(
     (m) => m[1],
   );
 }
@@ -148,6 +150,16 @@ describe('field extractors', () => {
     pub other: Option<HashMap<String, u32>>,
 `;
     expect(rustFieldNames(body)).toEqual(['real', 'other']);
+  });
+
+  it('leaves out a field serde never sends, and only that one', () => {
+    const body = `
+    #[serde(skip)]
+    pub internal: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent: Option<u32>,
+`;
+    expect(rustFieldNames(body)).toEqual(['sent']);
   });
 
   it('ignores TS block comments', () => {

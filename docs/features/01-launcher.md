@@ -788,8 +788,13 @@ Every toggle edits what the harness actually reads, never just a DB row:
 
 The Hooks tab shows event, matcher, command, timeout, source, and a three-way state: **Running** (declared in `settings.json`), **Disabled** (removed by VCO, entry parked, restorable), **Not in settings.json** (a stale mirror row — it does not run and there is nothing to restore). When `settings.json` is missing or unparseable the tab refuses to edit it, says so, and disables its controls rather than showing DB rows as if they were the truth.
 
-### KG / Code Graph Tab
-`KgCodegraphTab.svelte` shows KG collection binding and code graph binding, including last-analyzed commit SHA and timestamp.
+### Knowledge and code graph section
+A basic section of the project page (`BASIC_PROJECT_TABS` in `launcher/src/lib/project-tabs.ts`: Overview, Knowledge and code graph, Secrets, Settings), listed for every user: whether the project's memory works is not an advanced matter.
+
+`KgCodegraphTab.svelte` renders it in two parts:
+
+- **For everyone** (`ProjectMemoryStatus.svelte`, wording in `memory-status.ts`): the knowledge graph's state (synced / syncing / failed / never synced), the notes stored in the project's primary collection and when the last sync finished; the code graph's state, the files and the functions and classes indexed, and when the last build finished; and the two actions **Re-sync KG** and **Re-build code graph**. The actions are the project page's own (`retry_kg_sync`, `rebuild_code_graph`), the same ones as the header buttons; running progress is drawn by the banners at the top of the page. A number that was never counted shows as "—", and a status the launcher could not read is not shown as "never run".
+- **With Advanced settings on**: the KG collection bindings (role, collection, Weaviate URL, remove), the duplicate scan, the code graph's collection prefix, embedding model, on/off switch and `.claude/` indexing, the last-analyzed commit, **Re-analyze code graph**, the machine-global retrieval floors and the snapshot counts. The switch only hides these controls; nothing is removed.
 
 ### Project State Snapshot
 `get_project_state_snapshot` returns a complete snapshot of all project state tables in one call for the dashboard initial load.
@@ -825,12 +830,15 @@ Twenty-one Tauri commands mutate or read the per-project Claude Code registry. E
 ## System Tray
 
 ### Tray Menu
-`tray.rs` builds a tray icon with: Open Launcher, Running services count (live label), Recent Projects sub-menu (top 5 by `updated_at`), Check for updates, About, Quit.
+`tray.rs` builds a tray icon with: Open Launcher, Activity (live counts; opens the activity panel), Running services count (live label), Recent Projects sub-menu (top 5 by `updated_at`), Check for updates, About, Quit.
 
-### Tray Click Policy (v0.2.91)
-**Left click restores, right click menus** (the mainstream Windows convention; user decision #1). Only the `Left` + `Up` pair acts — `Down` is the other half of the same physical click, and `Right` / `Middle` never restore. Restoring is `w.show()` + `w.set_focus()`.
+### Tray Click Policy
+**Left click opens the activity panel, right click opens the menu** (owner decision 2026-12-22; from v0.2.91 until then the left click restored the main window). Only the `Left` + `Up` pair acts — `Down` is the other half of the same physical click, and `Right` / `Middle` never act. The launcher window is one step further: the panel's **Open Launcher** button, or the menu item of the same name.
 
 Before v0.2.91 the handler matched `TrayIconEvent::Click { .. }`, i.e. *every* button in *both* states, while the builder also had `show_menu_on_left_click` enabled — so one physical left click both opened the menu and restored the window, and a right click restored it too. One constant (`TRAY_MENU_ON_LEFT_CLICK`) now feeds both the builder flag and the extracted decision fn `tray_click_action(button, state, menu_on_left)`, so the two cannot drift; the decision is unit-tested as a matrix rather than exercised through Tauri.
+
+### Tray Activity (icon dot, tooltip, panel)
+The tray icon reports what the launcher is doing: a dot at its bottom-right (red = a failure not looked at yet, blue = work running or queued, amber = an orchestrator update is waiting), a one-line tooltip (`VCT: 1 running, 3 queued - Code graph MyProject 1,120/3,310`), and a small frameless panel listing Running / Queued / Recent (last hour). All three read the activity registry (`vct_launcher_core::activity`), the one place long-running operations report into. How to wire an operation: [`launcher/docs/ACTIVITY.md`](../../launcher/docs/ACTIVITY.md).
 
 ### Live Service Status Pill
 The "Running services" line is refreshed by one background loop (one read of the service rows and one set of long-lived HTTP clients per pass): every 5 s on Linux, where the desktop does not report the pointer reaching the icon; every 30 s on Windows and macOS, plus at once when the pointer reaches the icon, so the menu opens with a fresh status. It is updated in-place (`MenuItem::set_text` rather than full menu rebuild — avoids flicker and OS-level menu re-grab). States: `Services: N/M running`, `No services running`, `managed externally`. The probe reads the endpoints from the `service_endpoints` rows (same resolution as install.py); foreign services on those endpoints are counted as "running" for the headline count, with the externally-managed case surfaced when a service's row is `adopted_*`.

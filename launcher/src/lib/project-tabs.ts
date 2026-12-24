@@ -2,9 +2,12 @@
 //
 // Which tabs of the project page (`/project/[id]`) a user sees.
 //
-// Basic users get three tabs: Overview (the Identity tab), Secrets and
-// Settings. Every other tab is a technical one and appears only with the
-// "Advanced settings" switch ON (`$lib/stores/advanced-mode`). The
+// Basic users get four tabs: Overview (the Identity tab), Knowledge and
+// code graph, Secrets and Settings. A working project memory is a basic
+// thing (owner, 2026-12-23), so its tab is listed for everyone; the tab
+// itself keeps its technical controls behind Advanced. Every other tab is a
+// technical one and appears only with the "Advanced settings" switch ON
+// (`$lib/stores/advanced-mode`). The
 // orchestrator-root-only "Clone integrity" tab is technical too, and also
 // needs the project to BE the orchestrator root.
 //
@@ -27,8 +30,9 @@ export type ProjectTabId =
   | 'settings'
   | 'orchestrator_core';
 
-/** The tabs every user sees, Advanced on or off. */
-export const BASIC_PROJECT_TABS: readonly ProjectTabId[] = ['identity', 'secrets', 'settings'];
+/** The tabs every user sees, Advanced on or off, in the order the menu
+ *  lists them. */
+export const BASIC_PROJECT_TABS: readonly ProjectTabId[] = ['identity', 'kg', 'secrets', 'settings'];
 
 /** Where the page lands, and where it falls back to when the open tab is hidden. */
 export const DEFAULT_PROJECT_TAB: ProjectTabId = 'identity';
@@ -80,7 +84,8 @@ export function projectSettingsUrl(projectId: string, search = ''): string {
 
 /**
  * The project page's left menu (approved GUI mockup 2026-12-04, pattern A):
- * the visible tabs as section groups. Basic tabs first under "Project"; the
+ * the visible tabs as section groups. Basic tabs first under "Project", in
+ * the order of {@link BASIC_PROJECT_TABS}; the
  * technical ones, listed only with Advanced on, in a purple "Advanced"
  * group. A hidden tab has no entry, so `resolveSection` in
  * `$lib/layout/section-nav` falls a stale `?section=` back to the first
@@ -92,9 +97,10 @@ export function projectSectionGroups<T extends { id: ProjectTabId; label: string
 ): SectionGroup[] {
   const shown = visibleProjectTabs(tabs, ctx);
   const basic = shown.filter((t) => BASIC_PROJECT_TABS.includes(t.id));
-  // Overview leads whatever order the page declares, so the fallback target
-  // is always the first entry.
-  basic.sort((a, b) => Number(b.id === DEFAULT_PROJECT_TAB) - Number(a.id === DEFAULT_PROJECT_TAB));
+  // The basic entries follow `BASIC_PROJECT_TABS` whatever order the page
+  // declares: Overview leads, so the fallback target is always the first
+  // entry.
+  basic.sort((a, b) => BASIC_PROJECT_TABS.indexOf(a.id) - BASIC_PROJECT_TABS.indexOf(b.id));
   const advanced = shown.filter((t) => !BASIC_PROJECT_TABS.includes(t.id));
   const groups: SectionGroup[] = [
     { label: 'Project', items: basic.map((t) => ({ id: t.id, label: t.label, keywords: t.keywords })) },

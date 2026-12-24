@@ -31,6 +31,10 @@
   import { startModuleInstall, type InstallOutcome, type RuntimeAvailability } from '$lib/module-install-flow';
   import { storeInstallDeps } from '$lib/module-install-deps';
   import DeprecationBanner from '$lib/components/DeprecationBanner.svelte';
+  // The launcher's two-line progress display (step / live detail / bar).
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  // The activity registry: a catalog fetch that has to retry reports there.
+  import { activity } from '$lib/stores/activity';
   // v0.2.33 (Agent E, 2026-05-25):
   //   - L9 banner+modal for aggregated manifest-parse errors.
   //   - L0 freshness indicator (stale / unavailable).
@@ -45,6 +49,8 @@
   // with only an Uninstall CTA — no retry path short of a full
   // Uninstall-then-Install loop).
   import {
+    catalogRetryLines,
+    installProgressLines,
     resolveTileDisplay,
     truncateLastError,
     statusBadgeLabel,
@@ -637,6 +643,9 @@
       alert(`Start failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       startingModuleId = null;
+      // The start reported on the install-progress event (image rebuild or
+      // pull, then the container); nothing else clears it for a start.
+      modules.clearInstallProgress(m.id);
     }
   }
 
@@ -916,7 +925,16 @@
   {/each}
 
   {#if mState.loading && visible.length === 0}
-    <div class="catalog-empty">Loading catalog…</div>
+    <!-- A fetch that has to retry (up to 5 attempts, minutes of waiting)
+         says which attempt is next and when; before that, the plain text. -->
+    {@const retry = catalogRetryLines($activity.running)}
+    {#if retry}
+      <div class="catalog-empty" data-testid="catalog-retry">
+        <ProgressLines line1={retry.line1} line2={retry.line2} fallback="Loading catalog" align="center" />
+      </div>
+    {:else}
+      <div class="catalog-empty">Loading catalog…</div>
+    {/if}
   {:else if !project}
     <!-- v0.2.32 V2 (2026-05-23): when no project is selected the subtitle
          above already says "Create a project first" or "Select a project
@@ -1228,6 +1246,25 @@
               >
                 Uninstall
               </button>
+              <!-- A start from this tile reports where it is: a missing
+                   image is rebuilt or pulled first (minutes), so the two
+                   lines appear under the buttons while Start says
+                   "Starting…". Nothing before the first report. -->
+              {#if startingModuleId === m.id}
+                {@const startLines = installProgressLines(progress)}
+                {#if startLines}
+                  <div class="install-lines" data-testid="module-start-progress">
+                    <ProgressLines
+                      line1={startLines.line1}
+                      line2={startLines.line2}
+                      done={startLines.done}
+                      total={startLines.total}
+                      startedAtMs={startLines.startedAtMs}
+                      fallback="Starting"
+                    />
+                  </div>
+                {/if}
+              {/if}
             {:else if display.kind === 'errored'}
               <!-- v0.2.35 (Agent J): retry + uninstall pair for
                    status='error' (install pipeline failed) and
@@ -1253,15 +1290,29 @@
                 Uninstall
               </button>
             {:else if display.kind === 'installing'}
-              <!-- In-flight install/retry/update — spinner + live stage
-                   label (v0.2.67). `display.progress` is the store's
-                   latest install-progress message (e.g. "Pulling image…
-                   40%"); falls back to a static "Installing…" before the
-                   first progress event arrives. -->
-              <span class="status-badge status-badge-bundled">
-                <span class="spinner-sm" aria-hidden="true"></span>
-                {display.progress ?? 'Installing…'}
-              </span>
+              <!-- In-flight install/retry/update. Once a progress event has
+                   arrived (v0.2.67) it is shown in the launcher's two-line
+                   form: line 1 = the stage ("Building image - step 18/34"),
+                   line 2 = what the step is doing + elapsed minutes, and a
+                   bar when the step has a real total. Before the first
+                   event: the static "Installing…" spinner. -->
+              {#if display.lines}
+                <div class="install-lines" data-testid="module-install-progress">
+                  <ProgressLines
+                    line1={display.lines.line1}
+                    line2={display.lines.line2}
+                    done={display.lines.done}
+                    total={display.lines.total}
+                    startedAtMs={display.lines.startedAtMs}
+                    fallback="Installing"
+                  />
+                </div>
+              {:else}
+                <span class="status-badge status-badge-bundled">
+                  <span class="spinner-sm" aria-hidden="true"></span>
+                  Installing…
+                </span>
+              {/if}
             {:else if display.kind === 'available' && display.needs_license}
               <!-- Not installed + tier-required + unlicensed: activate, not "upgrade". -->
               <button
@@ -1833,6 +1884,12 @@
     justify-content: space-between;
     gap: 10px;
     padding-top: 6px;
+  }
+
+  /* In-flight install: the two progress lines take the footer's width. */
+  .install-lines {
+    flex: 1 1 100%;
+    min-width: 0;
   }
 
   .enabled-toggle {

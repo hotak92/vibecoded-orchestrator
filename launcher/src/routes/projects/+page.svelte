@@ -23,6 +23,8 @@
   import ProjectRemoveFlow from '$lib/components/ProjectRemoveFlow.svelte';
   import type { RemoveTarget } from '$lib/components/ProjectRemoveFlow.svelte';
   import UpdateAllProjectsModal from '$lib/components/UpdateAllProjectsModal.svelte';
+  import { restoreMounted } from '$lib/activity/minimized-runs';
+  import { UPDATE_ALL_ACTIVITY_ID } from '$lib/components/update-all-progress';
   import BulkImportProjectsModal from '$lib/components/BulkImportProjectsModal.svelte';
   import {
     buildFolderMissingMap,
@@ -325,7 +327,10 @@
          state). -->
     <button
       class="pl-update-all"
-      onclick={() => (updateAllOpen = true)}
+      onclick={() => {
+        // A run that was put away ("Run in background") comes back.
+        if (!restoreMounted(UPDATE_ALL_ACTIVITY_ID)) updateAllOpen = true;
+      }}
       disabled={store.loading || store.projects.length === 0 || updatingId !== null}
       title="Re-run bundle install on every registered project, sequentially"
     >

@@ -68,7 +68,8 @@
   // re-ran and `<h1>` kept the old name until a full reload while the
   // top-left selector — a store subscriber — already showed the new one.
   import { projects, liveProjectFor } from '$lib/stores/projects';
-  // Basic users see Overview / Secrets / Settings; the technical tabs appear
+  // Basic users see Overview / Knowledge and code graph / Secrets /
+  // Settings; the technical tabs appear
   // with the top bar's "Advanced settings" switch. The rule lives in
   // `$lib/project-tabs` (unit-tested); this page keeps the labels.
   import { advancedMode } from '$lib/stores/advanced-mode';
@@ -263,7 +264,7 @@
     if (projectId) void loadProject();
   });
 
-  // Every section the page can show, in menu order: the three basic ones
+  // Every section the page can show, in menu order: the basic ones
   // first, then the technical ones. Which of them are listed is decided by
   // `projectSectionGroups` (Advanced switch + orchestrator-root host); the
   // root-only "Clone integrity" entry stays pinned to the end.
@@ -273,6 +274,13 @@
     // CODE_GRAPH_PROJECT identity, its name and folder. Labelled "Overview"
     // because it is the page a basic user lands on.
     { id: 'identity', label: 'Overview', keywords: ['identity', 'name', 'folder', 'collection'] },
+    // A basic section: whether the project's memory works is everyone's
+    // business. Its technical controls stay behind Advanced inside the tab.
+    {
+      id: 'kg',
+      label: 'Knowledge and code graph',
+      keywords: ['kg', 'memory', 'codegraph', 'sync', 'notes', 'index', 'bindings', 'duplicates'],
+    },
     { id: 'secrets', label: 'Secrets', keywords: ['keys', 'tokens', 'credentials'] },
     { id: 'settings', label: 'Settings', keywords: ['rename', 'update bundle', 'remove', 'danger'] },
     { id: 'agents', label: 'Agents' },
@@ -285,7 +293,6 @@
     { id: 'mcp', label: 'MCP servers' },
     // Cross-project counterpart to the intra-project Permissions tab.
     { id: 'access', label: 'Cross-project access' },
-    { id: 'kg', label: 'KG / Codegraph' },
     // Orchestrator-root-only — hosts the schema-rendered controls from the
     // repo-root vct-module.json (v0.2.23 F2).
     { id: 'orchestrator_core', label: 'Clone integrity' },
@@ -411,7 +418,7 @@
             <button class="retry-btn" onclick={() => reset()}>Try again</button>
           </div>
         {/snippet}
-      <SectionLayout {groups} label="Project sections" searchPlaceholder="Search this project">
+      <SectionLayout {groups} label="Project sections" searchPlaceholder="Search this project" advancedOpenByDefault>
         {#snippet section(id)}
           {#if id === 'identity'}
             <IdentityTab projectId={pid} />
@@ -432,7 +439,13 @@
           {:else if id === 'secrets'}
             <SecretsTab projectId={pid} />
           {:else if id === 'kg'}
-            <KgCodegraphTab projectId={pid} />
+            <KgCodegraphTab
+              projectId={pid}
+              onResyncKg={resyncKg}
+              onRebuildCodeGraph={rebuildCodeGraph}
+              {resyncingKg}
+              rebuildingCodeGraph={rebuilding}
+            />
           {:else if id === 'settings'}
             <!-- v0.2.22 Item #14: SettingsTab is the extracted body of the
                  old /project/[id]/settings route. That URL now redirects

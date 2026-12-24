@@ -29,7 +29,10 @@
   import { ui } from '$lib/stores/ui';
   import { selectedProject } from '$lib/stores/projects';
   import { toast } from '$lib/stores/toast';
+  import { activity } from '$lib/stores/activity';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
   import {
+    catalogRetryLines,
     detectModuleErrorAfterAction,
     installProgressLabel,
     resolveProjectScopedAction,
@@ -308,6 +311,9 @@
   // `run_install` and `run_upgrade` (installer_engine.rs): real phases, not
   // an invented progress sequence. Falls back to a plain
   // "Installing…"/"Updating…" before the first event arrives.
+  // A catalog fetch that has to retry reports to the activity registry.
+  const catalogRetry = $derived(catalogRetryLines($activity.running));
+
   function busyLabel(c: AppCard): string | null {
     if (cardActionBusyId !== c.entry.id) return null;
     return (
@@ -520,7 +526,12 @@
       {#if modulesState.loading && cards.length === 0}
         <div class="empty-state" role="status">
           <span class="spinner-lg" aria-hidden="true"></span>
-          <p class="empty-text">Loading catalog…</p>
+          <!-- While the fetch retries: which attempt, and when the next starts. -->
+          {#if catalogRetry}
+            <ProgressLines line1={catalogRetry.line1} line2={catalogRetry.line2} fallback="Loading catalog" align="center" spinning={false} />
+          {:else}
+            <p class="empty-text">Loading catalog…</p>
+          {/if}
         </div>
       {:else if cards.length === 0}
         <div class="empty-state">

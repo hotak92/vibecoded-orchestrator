@@ -66,6 +66,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -479,19 +480,95 @@ def record_decline(state: Dict, parser_ids: Iterable[str], project_paths: Sequen
 Runner = Callable[[Sequence[str], int], Tuple[int, str, str]]
 
 
-def subprocess_runner(argv: Sequence[str], timeout: int) -> Tuple[int, str, str]:
-    """The real runner. Inherits the caller's environment (proxy variables
-    reach pip and the pack's download). ``PYTHONPATH`` is emptied for pip —
-    the same scrub as install.py's ``_pip_subprocess_env`` — and set to the
+#: ``progress(kind, text)`` — ``kind`` is :data:`PROGRESS_STEP` (the phase the
+#: install is in) or :data:`PROGRESS_LINE` (one line the child just printed).
+Progress = Callable[[str, str], None]
+PROGRESS_STEP = "step"
+PROGRESS_LINE = "line"
+#: Prefix of the progress lines the ``install --progress`` CLI writes to
+#: STDERR (stdout stays the one JSON object). Read by the launcher:
+#: ``launcher/src-tauri/src/commands/codegraph_parsers.rs`` (``PROGRESS_PREFIX``).
+PROGRESS_PREFIX = "VCO-PROGRESS "
+
+
+def _runner_env(argv: Sequence[str]) -> Dict[str, str]:
+    """The child's environment. Inherits the caller's (proxy variables reach
+    pip and the pack's download). ``PYTHONPATH`` is emptied for pip — the same
+    scrub as install.py's ``_pip_subprocess_env`` — and set to the
     orchestrator checkout for the ``vco_lib`` verify step."""
     env = dict(os.environ)
     env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
     env["PIP_NO_INPUT"] = "1"
     is_pip = len(argv) >= 3 and argv[1] == "-m" and argv[2] == "pip"
     env["PYTHONPATH"] = "" if is_pip else str(orchestrator_root())
+    return env
+
+
+def subprocess_runner(argv: Sequence[str], timeout: int) -> Tuple[int, str, str]:
+    """The real runner (see :func:`_runner_env` for the environment)."""
     proc = subprocess.run(list(argv), capture_output=True, **_text_kwargs(), timeout=timeout,
-                          env=env, stdin=subprocess.DEVNULL)
+                          env=_runner_env(argv), stdin=subprocess.DEVNULL)
     return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+
+def streaming_runner(on_line: Callable[[str], None]) -> Runner:
+    """A :data:`Runner` with :func:`subprocess_runner`'s contract (same
+    environment, same return value, ``subprocess.TimeoutExpired`` at the
+    deadline) that ALSO hands every line the child prints, as it prints it, to
+    ``on_line``. Both pipes are read on their own threads, so a chatty child
+    cannot block on a full pipe. ``on_line`` failing never fails the run."""
+
+    def run(argv: Sequence[str], timeout: int) -> Tuple[int, str, str]:
+        proc = subprocess.Popen(
+            list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            **_text_kwargs(), env=_runner_env(argv),
+            stdin=subprocess.DEVNULL)
+        kept: Dict[str, List[str]] = {"out": [], "err": []}
+
+        def pump(pipe, key: str) -> None:
+            try:
+                for raw in pipe:
+                    kept[key].append(raw)
+                    line = raw.strip()
+                    if line:
+                        try:
+                            on_line(line)
+                        except Exception:  # noqa: BLE001 — display only
+                            pass
+            except (OSError, ValueError):
+                pass
+            finally:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+        threads = [threading.Thread(target=pump, args=(proc.stdout, "out"), daemon=True),
+                   threading.Thread(target=pump, args=(proc.stderr, "err"), daemon=True)]
+        for t in threads:
+            t.start()
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            for t in threads:
+                t.join(timeout=5)
+            raise
+        for t in threads:
+            t.join(timeout=5)
+        return code, "".join(kept["out"]), "".join(kept["err"])
+
+    return run
+
+
+def stderr_progress(kind: str, text: str) -> None:
+    """The CLI's :data:`Progress`: one ``VCO-PROGRESS <kind> <text>`` line on
+    stderr per report. Never raises (a closed stderr must not fail an install)."""
+    try:
+        print(f"{PROGRESS_PREFIX}{kind} {' '.join(text.split())}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
 
 
 @dataclass
@@ -528,12 +605,22 @@ def install(
     *, python: Path | str, targets: Sequence[str], label: str,
     verify_parsers: Sequence[str] = (), runner: Runner = subprocess_runner,
     pip_flags: Sequence[str] = DEFAULT_PIP_FLAGS, log_path: Optional[Path] = None,
-    pip_timeout: int = PIP_TIMEOUT_S,
+    pip_timeout: int = PIP_TIMEOUT_S, progress: Optional[Progress] = None,
 ) -> InstallResult:
     """pip-install ``targets`` into ``python``'s venv, then (when
     ``verify_parsers``) download their pack grammars and check every grammar
-    loads, in a fresh interpreter. Never raises."""
+    loads, in a fresh interpreter. Never raises. ``progress`` is told which of
+    the two phases is running (the child's own lines come from a
+    :func:`streaming_runner`)."""
+    def step(text: str) -> None:
+        if progress is not None:
+            try:
+                progress(PROGRESS_STEP, text)
+            except Exception:  # noqa: BLE001 — display only
+                pass
+
     argv = [str(python), "-m", "pip", "install", *pip_flags, *targets]
+    step(f"Installing the {label}")
     _log([f"[{label}] $ {' '.join(argv)}"], log_path)
     try:
         code, out, err = runner(argv, pip_timeout)
@@ -561,6 +648,7 @@ def install(
     vargv = [str(python), "-m", "vco_lib.codegraph_parsers", "verify",
              "--parsers", ",".join(verify_parsers)]
     _log([f"[{label}] $ {' '.join(vargv)}"], log_path)
+    step(f"Checking they load: {label}")
     try:
         vcode, vout, verr = runner(vargv, VERIFY_TIMEOUT_S)
     except (subprocess.TimeoutExpired, OSError) as exc:
@@ -597,6 +685,7 @@ def install_parsers(
     parser_ids: Sequence[str], *, python: Path | str = sys.executable,
     runner: Runner = subprocess_runner, state_file: Optional[Path] = None,
     log_path: Optional[Path] = None, pyproject: Optional[Path] = None,
+    progress: Optional[Progress] = None,
 ) -> InstallResult:
     """Install the named parsers (the launcher modal's path). On success the
     parsers' "Not now" records are cleared."""
@@ -614,7 +703,7 @@ def install_parsers(
     cat = catalogue()
     label = "parsers for " + ", ".join(cat[p].label for p in ids)
     result = install(python=python, targets=specs, label=label, verify_parsers=ids,
-                     runner=runner, log_path=log)
+                     runner=runner, log_path=log, progress=progress)
     if result.installed:
         try:
             state = load_state(state_file)
@@ -672,6 +761,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     i = sub.add_parser("install", help="install parsers into this interpreter's venv")
     i.add_argument("--parsers", action="append", default=[])
     i.add_argument("--all", action="store_true", help="every OPTIONAL parser (CI)")
+    i.add_argument("--progress", action="store_true",
+                   help="report the phase and the child's lines on stderr as they happen")
     v = sub.add_parser("verify", help="internal: load the parsers' grammars")
     v.add_argument("--parsers", action="append", default=[])
     return p
@@ -685,7 +776,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if all(v == "ok" for v in results.values()) else 1
     if args.cmd == "install":
         ids = [p.id for p in catalogue().values() if p.optional] if args.all else _split(args.parsers)
-        result = install_parsers(ids)
+        if args.progress:
+            result = install_parsers(
+                ids, progress=stderr_progress,
+                runner=streaming_runner(lambda line: stderr_progress(PROGRESS_LINE, line)))
+        else:
+            result = install_parsers(ids)
         print(json.dumps(result.to_dict()))
         if not result.ok:
             print(f"codegraph_parsers: {result.message} Log: {result.log_path}", file=sys.stderr)

@@ -41,7 +41,7 @@
     A collection keeps being searched with the model it is complete in. A newly selected model is
     filled in alongside (nothing is dropped) on the next whole-tree sync — VCO starts it by itself —
     and searches move to it once every object has its vector. The duplicate scan lives on the
-    project's KG / Codegraph bindings tab.
+    project's "Knowledge and code graph" section.
   </p>
   {#if loading}
     <p class="pr-hint">Reading each project's KG model…</p>

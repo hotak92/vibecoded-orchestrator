@@ -58,10 +58,12 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 from vco_lib.atomic import atomic_replace_staged, new_temp_in, registered_temp, sweep_stale_tmp
 from vco_lib.hashing import sha256_file
+from vco_lib import subprocess_progress
+from vco_lib.subprocess_progress import ByteTicker
 from vco_lib.local_model_server.provision_plan import (
     ACTION_DOWNLOAD,
     ACTION_FAIL,
@@ -233,16 +235,21 @@ class _FetchError(Exception):
     """A download the hub did not complete (the message carries the status)."""
 
 
-def _download(url: str, tmp: Path) -> None:
+def _download(url: str, tmp: Path, on_bytes: Optional[Callable[[int], None]] = None) -> None:
     """Stream ``url`` into ``tmp``; raises on any failure. The caller names
-    the row — nothing here knows which model it is fetching."""
+    the row — nothing here knows which model it is fetching. ``on_bytes`` is
+    told the bytes written so far after every chunk."""
     try:
         with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_S) as response:
             if response.status != 200:
                 raise _FetchError(f"HTTP {response.status} {response.reason}")
             with tmp.open("wb") as out:
+                written = 0
                 while chunk := response.read(_CHUNK):
                     out.write(chunk)
+                    written += len(chunk)
+                    if on_bytes is not None:
+                        on_bytes(written)
     except urllib.error.HTTPError as exc:
         raise _FetchError(f"HTTP {exc.code} {exc.reason}") from exc
 
@@ -252,7 +259,13 @@ def _stage(step: PlanStep, attempt: Attempt, tmp: Path, hf_base_url: str) -> tup
     here writes into any file that already had a name before this call."""
     if attempt.action == ACTION_DOWNLOAD:
         url = hf_url(attempt.source, hf_base_url)
-        _download(url, tmp)
+        # A multi-gigabyte download says where it is: bytes done of the size
+        # the registry pins (a real total), as throttled progress events the
+        # launcher turns into a line and a bar (install step 7, "Download
+        # now"). Printed only under VCO_PROGRESS_STREAM=1.
+        ticker = ByteTicker(step.model_id)
+        ticker.update(0, attempt.size_bytes)
+        _download(url, tmp, lambda written: ticker.update(written, attempt.size_bytes))
         return STATUS_DOWNLOADED, f"from {url}"
     blob = attempt.blob
     if attempt.action != ACTION_LINK_OR_COPY or blob is None:

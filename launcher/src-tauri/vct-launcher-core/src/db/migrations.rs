@@ -293,6 +293,11 @@ const MIGRATIONS: &[Migration] = &[
         description: "rename the Ollama-era local-model service identity to local_models (v0.2.111 P7). Rebuilds service_endpoints because its service PRIMARY KEY carries a CHECK; copies every row with only service renamed and preserves mode, endpoint, container and mount for the install-time switch. Adds the backend column (container|native, CHECK: native only for a vco_managed local_models row); every pre-existing row becomes container-backed. Renames ollama.idle_unload, kg_summary_ollama_model and code_embed_ollama_model to their runtime-neutral keys, with an already-present new value winning; ollama.port_override is kept (old data its importers read under that name). Self-transactional like 034; a crash between content COMMIT and version recording converges on re-run. LAUNCHER_DB_TABLE_SET_VERSION bumps 54->55 atomically with this migration.",
         sql: include_str!("migrations/055_local_models_service_rename.sql"),
     },
+    Migration {
+        version: 56,
+        description: "code_graph_builds.progress_json (live progress of a DETACHED code-graph walk). Nullable TEXT holding the latest 'files n / N' report the walk's driver relayed to the hub (POST .../codegraph-builds/progress): one JSON object {pid, seen, total, detail, phase, at}. Written only by Db::record_detached_code_graph_build_progress, status- and pid-guarded like the terminal report, which also stores n in files_analyzed. Read only through Db::detached_code_graph_build_progress, which trusts the value only while it describes the row it sits on (running, same pid, at >= started_at) — so no lifecycle writer clears the column and a stale report is never shown for a later walk. Launcher-run builds never write it. Plain additive ALTER TABLE — idempotent via the runner's version check, not self-transactional. LAUNCHER_DB_TABLE_SET_VERSION bumps 55->56 atomically with this migration, with scripts/regen_schema_versions_json.py refreshing the committed snapshot.",
+        sql: include_str!("migrations/056_code_graph_build_progress.sql"),
+    },
 ];
 
 /// Migrations whose .sql manages its OWN `BEGIN`/`COMMIT` boundary.

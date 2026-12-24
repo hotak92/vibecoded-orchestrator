@@ -1,7 +1,14 @@
 <script lang="ts">
+  // The project's "Knowledge and code graph" section. Every user sees the
+  // memory status and its two actions (`ProjectMemoryStatus.svelte`); the
+  // rest - bindings, embedding model, duplicate scan, re-analysis, retrieval
+  // floors, snapshot counts - is technical and shown with Advanced settings
+  // on. Nothing is removed by the switch: it only hides controls.
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
+  import { advancedMode } from '$lib/stores/advanced-mode';
+  import ProjectMemoryStatus from './ProjectMemoryStatus.svelte';
   import type {
     ProjectStateSnapshot,
     ProjectKgBinding,
@@ -22,6 +29,7 @@
   // Preferences → Embedding profile; owner 2026-10-11).
   import {
     hasSlotsText,
+    duplicateScanActivityId,
     missingVectorExplanation,
     runDuplicateScan,
     type DuplicateScanResult,
@@ -36,6 +44,9 @@
   // Always passes --prune-stale (authoritative refresh); --language is
   // optional and scopes the re-walk to one language at a time.
   import CodeGraphReanalysisModal from '$lib/components/CodeGraphReanalysisModal.svelte';
+  import { reanalyzeActivityId, restoreMounted } from '$lib/activity/minimized-runs';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import { activity } from '$lib/stores/activity';
 
   const ROLE_OPTIONS = [
     { value: 'primary', label: 'primary' },
@@ -43,7 +54,23 @@
     { value: 'archive', label: 'archive' },
   ];
 
-  let { projectId }: { projectId: string } = $props();
+  interface Props {
+    projectId: string;
+    /** The project page's own "Re-sync KG" / "Re-build code graph" actions
+     *  and their in-flight flags, passed through to the status block. */
+    onResyncKg?: () => void | Promise<void>;
+    onRebuildCodeGraph?: () => void | Promise<void>;
+    resyncingKg?: boolean;
+    rebuildingCodeGraph?: boolean;
+  }
+
+  let {
+    projectId,
+    onResyncKg,
+    onRebuildCodeGraph,
+    resyncingKg = false,
+    rebuildingCodeGraph = false,
+  }: Props = $props();
 
   let snapshot = $state<ProjectStateSnapshot | null>(null);
   let loading = $state(true);
@@ -59,6 +86,11 @@
   let dupScan = $state<DuplicateScanResult | null>(null);
   let dupScanning = $state(false);
   let dupScanError = $state('');
+  // The scan's two lines come from the activity registry (the backend
+  // reports it there); the button keeps its own state.
+  const dupScanJob = $derived(
+    $activity.running.find((a) => a.id === duplicateScanActivityId(projectId)),
+  );
 
   async function scanKgDuplicates() {
     dupScanning = true;
@@ -128,6 +160,9 @@
   let reanalysisTarget = $state<ReanalysisTarget | null>(null);
 
   function openReanalysisModal() {
+    // A re-analysis dialog of this project that was put away ("Run in
+    // background") comes back instead of a second one being opened.
+    if (restoreMounted(reanalyzeActivityId(projectId))) return;
     // ProjectStateSnapshot doesn't carry the project's display name; the
     // codegraph_binding's collection_prefix is the closest proxy (used for
     // the modal title only — the Tauri command resolves the canonical
@@ -384,9 +419,21 @@ Continue?`;
     <p class="ps-loading">Loading…</p>
   {:else}
     <header class="ps-tab-header">
-      <h3>KG / Codegraph bindings</h3>
+      <h3>Knowledge and code graph</h3>
     </header>
 
+    <ProjectMemoryStatus
+      {projectId}
+      kgBindings={snapshot?.kg_bindings ?? []}
+      codegraphBinding={snapshot?.codegraph_binding ?? null}
+      {onResyncKg}
+      {onRebuildCodeGraph}
+      {resyncingKg}
+      {rebuildingCodeGraph}
+    />
+
+    {#if $advancedMode}
+    <!-- Technical controls: Advanced settings only. -->
     {#if catalogError}
       <p class="ps-catalog-warn">
         Embedding catalog warning: {catalogError}
@@ -395,7 +442,7 @@ Continue?`;
     {/if}
 
     <div class="ps-section">
-      <h4>Knowledge graph</h4>
+      <h4>Knowledge graph bindings</h4>
       <div class="ps-form-grid">
         <label>
           <span>Role</span>
@@ -449,6 +496,16 @@ Continue?`;
           disabled={dupScanning}
           onclick={() => void scanKgDuplicates()}
         >{dupScanning ? 'Scanning…' : 'Check for duplicates'}</button>
+        {#if dupScanning}
+          <div class="ps-dupscan-progress" data-testid="kg-duplicates-progress">
+            <ProgressLines
+              line1={dupScanJob?.line1}
+              line2={dupScanJob?.line2}
+              startedAtMs={dupScanJob?.started_at_ms}
+              fallback="Scanning for duplicate knowledge nodes"
+            />
+          </div>
+        {/if}
         {#if dupScanError}
           <p class="ps-hint ps-scan-warn">Duplicate scan failed: {dupScanError}</p>
         {/if}
@@ -472,7 +529,7 @@ Continue?`;
     </div>
 
     <div class="ps-section">
-      <h4>Code graph</h4>
+      <h4>Code graph settings</h4>
       <div class="ps-form-grid">
         <label>
           <span>Collection prefix</span>
@@ -607,6 +664,12 @@ Continue?`;
         <div><strong>Secret refs:</strong> {snapshot?.secret_refs.length ?? 0}</div>
       </div>
     </div>
+    {:else}
+      <p class="ps-hint" data-testid="kg-advanced-hint">
+        Collection bindings, the code graph's embedding model, the duplicate scan and a full re-analysis
+        are shown when "Advanced settings" is on.
+      </p>
+    {/if}
   {/if}
 </section>
 
@@ -665,6 +728,7 @@ Continue?`;
   .ps-hint { font-size: 11px; color: #888; }
   /* v0.2.102 W6-J: the duplicate scan block under the KG bindings list. */
   .ps-dupscan { margin-top: 14px; }
+  .ps-dupscan-progress { margin-top: 8px; }
   .ps-dupscan .ps-hint { margin: 8px 0 0; line-height: 1.5; }
   .ps-dupscan ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 4px; }
   .ps-dupscan code { background: rgba(255,255,255,0.05); padding: 1px 5px; border-radius: 3px; font-family: ui-monospace, monospace; }

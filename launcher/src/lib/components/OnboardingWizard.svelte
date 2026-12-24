@@ -9,6 +9,9 @@
   import { isTauriRuntime } from '$lib/tauri';
   import { isOnboardingComplete, markOnboardingComplete } from '$lib/onboarding';
   import DialogRoot from '$lib/components/DialogRoot.svelte';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import { orchestrator } from '$lib/stores/orchestrator';
+  import { installBar } from '$lib/install-progress-lines';
   import { getEndpointCandidates, type DetectionReport } from '$lib/api/service_endpoints';
   import {
     wizardServiceChoiceValues,
@@ -96,6 +99,11 @@
   // already-installed display, finish()) keep working unchanged.
   let installPath = $state('');
   let installing = $state(false);
+  // The running install as the backend reports it (`install_progress`
+  // events, folded by the orchestrator store): the step, what is happening
+  // inside it, and the install's own percentage as the bar.
+  const installLines = $derived($orchestrator.progressLines);
+  const installPct = $derived(installBar($orchestrator.progress));
   let installed = $state(false);
   let installError = $state<string | null>(null);
   // Bug 17: install is now a local file copy from the launcher's
@@ -683,6 +691,8 @@
   ) {
     installing = true;
     installError = null;
+    // A previous attempt's last report must not show under this one.
+    orchestrator.resetProgress();
     try {
       // Bug 31: persist the volume location BEFORE install_orchestrator
       // touches anything. The backend ignores the path argument when
@@ -1527,6 +1537,21 @@
             >
               {installing ? 'Installing…' : 'Install'}
             </button>
+            {#if installing}
+              <!-- The first install is the longest wait in the launcher:
+                   the step of the install, what it is doing now (a pip
+                   line, a download's bytes), and the install's percentage. -->
+              <div class="ow-install-progress" data-testid="onboarding-install-progress">
+                <ProgressLines
+                  line1={installLines.line1}
+                  line2={installLines.line2}
+                  done={installPct?.done}
+                  total={installPct?.total}
+                  startedAtMs={installLines.stepStartedAtMs}
+                  fallback="Installing"
+                />
+              </div>
+            {/if}
           {/if}
           {#if installError}<p class="ow-error">{installError}</p>{/if}
           <!-- Legacy pendingDiff inline modal removed: conflict resolution
@@ -2282,6 +2307,7 @@
     background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); color: inherit;
     padding: 5px 10px; border-radius: 4px; font-size: 13px; font-family: ui-monospace, monospace;
   }
+  .ow-install-progress { margin-top: 10px; }
   .ow-footer { display: flex; justify-content: space-between; align-items: center; }
   .ow-path-row { display: flex; gap: 6px; align-items: stretch; }
   .ow-path-input { flex: 1; }

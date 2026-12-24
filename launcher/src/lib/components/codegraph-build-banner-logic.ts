@@ -97,3 +97,13 @@ export function buildDetailLine(view: CodeGraphBuildView): string {
   // always false; the "Joern: enabled" line is dead and removed.
   return parts.join(' · ');
 }
+
+/**
+ * Activity-registry id of a project's code-graph build (the launcher reports
+ * the build there; the banner and the Update all row read its two lines).
+ * Must match `activity_id` in
+ * `src-tauri/src/commands/codegraph_build_progress.rs`.
+ */
+export function codeGraphActivityId(projectId: string): string {
+  return `code_graph:${projectId}`;
+}

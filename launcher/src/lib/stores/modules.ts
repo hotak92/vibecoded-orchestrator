@@ -46,7 +46,16 @@ export interface ModuleInstallProgressEvent {
   step_index: number;
   step_total: number;
   percent: number;
+  /** The step (line 1 of the two-line progress display). */
   message: string;
+  /** What the step is doing now, from live output (line 2). */
+  detail?: string | null;
+  /** Units finished within the step, with a REAL `total` (an image
+   *  build's `step n/m`); both absent → no bar. */
+  done?: number | null;
+  total?: number | null;
+  /** Unix ms the whole install/update started (for the elapsed minutes). */
+  started_at_ms?: number | null;
 }
 
 /**
@@ -60,6 +69,11 @@ export interface ModuleInstallProgress {
   stage: string;
   percent: number;
   message: string;
+  /** Line 2 of the two-line display; null when the step has no detail. */
+  detail: string | null;
+  done: number | null;
+  total: number | null;
+  startedAtMs: number | null;
   /** true once a terminal `failed` stage arrived (so the UI can show it
    *  immediately, before the install RPC's Err propagates back). */
   failed: boolean;
@@ -90,9 +104,31 @@ export function mergeInstallProgress(
       stage: e.stage,
       percent: e.percent,
       message: e.message,
+      // Each event REPLACES the previous one whole: a step without a
+      // detail or a total clears them (no stale second line or bar).
+      detail: e.detail ?? null,
+      done: e.done ?? null,
+      total: e.total ?? null,
+      startedAtMs: e.started_at_ms ?? null,
       failed: e.stage === 'failed',
     },
   };
+}
+
+/**
+ * The `installProgress` map without `moduleId`'s entry. Pure. Used when an
+ * operation that reports on `module://install-progress` but ends without
+ * `module://install-complete` is over — the tile's Start button: its
+ * "Building image - step 9/28" must not stay in the store after the start.
+ */
+export function dropInstallProgress(
+  current: Record<string, ModuleInstallProgress>,
+  moduleId: string,
+): Record<string, ModuleInstallProgress> {
+  if (!(moduleId in current)) return current;
+  const next = { ...current };
+  delete next[moduleId];
+  return next;
 }
 
 interface ModulesState {
@@ -518,6 +554,14 @@ function createModulesStore() {
 
     clearError() {
       update((s) => ({ ...s, error: null }));
+    },
+
+    /** Forget a module's live progress (see `dropInstallProgress`). */
+    clearInstallProgress(moduleId: string) {
+      update((s) => ({
+        ...s,
+        installProgress: dropInstallProgress(s.installProgress, moduleId),
+      }));
     },
   };
 }

@@ -3411,10 +3411,10 @@ pub struct PullOutcome {
 ///     GUI-subsystem parent (the launcher) doesn't flash a conhost window
 ///     for the pull child. (This is why the Windows-flash track does NOT
 ///     touch the pull sites — they are owned here.)
-///   * **Active drain**: `.output()` (not `.status()`) drains both stdio
-///     pipes in the background, so a multi-GB image's tens-of-KB of
-///     layer-progress stderr can't fill the 64KB OS pipe buffer and
-///     deadlock the child on write while the parent blocks on wait.
+///   * **Active drain**: both stdio pipes are read to their end while the
+///     child runs, so a multi-GB image's tens-of-KB of layer-progress
+///     text can't fill the 64KB OS pipe buffer and deadlock the child on
+///     write while the parent blocks on wait.
 ///   * **Auth, unchanged**: when `auth` is `Some`, the guard's
 ///     `apply_to(cmd, runtime)` injects `REGISTRY_AUTH_FILE` (podman) /
 ///     `DOCKER_CONFIG` (docker). When `None`, the pull is anonymous — the
@@ -3422,19 +3422,40 @@ pub struct PullOutcome {
 ///     does NOT decide whether to use auth; it applies what the caller
 ///     resolved. Auth/anonymous-fallback SEMANTICS are unchanged.
 ///
-/// stdout is `null` (layer-progress text isn't useful in error reports);
-/// stderr is `piped` and returned in [`PullOutcome::stderr`] so callers
-/// can extract the actionable last line (e.g. "Error: unauthorized").
+/// stdout is read and not kept (docker prints its layer lines there; they
+/// are progress, not error text); stderr is kept whole and returned in
+/// [`PullOutcome::stderr`] so callers can extract the actionable last line
+/// (e.g. "Error: unauthorized").
 ///
 /// Returns `Err` ONLY for spawn failure or timeout (both with a
 /// descriptive message). A non-zero exit is `Ok(PullOutcome { success:
 /// false, … })` — the caller inspects `.success` and builds its own
 /// error from `.stderr`.
+///
+/// Callers that can show progress use [`bounded_authed_pull_reporting`];
+/// this is the same pull with nobody listening.
 pub async fn bounded_authed_pull(
     runtime: &str,
     image_ref: &str,
     auth: Option<&PerPullAuth>,
 ) -> Result<PullOutcome, String> {
+    bounded_authed_pull_reporting(runtime, image_ref, auth, &|_| {}).await
+}
+
+/// [`bounded_authed_pull`] that also tells `on_progress` where the pull is:
+/// a [`PullProgress`](super::image_pull_progress::PullProgress) each time a
+/// layer line of the engine's output changes the picture (layers done of
+/// layers listed for docker, layers started / done for podman, the latest
+/// layer line). Both pipes are read — docker prints its layer lines on
+/// stdout, podman on stderr. Bounding, kill-on-timeout, auth and the
+/// returned outcome are exactly those of [`bounded_authed_pull`].
+pub async fn bounded_authed_pull_reporting(
+    runtime: &str,
+    image_ref: &str,
+    auth: Option<&PerPullAuth>,
+    on_progress: &(dyn Fn(&super::image_pull_progress::PullProgress) + Send + Sync),
+) -> Result<PullOutcome, String> {
+    use crate::line_stream::drain_lines;
     use crate::process::CommandExt as _;
     use std::process::Stdio;
 
@@ -3445,32 +3466,54 @@ pub async fn bounded_authed_pull(
     // kill_on_drop is LOAD-BEARING for the timeout below (see fn docs).
     pull_cmd.kill_on_drop(true);
 
+    pull_cmd
+        .args(["pull", image_ref])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let tracker = std::sync::Mutex::new(super::image_pull_progress::PullTracker::new());
+    let on_line = |line: &str| {
+        let report = match tracker.lock() {
+            Ok(mut tracker) => tracker.observe(line),
+            Err(_) => None,
+        };
+        if let Some(report) = report {
+            on_progress(&report);
+        }
+    };
+    // The child is spawned and awaited INSIDE the bounded future: on Elapsed
+    // the future is dropped, and `kill_on_drop` kills the pull.
+    let run = async {
+        let mut child = pull_cmd.spawn()?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let (_, stderr) = tokio::join!(
+            drain_lines(stdout, &on_line, 0),
+            drain_lines(stderr, &on_line, usize::MAX),
+        );
+        let status = child.wait().await?;
+        Ok::<_, std::io::Error>((status, stderr))
+    };
+
     let pull_timeout = module_pull_timeout();
-    let output = tokio::time::timeout(
-        pull_timeout,
-        pull_cmd
-            .args(["pull", image_ref])
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output(),
-    )
-    .await
-    .map_err(|_| {
-        format!(
-            "{} pull of {} timed out after {}s — the registry stalled \
+    let (status, stderr) = tokio::time::timeout(pull_timeout, run)
+        .await
+        .map_err(|_| {
+            format!(
+                "{} pull of {} timed out after {}s — the registry stalled \
              (slow or unreachable). Retry, or set VCT_MODULE_PULL_TIMEOUT_SECS \
              to allow a longer pull for unusually large images.",
-            runtime,
-            image_ref,
-            pull_timeout.as_secs(),
-        )
-    })?
-    .map_err(|e| format!("spawn {} pull: {}", runtime, e))?;
+                runtime,
+                image_ref,
+                pull_timeout.as_secs(),
+            )
+        })?
+        .map_err(|e| format!("spawn {} pull: {}", runtime, e))?;
 
     Ok(PullOutcome {
-        success: output.status.success(),
-        exit_code: output.status.code(),
-        stderr: output.stderr,
+        success: status.success(),
+        exit_code: status.code(),
+        stderr,
     })
 }
 
@@ -3597,6 +3640,20 @@ pub async fn pre_pull_with_auth_for_start(
     runtime: &str,
     image_ref: &str,
 ) -> Result<(), String> {
+    pre_pull_with_auth_for_start_reporting(manifest, runtime, image_ref, &|_| {}).await
+}
+
+/// [`pre_pull_with_auth_for_start`] that tells `on_progress` where the pull
+/// is (nothing is reported when the image is already in the local store —
+/// there is no pull). The launcher's start uses it to show the layers on
+/// the module tile; the hub's start paths have no GUI channel and call the
+/// plain form.
+pub async fn pre_pull_with_auth_for_start_reporting(
+    manifest: &crate::manifest::ModuleManifest,
+    runtime: &str,
+    image_ref: &str,
+    on_progress: &(dyn Fn(&super::image_pull_progress::PullProgress) + Send + Sync),
+) -> Result<(), String> {
     use crate::process::CommandExt as _;
     use std::process::Stdio;
     use tokio::process::Command;
@@ -3662,7 +3719,8 @@ pub async fn pre_pull_with_auth_for_start(
     // install path got in v0.2.66. Pre-v0.2.67 this was a bare `.status()`
     // with no timeout and no kill_on_drop — a "mirror don't fork"
     // violation that orphaned the pull on a stalled registry.
-    let outcome = bounded_authed_pull(runtime, image_ref, guard_opt.as_ref()).await?;
+    let outcome =
+        bounded_authed_pull_reporting(runtime, image_ref, guard_opt.as_ref(), on_progress).await?;
     if !outcome.success {
         // Include the captured stderr tail so the soft-fail log line the
         // caller emits is actionable (e.g. "Error: unauthorized"). The
@@ -6879,6 +6937,85 @@ mod tests {
         assert!(
             !outcome.stderr.is_empty(),
             "non-zero pull must surface captured stderr for the caller",
+        );
+    }
+
+    /// The reporting pull reads BOTH pipes: a fake engine prints docker's
+    /// layer lines on stdout and an error-looking line on stderr. The
+    /// reports follow the layer lines; stderr is still returned whole.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bounded_authed_pull_reporting_reports_layers_and_keeps_stderr() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shim = dir.path().join("fake-engine");
+        {
+            let mut f = std::fs::File::create(&shim).expect("create shim");
+            writeln!(
+                f,
+                "#!/bin/sh\n\
+                 echo '1.27-alpine: Pulling from library/nginx'\n\
+                 echo '39c2ddfd6010: Pulling fs layer'\n\
+                 echo 'd7e507024086: Pulling fs layer'\n\
+                 echo 'd7e507024086: Pull complete'\n\
+                 echo 'a note on stderr' >&2\n\
+                 echo '39c2ddfd6010: Pull complete'\n\
+                 exit 0"
+            )
+            .expect("write shim");
+            let mut perms = f.metadata().expect("meta").permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&shim, perms).expect("chmod shim");
+        }
+
+        let reports = std::sync::Mutex::new(Vec::new());
+        let outcome = bounded_authed_pull_reporting(
+            shim.to_str().unwrap(),
+            "ghcr.io/test/x:0.0.1",
+            None,
+            &|p| reports.lock().unwrap().push(p.clone()),
+        )
+        .await
+        .expect("the fake pull completes");
+        assert!(outcome.success);
+        assert_eq!(
+            String::from_utf8_lossy(&outcome.stderr).trim(),
+            "a note on stderr"
+        );
+        let reports = reports.lock().unwrap();
+        let last = reports.last().expect("layer lines were reported");
+        assert_eq!(last.line1, "Pulling image - 2/2 layers");
+        assert_eq!(last.line2.as_deref(), Some("39c2ddfd6010: Pull complete"));
+        assert_eq!((last.done, last.total), (Some(2), Some(2)));
+    }
+
+    /// LIVE check against the real engine, opt-in: it pulls an image into
+    /// the local store. Run with
+    /// `VCT_LIVE_PULL_IMAGE=<image> [VCT_LIVE_PULL_RUNTIME=podman] cargo test
+    /// -p vct-launcher-core --lib live_pull_reports_layers -- --ignored
+    /// --nocapture` on an image that is NOT in the store yet.
+    #[tokio::test]
+    #[ignore = "pulls a real image; set VCT_LIVE_PULL_IMAGE"]
+    async fn live_pull_reports_layers() {
+        let image = std::env::var("VCT_LIVE_PULL_IMAGE").expect("set VCT_LIVE_PULL_IMAGE");
+        let runtime = std::env::var("VCT_LIVE_PULL_RUNTIME").unwrap_or_else(|_| "docker".into());
+        let reports = std::sync::Mutex::new(Vec::new());
+        let outcome = bounded_authed_pull_reporting(&runtime, &image, None, &|p| {
+            println!("{} | {:?} | {:?}/{:?}", p.line1, p.line2, p.done, p.total);
+            reports.lock().unwrap().push(p.clone());
+        })
+        .await
+        .expect("the pull ran");
+        assert!(
+            outcome.success,
+            "pull failed: {}",
+            String::from_utf8_lossy(&outcome.stderr)
+        );
+        assert!(
+            !reports.lock().unwrap().is_empty(),
+            "a pull of an image not in the store reports its layers"
         );
     }
 

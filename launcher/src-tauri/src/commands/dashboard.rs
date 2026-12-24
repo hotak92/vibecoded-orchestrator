@@ -968,12 +968,16 @@ mod tests {
 
     /// Run the carry-over against a v0.2.112 file holding the two old keys,
     /// with the real switch at `master_on`. Returns the result, every SET the
-    /// real switch received, and the file afterwards.
+    /// real switch received, the file afterwards, and the update auto-check
+    /// switch as it stands then. The switch is read HERE, while the temp
+    /// state dir is still pinned: after `_g` drops, `VCT_STATE_DIR` is the
+    /// suite's shared state dir, whose update state another test (or an
+    /// earlier run) may have left at `auto_check_enabled: false`.
     fn carry_over(
         telemetry: bool,
         usage: bool,
         master_on: bool,
-    ) -> (Result<bool, String>, Vec<bool>, serde_json::Value) {
+    ) -> (Result<bool, String>, Vec<bool>, serde_json::Value, bool) {
         let (home, _g) = setup_temp_env();
         let path = seed_default_config(&home);
         let mut file: serde_json::Value =
@@ -994,14 +998,15 @@ mod tests {
             }
         });
         let after = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        (result, sets.into_inner(), after)
+        let auto_check = crate::commands::self_update::get_auto_check_enabled();
+        (result, sets.into_inner(), after, auto_check)
     }
 
     /// Off on either old switch meant OFF: the real switch goes off, once.
     #[test]
     fn a_saved_off_turns_the_real_telemetry_switch_off() {
         for (telemetry, usage) in [(false, true), (true, false), (false, false)] {
-            let (result, sets, after) = carry_over(telemetry, usage, true);
+            let (result, sets, after, auto_check) = carry_over(telemetry, usage, true);
             assert_eq!(result, Ok(true), "{telemetry}/{usage}");
             assert_eq!(sets, vec![false], "{telemetry}/{usage}");
             assert!(after.get("telemetry_enabled").is_none(), "{after}");
@@ -1011,7 +1016,7 @@ mod tests {
                 "the rest of the file stays"
             );
             // The file also held `auto_update_enabled: false`, the old default.
-            assert!(crate::commands::self_update::get_auto_check_enabled());
+            assert!(auto_check, "{telemetry}/{usage}");
         }
     }
 
@@ -1025,7 +1030,7 @@ mod tests {
             (false, true, false),
             (false, false, false),
         ] {
-            let (result, sets, after) = carry_over(telemetry, usage, master_on);
+            let (result, sets, after, _) = carry_over(telemetry, usage, master_on);
             assert_eq!(result, Ok(false));
             assert!(sets.is_empty(), "{telemetry}/{usage}/{master_on}: {sets:?}");
             assert!(after.get("telemetry_enabled").is_none(), "{after}");

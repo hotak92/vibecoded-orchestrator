@@ -17,7 +17,11 @@
 // surfaced the fast 401 → `failed` transition.
 
 import { describe, expect, it } from 'vitest';
-import { mergeInstallProgress, type ModuleInstallProgress } from './modules';
+import {
+  dropInstallProgress,
+  mergeInstallProgress,
+  type ModuleInstallProgress,
+} from './modules';
 
 function ev(over: Partial<{
   project_id: string;
@@ -27,6 +31,10 @@ function ev(over: Partial<{
   step_total: number;
   percent: number;
   message: string;
+  detail: string | null;
+  done: number | null;
+  total: number | null;
+  started_at_ms: number | null;
 }> = {}) {
   return {
     project_id: 'proj-1',
@@ -47,6 +55,10 @@ describe('mergeInstallProgress', () => {
       stage: 'clone',
       percent: 0,
       message: 'Fetching source',
+      detail: null,
+      done: null,
+      total: null,
+      startedAtMs: null,
       failed: false,
     });
   });
@@ -65,6 +77,10 @@ describe('mergeInstallProgress', () => {
       stage: 'pulling',
       percent: 90,
       message: 'Pulling image',
+      detail: null,
+      done: null,
+      total: null,
+      startedAtMs: null,
       failed: false,
     });
     // The other module's entry survives the update.
@@ -76,5 +92,56 @@ describe('mergeInstallProgress', () => {
     const after = mergeInstallProgress(before, ev());
     expect(before).toEqual({});
     expect(after).not.toBe(before);
+  });
+
+  it('records the two-line fields of an image-build report', () => {
+    const next = mergeInstallProgress(
+      {},
+      ev({
+        stage: 'building',
+        message: 'Building image - step 18/34',
+        detail: 'Installing collected packages: transformers',
+        done: 18,
+        total: 34,
+        started_at_ms: 1_700_000_000_000,
+      }),
+    );
+    expect(next['vct-mod']).toMatchObject({
+      message: 'Building image - step 18/34',
+      detail: 'Installing collected packages: transformers',
+      done: 18,
+      total: 34,
+      startedAtMs: 1_700_000_000_000,
+    });
+  });
+
+  it('a later step without detail clears the previous detail and bar', () => {
+    const building = mergeInstallProgress(
+      {},
+      ev({ stage: 'building', message: 'Building image - step 34/34', detail: 'COPY a b', done: 34, total: 34 }),
+    );
+    const next = mergeInstallProgress(building, ev({ stage: 'post_install', message: 'Running setup step 1/2' }));
+    expect(next['vct-mod']).toMatchObject({
+      message: 'Running setup step 1/2',
+      detail: null,
+      done: null,
+      total: null,
+    });
+  });
+});
+
+describe('dropInstallProgress', () => {
+  it("removes one module's entry and leaves the others", () => {
+    let map: Record<string, ModuleInstallProgress> = {};
+    map = mergeInstallProgress(map, ev({ module_id: 'a', stage: 'building', message: 'Building image - step 9/28' }));
+    map = mergeInstallProgress(map, ev({ module_id: 'b', stage: 'pulling', message: 'Pulling image' }));
+    const next = dropInstallProgress(map, 'a');
+    expect(Object.keys(next)).toEqual(['b']);
+    expect(map.a, 'the input map is not mutated').toBeDefined();
+  });
+
+  it('returns the same map when there is nothing to remove', () => {
+    const map: Record<string, ModuleInstallProgress> = {};
+    expect(dropInstallProgress(map, 'missing')).toBe(map);
   });
 });

@@ -7,6 +7,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The tray icon now shows what the launcher is doing. A small dot on the icon is blue while work is running or
+  queued, red after a failure you have not looked at yet, and amber when something finished with a warning you have
+  not looked at yet or an orchestrator update is waiting. The tooltip names the work in one line ("VCT: 1 running,
+  3 queued - Code graph MyProject 1,120/3,310"). A left click on the icon opens a new activity panel that lists what
+  is running, what is queued, and what finished, finished with a warning or failed in the last hour; opening the
+  panel clears the red and the warning dot.
+- Long-running operations show their progress in one shape everywhere (the activity panel and the page that started
+  them): one line for the step ("Building image - step 18/34"), one line for what is happening right now, taken from
+  the operation's own output ("Downloading torch-2.11.0 (2.4 GB)"), the elapsed minutes, and a bar only when the
+  real total is known.
+- Modules: install and update show the image build step by step, the layers of an image pull as they are counted,
+  and what the module's setup command prints. Starting a module shows its steps, including the image rebuild a start
+  sometimes needs and the default-weights download. A model download shows bytes done of the real size. While the
+  module catalog is retried, the Modules page says which attempt is running and when the next one starts.
+- Code graph and knowledge graph: a code-graph build shows the files done of the files to do and the file being
+  read, also for a build the launcher did not start itself (the one that follows an install or an update), with the
+  time since that build began. "Re-analyze code graph" and the sync of an extra code folder are listed in the
+  activity panel too, with the same lines. "Re-sync KG" and "Re-build KG summaries" are listed there as well, and a
+  sync that finds nothing to change says "already up to date" instead of "indexed 0 nodes". The code-graph parser install and the knowledge-graph duplicate scan show their
+  progress too, and the queue of owed index work in Preferences > Services shows the job in progress.
+- Install, update and services: the first install shows its steps and live output in the wizard, the orchestrator
+  update overlay shows the step and what `install.py` (pip included) is printing, and starting the services shows
+  the output of the start itself. Moving the data volumes shows the bytes copied of each volume's size. "Update
+  bundle" on a project shows its steps and the index work it starts.
+- Update all (the Projects page button and the "Update all" of the pop-up after an orchestrator update) shows the
+  progress of the whole run at the top of its dialog: "Updating projects - 2 / 5" with a bar, and the project and
+  step in progress, above the per-project rows. The run is also listed in the activity panel and on the tray icon;
+  it ends with a warning when some projects failed and others were updated.
+
+### Changed
+- "Re-analyze code graph" and "Update all" no longer hold you behind their dialog while they run. A new "Run in
+  background" button hides the dialog (Escape and a click outside it do the same while the operation runs); the
+  operation keeps going, stays listed in the tray's activity panel and as a chip at the bottom right of the launcher
+  window. "Show" on its row in the panel, or a click on the chip, brings the dialog back with its live state, and
+  with its result when the operation ended meanwhile ("Details" on its row under Recent does the same). If you left
+  the page that started it, the dialog that comes back follows the running operation and shows how it ended, without
+  the per-project report of an Update all. The orchestrator's own update dialog is unchanged and stays in front until
+  it is done, because the launcher restarts at its end.
+- A left click on the tray icon opens the activity panel instead of the launcher window. The launcher is opened from
+  the panel's "Open Launcher" button or from the right-click menu, which also has a new "Activity" item (on Linux,
+  where the tray icon reports no clicks, the menu is the way to both).
+- Project page: "Knowledge and code graph" (it was "KG / Codegraph") is now a basic section, listed for everyone
+  under "Project" right after Overview; it used to appear only with "Advanced settings" on. Everyone sees whether
+  the project's memory works: the knowledge graph's state, the notes stored and the last sync; the code graph's
+  state, the files, functions and classes indexed and the last build; and the two actions "Re-sync KG" and
+  "Re-build code graph". The technical controls of that section (collection bindings, duplicate scan, the code
+  graph's prefix, embedding model and switches, "Re-analyze code graph", retrieval floors) are still there and
+  are shown with "Advanced settings" on.
+- Project page: with "Advanced settings" on, the purple "Advanced" group of the left menu starts open instead of
+  closed. If you close it, it stays closed until you quit the launcher. The Advanced groups of Preferences still
+  start closed, so that menu stays short.
+- Two outcomes that are not failures are no longer shown as failures: a module catalog that could not be refreshed
+  after its retries (the saved catalog is still shown) and a started module whose default weights were not
+  downloaded now finish with a warning (amber) instead of a red failure.
+- Updating one project's bundle ends green when all it has to report is information (a note about kept files, a module
+  that recovered by itself, a schema migration already applied). Amber is kept for something you should look at.
+
+### Fixed
+- Updating a module that rebuilds its image no longer shows a static "Fetching updated source" for the whole build:
+  the update reports the build's steps the same way the install does.
+- An operation that is cut short (a cancelled task, a crash inside the launcher) is shown in the activity panel as
+  failed, "interrupted", instead of staying listed as running. This holds for every operation the launcher runs
+  itself; a code-graph walk another process started is followed from its database row and ends when that row does.
+- Re-analyze and the sync of an extra code folder no longer show a finished bar, or the notice "extra path indexed",
+  while the cross-reference pass is still running: during that pass the bar stays below the end and the line reads
+  "Linking cross-references".
+- The "may be stalled" notice of an install or an update still appears when a step of `install.py` (a `pip install`,
+  for example) stops printing for the whole stall window (10 minutes by default). While such a step is silent the
+  overlay keeps its last line on screen, and that no longer counts as progress.
+- The second progress line no longer stops at the line before a long silence. Output is shown at most once per
+  interval (two seconds for an image build and a module's setup command, half a second for the services start); a
+  line printed inside that interval is now kept and shown when the interval has passed, and the last line is always
+  shown when the output ends. A `pip install` that prints "Collecting torch" and at once "Downloading torch-2.11.0
+  (2.4 GB)" shows the download while it runs.
+- The first left click on the tray icon after the launcher starts opens the activity panel. It used to show a white
+  rectangle that closed at once, and the panel opened only from the second click. The panel window is now created
+  hidden a few seconds after the launcher starts (on Windows), has the panel's own dark background, and is shown only
+  when its page has loaded; a click that comes earlier opens it as soon as that is the case. A double click on the
+  tray icon leaves the panel open instead of opening and closing it.
+
+
 ## [0.2.113] - 2026-12-24
 
 ### Added

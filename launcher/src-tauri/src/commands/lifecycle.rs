@@ -281,7 +281,11 @@ pub(crate) fn classify_wrapper_exit(
 /// Cross-OS: `bash <script> <subcommand>` on Linux/macOS (no reliance on the
 /// exec bit); `powershell -NoProfile -ExecutionPolicy Bypass -File <script>
 /// <subcommand>` on Windows (matches the Scheduled Task template).
-async fn run_stack_wrapper(subcommand: &str, services: &[&str]) -> WrapperRun {
+///
+/// `live` receives every line the wrapper prints (stdout and stderr) WHILE
+/// it runs — a first start pulls images for minutes — and the whole output
+/// is still classified at the end.
+async fn run_stack_wrapper(subcommand: &str, services: &[&str], live: LiveLines<'_>) -> WrapperRun {
     let Some(wrapper) = find_stack_wrapper() else {
         return WrapperRun::Failed(
             "launch-claude-mcp-stack wrapper not found at <install>/scripts/".to_string(),
@@ -310,15 +314,94 @@ async fn run_stack_wrapper(subcommand: &str, services: &[&str]) -> WrapperRun {
     if let Ok(root) = crate::commands::installer::find_local_repo_root() {
         cmd.current_dir(root);
     }
-    match cmd.output().await {
+    match vct_launcher_core::line_stream::output_streaming(&mut cmd, &|_, line| live(line)).await {
         Err(e) => WrapperRun::Failed(format!("spawn launch-claude-mcp-stack wrapper: {}", e)),
         Ok(output) => classify_wrapper_exit(
             subcommand,
             output.status.code(),
             &output.status.to_string(),
-            &String::from_utf8_lossy(&output.stdout),
-            &String::from_utf8_lossy(&output.stderr),
+            &output.stdout,
+            &output.stderr,
         ),
+    }
+}
+
+/// Where the start wrapper's live output goes: one call per line it prints.
+type LiveLines<'a> = &'a (dyn Fn(&str) + Send + Sync);
+
+/// The sink of the single-service verbs (Start / Restart of ONE service,
+/// zombie cleanup): they have no progress surface of their own, so their
+/// wrapper output is only classified at the end, as before.
+fn no_live_lines(_line: &str) {}
+
+/// The activity id of "start the services" — one for the boot auto-start
+/// and the Services page's "Start all", which do the same thing.
+pub(crate) const SERVICES_START_ACTIVITY_ID: &str = "services:start";
+
+/// Line 1 of the services start: the step, with the runtime that runs it.
+/// Pure.
+pub(crate) fn services_start_line1(runtime_display_name: &str) -> String {
+    format!("Starting VCT services via {}", runtime_display_name)
+}
+
+/// How often the wrapper's output may refresh line 2. A compose pull prints
+/// a line per layer event; two reports a second read as live.
+const START_LIVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Reports one "start the services" run to its two readers: the
+/// `vct-services-lifecycle` event the Services page listens to (phases
+/// `starting`, `output` — one per shown line of the wrapper —, then
+/// `started` / `start_failed`) and the activity registry (tray, panel).
+struct StartReporter<'a> {
+    app: &'a AppHandle,
+    line1: String,
+    /// The run's activity: dropped without [`StartReporter::finish`] (the
+    /// start was cancelled, or panicked) it ends as interrupted. When a
+    /// start is already being shown (the boot auto-start and "Start all"
+    /// share the id) this guard owns nothing and ends nothing.
+    job: vct_launcher_core::activity::ActivityGuard,
+}
+
+impl<'a> StartReporter<'a> {
+    fn begin(app: &'a AppHandle, runtime_display_name: &str) -> Self {
+        use vct_launcher_core::activity::{ActivityGuard, ActivitySpec, Progress};
+        let line1 = services_start_line1(runtime_display_name);
+        let job = ActivityGuard::start(ActivitySpec::new(
+            SERVICES_START_ACTIVITY_ID,
+            "services_start",
+            "VCT services",
+            "Starting services",
+        ));
+        job.progress(Progress::step(&line1));
+        let reporter = Self { app, line1, job };
+        reporter.phase("starting", reporter.line1.clone());
+        reporter
+    }
+
+    fn phase(&self, phase: &str, message: String) {
+        let _ = self.app.emit(
+            EVT_LIFECYCLE_PROGRESS,
+            LifecycleProgress {
+                phase: phase.into(),
+                message,
+            },
+        );
+    }
+
+    /// One line of the wrapper's output, already cleaned and throttled
+    /// (`line_stream::LiveLine`): shown as line 2.
+    fn show(&self, text: &str) {
+        self.job
+            .progress(vct_launcher_core::activity::Progress::step(&self.line1).detail(text));
+        self.phase("output", text.to_string());
+    }
+
+    fn finish(self, result: &Result<(), String>) {
+        match result {
+            Ok(()) => self.phase("started", "Services up.".into()),
+            Err(e) => self.phase("start_failed", e.clone()),
+        }
+        self.job.finish(result);
     }
 }
 
@@ -389,6 +472,7 @@ async fn start_managed_guarded(
     recreate: &[&str],
     build: bool,
     prefer_wrapper: bool,
+    live: LiveLines<'_>,
 ) -> Result<(), String> {
     if services.is_empty() {
         return Ok(());
@@ -399,7 +483,7 @@ async fn start_managed_guarded(
     let runtime = info.runtime.binary();
     let wrapper = prefer_wrapper && find_stack_wrapper().is_some();
     if wrapper && recreate.is_empty() {
-        match run_stack_wrapper("start", services).await {
+        match run_stack_wrapper("start", services, live).await {
             WrapperRun::Composed => return Ok(()),
             // The wrapper's guard already decided (and ledgered) the refusal:
             // no second guarded pass over the same services (W4R-10).
@@ -418,7 +502,7 @@ async fn start_managed_guarded(
         .await?;
         let cleared: Vec<&str> = reply.cleared.iter().map(String::as_str).collect();
         if !cleared.is_empty() {
-            match run_stack_wrapper("start", &cleared).await {
+            match run_stack_wrapper("start", &cleared, live).await {
                 WrapperRun::Composed => {}
                 WrapperRun::GuardRefused { refused, output } => {
                     return wrapper_refusal_error(&refused, &output)
@@ -687,6 +771,7 @@ async fn stop_or_restart_managed(
                 &[],
                 service == CoreService::CodeEmbed,
                 false,
+                &no_live_lines,
             )
             .await
         }
@@ -890,7 +975,7 @@ pub async fn recover_zombie(name: String) -> Result<(), String> {
             match zombie_action_given(row.as_ref(), &own) {
                 // Removed ONLY after its data guard passed, then re-created.
                 ZombieAction::Recreate => {
-                    start_managed_guarded(&info, &[svc], &[svc], false, true).await
+                    start_managed_guarded(&info, &[svc], &[svc], false, true, &no_live_lines).await
                 }
                 _ => {
                     // By name (W4R-04): logged with the verdict that kept
@@ -956,10 +1041,29 @@ pub async fn recover_zombie(name: String) -> Result<(), String> {
 
 /// Bring up what VCO runs: the compose-managed services (one explicit list)
 /// and the adopted containers whose rows ask to be started by name.
-/// Idempotent.
+/// Idempotent. While it runs, the start wrapper's output is reported line by
+/// line ([`StartReporter`]): the `vct-services-lifecycle` event and the
+/// activity registry.
 #[command]
-pub async fn services_start_all() -> Result<(), String> {
+pub async fn services_start_all(app: AppHandle) -> Result<(), String> {
     let info = require_runtime().await?;
+    start_all_reporting(&app, &info).await
+}
+
+/// [`start_all`] with its progress reported from the first line to the
+/// outcome — the one path of the "Start all" button and the boot auto-start.
+async fn start_all_reporting(app: &AppHandle, info: &RuntimeInfo) -> Result<(), String> {
+    let reporter = StartReporter::begin(app, info.runtime.display_name());
+    // At most one line per interval; a line printed inside it is held and
+    // shown when it has passed, and the last one when the wrapper ends.
+    let show = |text: &str| reporter.show(text);
+    let live = vct_launcher_core::line_stream::LiveLine::new(START_LIVE_INTERVAL, &show);
+    let result = live.during(start_all(info, &|line| live.raw(line))).await;
+    reporter.finish(&result);
+    result
+}
+
+async fn start_all(info: &RuntimeInfo, live: LiveLines<'_>) -> Result<(), String> {
     let rows = machine_rows_from_disk();
     let managed = start_all_compose_services(&rows);
 
@@ -968,12 +1072,12 @@ pub async fn services_start_all() -> Result<(), String> {
     set_pause_markers(&managed, false);
 
     let mut errors: Vec<String> = Vec::new();
-    if let Err(e) = start_managed_guarded(&info, &managed, &[], false, true).await {
+    if let Err(e) = start_managed_guarded(info, &managed, &[], false, true, live).await {
         errors.push(e);
     }
     for (_, row) in &rows {
         if let Some(name) = adopted_autostart_container(row.as_ref()) {
-            if let Err(e) = control_container(&info, name, "start").await {
+            if let Err(e) = control_container(info, name, "start").await {
                 errors.push(e);
             }
         }
@@ -1215,7 +1319,15 @@ async fn route_service_action(name: &str, action: &str) -> Result<(), String> {
         LifecycleRoute::Compose { service: svc } => {
             let info = require_runtime().await?;
             if action == "start" {
-                start_managed_guarded(&info, &[svc], &[], svc == "code_embed", false).await
+                start_managed_guarded(
+                    &info,
+                    &[svc],
+                    &[],
+                    svc == "code_embed",
+                    false,
+                    &no_live_lines,
+                )
+                .await
             } else {
                 stop_or_restart_managed(&info, service, action).await
             }
@@ -1571,7 +1683,9 @@ pub const EVT_NO_CONTAINER_RUNTIME: &str = "vct-no-container-runtime";
 #[derive(Debug, Clone, Serialize)]
 pub struct LifecycleProgress {
     /// `"detecting_runtime"` | `"runtime_missing"` | `"awaiting_choice"` |
-    /// `"starting"` | `"started"` | `"start_failed"`.
+    /// `"starting"` | `"output"` | `"started"` | `"start_failed"`.
+    /// `output` carries one line the start wrapper printed (line 2 of the
+    /// progress display); it comes only between `starting` and the outcome.
     pub phase: String,
     pub message: String,
 }
@@ -1749,14 +1863,9 @@ pub async fn auto_start_on_boot(app: AppHandle) {
         emit("started", "Services already running.".into());
         return;
     }
-    emit(
-        "starting",
-        format!("Starting VCT services via {}…", info.runtime.display_name()),
-    );
-    match services_start_all().await {
-        Ok(()) => emit("started", "Services up.".into()),
-        Err(e) => emit("start_failed", e),
-    }
+    // Emits `starting`, one `output` per shown line of the wrapper, then
+    // `started` / `start_failed`.
+    let _ = start_all_reporting(&app, &info).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -1766,6 +1875,16 @@ pub async fn auto_start_on_boot(app: AppHandle) {
 #[cfg(test)]
 mod services_lifecycle_tests {
     use super::*;
+
+    /// Line 1 of the services start is the STEP alone: the runtime's name,
+    /// no trailing ellipsis (the display draws its own spinner) and no time.
+    #[test]
+    fn the_start_step_names_the_runtime_and_nothing_else() {
+        assert_eq!(
+            services_start_line1("Docker"),
+            "Starting VCT services via Docker"
+        );
+    }
 
     /// A PID is judged only when the engine runs on this very host: a podman
     /// machine or remote engine reports PIDs of another kernel.

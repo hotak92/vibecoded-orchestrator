@@ -129,7 +129,11 @@ describe('root layout wiring', () => {
     const at = layout.indexOf('onMount(() => {');
     expect(at).toBeGreaterThan(-1);
     const body = layout.slice(at + 'onMount(() => {'.length);
-    const firstStatement = body.trimStart().split('\n')[0].trim();
+    // A bare route (the tray's activity panel, its own small window) leaves
+    // before any shell work. That exit only hides the splash, so for the
+    // shell nothing that can throw precedes the polling registration.
+    const shell = body.trimStart().replace(/^if \(bare\) \{\s*hideSplash\(\);\s*return;\s*\}/, '');
+    const firstStatement = shell.trimStart().split('\n')[0].trim();
     expect(firstStatement).toBe('const stopStatusPolling = startStatusPolling();');
   });
 

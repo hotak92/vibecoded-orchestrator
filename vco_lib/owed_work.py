@@ -128,6 +128,11 @@ def _starting_stamp() -> Path:
     return state_dir() / "worker.starting"
 
 
+def running_path() -> Path:
+    """The job the worker is running right now (see :func:`_running_marker`)."""
+    return state_dir() / "running.json"
+
+
 def logs_dir() -> Optional[Path]:
     try:
         from vco_lib.paths import vct_root_dir
@@ -460,6 +465,109 @@ def _spawn_worker(*, python: str, popen: Optional[Callable[..., Any]], origin: s
                 pass
 
 
+# ---------------------------------------------------------------------------
+# The running job (what `status` shows beside the queue)
+# ---------------------------------------------------------------------------
+
+#: Bytes read from the end of a job log to find its last line.
+LOG_TAIL_BYTES = 8192
+#: A log line is one display line.
+PROGRESS_LINE_MAX_CHARS = 200
+
+
+def _write_running(doc: dict) -> None:
+    """Replace :func:`running_path` atomically. Display only: never raises."""
+    path = running_path()
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(doc), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
+def _read_running() -> Optional[dict]:
+    try:
+        doc = json.loads(running_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) and doc.get("key") and doc.get("folder") else None
+
+
+@contextlib.contextmanager
+def _running_marker(entry: QueueEntry, wall: Callable[[], float] = time.time) -> Iterator[None]:
+    """Record that the worker is running ``entry`` for as long as the block
+    lasts — what :func:`status` reads to name the job in progress. Removed on
+    every exit; a marker left by a worker that was killed is ignored by
+    :func:`status` once no worker holds the lock."""
+    _write_running({"key": entry.key, "folder": entry.folder, "pid": os.getpid(),
+                    "started_at": wall()})
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            running_path().unlink()
+
+
+def _note_running_log(entry: QueueEntry, log: Path) -> None:
+    """Add the job's log file to the running marker (when it is this job's)."""
+    doc = _read_running()
+    if doc is not None and doc.get("key") == entry.key and doc.get("pid") == os.getpid():
+        doc["log"] = str(log)
+        _write_running(doc)
+
+
+def last_log_line(log: "Path | str | None") -> Optional[str]:
+    """The last line a job wrote to its log — what it is doing now, in its own
+    words. Header lines (``# …``) and blank lines are skipped; only the end of
+    the file is read. ``None`` when there is no such line (or no log)."""
+    if not log:
+        return None
+    try:
+        with open(log, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - LOG_TAIL_BYTES))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    for raw in reversed(tail.replace("\r", "\n").split("\n")):
+        line = " ".join(raw.split())
+        if line and not line.startswith("#"):
+            return line[:PROGRESS_LINE_MAX_CHARS]
+    return None
+
+
+def running_job() -> Optional[dict]:
+    """``{key, folder, started_at, log, line1, line2[, done, total]}`` for the
+    job the worker is running, or ``None``. Line 1 is the step, line 2 what
+    the job is doing now; ``done`` / ``total`` are present only with a REAL
+    total — the code-graph walk's own file counter
+    (``vco_lib.codegraph_walk_progress``). For any other job (a KG sync, a
+    backfill) line 2 is the last line of its log and there is no counter.
+    Read-only; ``None`` whenever no worker holds the lock."""
+    doc = _read_running()
+    if doc is None or not worker_running():
+        return None
+    out: dict = {"key": doc["key"], "folder": doc["folder"],
+                 "started_at": doc.get("started_at"), "log": doc.get("log"),
+                 "line1": "working", "line2": None}
+    walk = None
+    try:
+        from vco_lib import codegraph_walk_progress as _wp
+
+        walk = _wp.describe(_wp.read_progress(_wp.progress_path(doc["folder"])))
+    except Exception:  # noqa: BLE001 — display only
+        walk = None
+    if walk is not None:
+        out.update(walk)
+    else:
+        out["line2"] = last_log_line(doc.get("log"))
+    return out
+
+
 @contextlib.contextmanager
 def _job_log(entry: QueueEntry) -> Iterator[None]:
     """Send fd 1/2 (this process's and every child's) to
@@ -482,6 +590,7 @@ def _job_log(entry: QueueEntry) -> Iterator[None]:
         os.dup2(fh.fileno(), 2)
         print(f"# owed work for {entry.folder} (key {entry.key}), worker pid {os.getpid()}",
               flush=True)
+        _note_running_log(entry, path)
         yield
     finally:
         try:
@@ -646,7 +755,7 @@ def _process_entry(entry: QueueEntry, d: WorkerDeps, report: WorkerReport, *,
         return False
     dispatch = d.dispatch or dr.dispatch
     report.runs.append(str(folder))
-    with d.job_log(entry), _env_overlay(entry.env):
+    with _running_marker(entry, d.wall), d.job_log(entry), _env_overlay(entry.env):
         try:
             results = dispatch(folder, machine_watch=d.state,
                                slot_guard=_slot_guard_factory(slot_dir, slots))
@@ -884,7 +993,10 @@ def _write_collections(folder: Path) -> "list[str]":
 
 def status() -> dict:
     """``{ok, queued, worker_running, projects: [{key, folder, enqueued_at,
-    tries}]}`` — what the launcher shows. Read-only, never raises."""
+    tries}], running}`` — what the launcher shows. ``projects`` is in the
+    order the worker takes them; ``running`` is :func:`running_job` (the job
+    in progress with its two progress lines) or ``None``. Read-only, never
+    raises."""
     try:
         entries = read_queue()
         return {
@@ -893,10 +1005,11 @@ def status() -> dict:
             "worker_running": worker_running(),
             "projects": [{"key": e.key, "folder": e.folder, "enqueued_at": e.enqueued_at,
                           "tries": e.tries} for e in entries],
+            "running": running_job(),
         }
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "queued": 0, "worker_running": False, "projects": [],
-                "error": f"{type(exc).__name__}: {exc}"}
+                "running": None, "error": f"{type(exc).__name__}: {exc}"}
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -934,15 +1047,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
               f"{'running' if st['worker_running'] else 'not running'}")
         for p in st["projects"]:
             print(f"  - {p['folder']} (tries {p['tries']})")
+        job = st.get("running")
+        if job:
+            print(f"  running: {job['folder']} — {job['line1']}"
+                  + (f" — {job['line2']}" if job.get("line2") else ""))
     return 0
 
 
 __all__ = [
     "BACKFILL_DONE", "BACKFILL_FAILED", "BACKFILL_NEEDS_WALK", "MachineState",
     "QueueEntry", "WorkerDeps", "WorkerReport", "enqueue", "ensure_worker",
-    "failed_paths_state", "forget_failed_sync_paths", "log_glob", "machine_failed_between",
+    "failed_paths_state", "forget_failed_sync_paths", "last_log_line", "log_glob",
+    "machine_failed_between",
     "machine_state", "owed_failed_sync_paths", "project_key", "read_queue",
-    "record_sync_failures", "run_secondary_backfill", "run_worker",
+    "record_sync_failures", "run_secondary_backfill", "run_worker", "running_job",
+    "running_path",
     "settle_clean_sync_paths", "status", "weaviate_ready", "worker_running",
 ]
 
