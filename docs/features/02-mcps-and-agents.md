@@ -13,7 +13,7 @@ Authoritative writer for the Python MCPs: `launcher/src-tauri/src/mcp_registrati
 
 `~/.claude.json mcpServers` is USER-scope — every entry spawns in every project's session. The documented per-project opt-out is `~/.claude.json → projects[<absolute project path>].disabledMcpServers`, and that is the ONLY channel Claude Code honours for a user-scope server. (The settings-file keys `disabledMcpjsonServers` / `enabledMcpjsonServers` govern only servers defined in the project's own `.mcp.json`, and are ignored in an untrusted folder — they are NOT the channel.) The launcher's project Permissions tab toggle writes it from the registration module (`mcp_registration.rs::set_project_disabled_mcps`, under the same lock/atomic-write discipline as `register_mcp`), recomputing the project's full disabled set from launcher.db on every flip so a re-enable never leaves a stale opt-out.
 
-The Python MCPs run from the orchestrator install's shared venv — canonical `<install>/.venv`, with the legacy `claude_mcp_servers/.venv` accepted as a fallback (`mcp_registration.rs::resolve_venv_python`). Pro-tier MCPs are excluded from the default install — see `mcp_registration.rs:16` for the rationale.
+The Python MCPs run from the orchestrator install's shared venv — canonical `<install>/.venv`, with the legacy `claude_mcp_servers/.venv` accepted as a fallback (`mcp_registration.rs::resolve_venv_python`). The MCP servers of optional modules are not part of the default install — see `mcp_registration.rs:16` for the rationale.
 
 ### Per-project MCP rows and the convergence pass (v0.2.91)
 
@@ -86,7 +86,9 @@ Params: `query`, `scope` (`"all"` | `"code"` | `"interaction"` | `"config"` — 
 
 Uses CodeSage-Large-v2 embeddings (2048-dim) via the code embedding service (port 11440 by default). Falls back to the local model server's jina-v2-base-code when `CODE_EMBED_BACKEND=ollama`. Top 4 results get full details (body + signature); the rest are compact refs. `expand_hops=1` follows outgoing call edges from seeds.
 
-Collections searched: `CodeFunction`, `CodeClass`, `CodeModule`, `CodeAPI`, `CodeInteraction` — all prefixed with the project name when `CODE_GRAPH_PROJECT` is set.
+Collections searched: `CodeFunction`, `CodeClass`, `CodeModule`, `CodeAPI`, `CodeInteraction` — all prefixed with the project name (`CODE_GRAPH_PROJECT`).
+
+`project` (this tool and `query_code_structure`, and `--project` of `code-graph-query`) can only name this project or one that granted it read access in the launcher (that project's page → **Cross-project access**); any other name is refused (`error_class: CodeGraphNotGranted`). Left out, a search covers this project and all granted ones, and a structure query this project alone; `""` means this project and all granted ones for both. The rule is in `vco_lib/codegraph_access.py`.
 
 </details>
 
@@ -140,8 +142,8 @@ v0.2.53 Track F adds a case-insensitive resolver: `launcher/src-tauri/vct-hub/sr
 | `CODE_GRAPH_PROJECT` | `""` | Project name prefix for code collections |
 | `ACTIVE_EMBEDDING` | `qwen3` | Which embedding model drives search vectors |
 | `RL_SERVER_URL` | unset | Optional pin of the RL reranker endpoint (default: the port vct-hub reports, the global container on 11450) |
-| `WEAVIATE_URL` | `http://localhost:8081` | Weaviate HTTP endpoint |
-| `LOCAL_MODELS_URL` | `http://localhost:11435` | Local model server endpoint for embeddings (`OLLAMA_URL` before v0.2.111) |
+| `WEAVIATE_URL` | `http://127.0.0.1:8081` | Weaviate HTTP endpoint |
+| `LOCAL_MODELS_URL` | `http://127.0.0.1:11435` | Local model server endpoint for embeddings (`OLLAMA_URL` before v0.2.111) |
 
 ---
 
@@ -149,7 +151,7 @@ v0.2.53 Track F adds a case-insensitive resolver: `launcher/src-tauri/vct-hub/sr
 
 The local model server runs as infrastructure, not as an MCP server: it serves `qwen3-embedding:0.6b` for Weaviate text embeddings and acts as a fallback backend for the code-embedding service. KG-summary generation (`generate-kg-summary.py`) can target the local model server directly when the Claude CLI is unavailable. There are no local-model chat/document/image MCP tools — Claude's own reasoning covers analysis and rewriting, the native `Read` tool with `offset`/`limit` covers large-file extraction, and Claude's built-in vision (pass an image path to `Read`) covers image analysis.
 
-If you need local-LLM inference for a specific use case (e.g., privacy-sensitive processing, offline workflows), the local model server runs at `http://localhost:11435` — interact with it via its HTTP API or a custom MCP adapter outside of VCO's default stack.
+If you need local-LLM inference for a specific use case (e.g., privacy-sensitive processing, offline workflows), the local model server runs at `http://127.0.0.1:11435` — interact with it via its HTTP API or a custom MCP adapter outside of VCO's default stack.
 
 ---
 
@@ -276,7 +278,7 @@ The KG summary node of a long document in `documents/` (summary, links to relate
 Context-efficient file operations: `check`, `summary`, `find`, `section`. Avoids reading large files in full. Global script also available at `~/.claude/scripts/smart_file_ops.py`.
 
 ### `generate-kg-summary.py`
-Generates LLM summaries (the summary backend ladder: Claude Sonnet at medium effort through the `claude` CLI, then GLM-5.3-Flash, then DeepSeek V4.1 Flash, then the local model) for KG nodes and stores them in `knowledge/.node_formats.json`. Called by `kg-summary-generator.sh` hook. Content hash prevents regeneration when content is unchanged.
+Generates LLM summaries (the summary backend ladder: Claude Sonnet at medium effort through the `claude` CLI, then the KG commit reviewer's fallbacks — Kimi K3.1 Pro, GLM-5.4, DeepSeek V4.1 Flash — then the local model) for KG nodes and stores them in `knowledge/.node_formats.json`. Called by `kg-summary-generator.sh` hook. Content hash prevents regeneration when content is unchanged.
 
 ### `bash_security.py`
 Security scan backend for `pre-tool-use.sh`: SSRF guards, shell injection pattern matching.

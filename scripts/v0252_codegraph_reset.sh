@@ -27,7 +27,7 @@
 #                         see knowledge/tools/weaviate-grpc-port-50052-gotcha.md)
 #
 # Prereqs:
-#   - Weaviate running at http://localhost:8081 (default port).
+#   - Weaviate running at http://127.0.0.1:8081 (default port).
 #   - .claude/scripts/code-graph-analyze available + executable.
 
 set -euo pipefail
@@ -210,7 +210,7 @@ import weaviate
 # weaviate-python-client `connect_to_local()` assumes 50051 — fails when the
 # Weaviate container is mapped to 50052 instead (V52-O.2 bug found 2026-06-09
 # during the operator-approved rewalk: gRPC ping refused on 50051).
-host = os.environ.get("WEAVIATE_HOST", "localhost")
+host = os.environ.get("WEAVIATE_HOST", "127.0.0.1")
 port = int(os.environ.get("WEAVIATE_PORT", "8081"))
 grpc_port = int(os.environ.get("WEAVIATE_GRPC_PORT", "50052"))
 colls = os.environ.get("COLLS", "").split()

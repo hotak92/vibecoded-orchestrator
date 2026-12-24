@@ -503,16 +503,21 @@ def _existing_slot_dim(
     except ValueError:
         port = DEFAULT_WEAVIATE_PORT
     import os
+
+    from vco_lib.loopback_address import connect_host
+    from vco_lib.weaviate_helpers import direct_grpc_config
+
     grpc_port = int(os.environ.get("GRPC_PORT", "50052"))
     try:
         client = weaviate.connect_to_custom(
             http_host=host,
             http_port=port,
             http_secure=url.startswith("https://"),
-            grpc_host=host,
+            grpc_host=connect_host(host, port),
             grpc_port=grpc_port,
             grpc_secure=False,
             skip_init_checks=True,
+            additional_config=direct_grpc_config(host),
         )
     except Exception:
         return None
@@ -573,7 +578,7 @@ def diff_collection_vs_target(
         collection: Weaviate class name.
         target_slots: Desired catalog (e.g. `KG_NAMED_VECTORS`).
         weaviate_url: Override default (`WEAVIATE_URL` env or
-            `http://localhost:8081`).
+            `http://127.0.0.1:8081`).
         schema_fetcher: Test injection point — callable
             ``(collection_name) -> Optional[dict]`` returning the schema
             dict the live `_fetch_schema` would return. Lets unit tests

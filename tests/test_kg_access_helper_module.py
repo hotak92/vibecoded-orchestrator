@@ -306,21 +306,14 @@ class CodeGraphCollectionsToQueryTests(_IsolatedTestCase):
         super().setUp()
         _clear_access_env()
 
-    def test_returns_bare_collections_when_no_self_project(self) -> None:
-        """Empty self_project → bare collection names, no filter
-        (cross-tenant fallback path used when caller asks for
-        ``project=""``)."""
+    def test_never_returns_the_unprefixed_collections(self) -> None:
+        """v0.2.113: no self project means the granted peers alone; the bare
+        ``Code*`` classes belong to no project."""
         helper = _fresh_helper()
-        result = helper.code_graph_collections_to_query("")
+        self.assertEqual(helper.code_graph_collections_to_query(""), [])
         self.assertEqual(
-            result,
-            [
-                ("CodeFunction", ""),
-                ("CodeClass", ""),
-                ("CodeModule", ""),
-                ("CodeAPI", ""),
-                ("CodeInteraction", ""),
-            ],
+            helper.code_graph_collections_to_query("", ("CodeAPI",), peers=["Beta"]),
+            [("Beta_CodeAPI", "Beta")],
         )
 
     def test_self_project_only_when_no_peers(self) -> None:

@@ -21,6 +21,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from vco_lib import remedy_shell
+
 
 def write_formats_migration_deferral(
     folder: Path,
@@ -65,7 +67,7 @@ def write_formats_migration_deferral(
             command_to_apply=(
                 f"{regen_cmd}\n"
                 f"# Then dismiss:\n"
-                f"{_py} -m vco_lib.project_init dismiss-deferral --folder {str(folder)!r} "
+                f"{_py} -m vco_lib.project_init dismiss-deferral --folder {remedy_shell.quoted(folder)} "
                 f"--condition-id {condition_id}"
             ),
         ))

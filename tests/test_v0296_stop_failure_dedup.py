@@ -385,4 +385,7 @@ def test_sh_kill_switch_gates_only_the_notification():
 
 def test_hook_is_executable():
     mode = HOOK_SH.stat().st_mode
+    if os.name == "nt":  # no mode bits on disk: the one git delivers
+        mode = int(subprocess.run(["git", "ls-files", "-s", HOOK_SH.name], cwd=HOOK_SH.parent,
+                                  capture_output=True, text=True, check=True).stdout.split()[0], 8)
     assert mode & stat.S_IXUSR, "the harness invokes this hook directly"

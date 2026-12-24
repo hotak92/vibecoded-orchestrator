@@ -394,7 +394,7 @@ class TestKeywordPatterns:
             ("grep 'class Foo' -r .", "Foo"),
             ("rg 'fn extract_write' src", "extract_write"),
             ("grep -n 'function doThing' app.js", "doThing"),
-            ("git grep 'func main'", "main"),
+            ("git grep 'func serve'", "serve"),
         ],
     )
     def test_keyword_then_identifier(self, cmd: str, want: str) -> None:
@@ -552,7 +552,12 @@ class TestShellWordsAreNeverSymbols:
             # the canonical shapes keep working
             ("def authenticate", "authenticate"),
             ("def foo_bar", "foo_bar"),
-            ("func main", "main"),
+            ("func serve", "serve"),
+            # v0.2.113 (A-035): in most files; only a qualified one is a key
+            ("func main", ""),
+            ("def __init__", ""),
+            ("Client.__init__", "Client.__init__"),
+            ("cli::main(", "cli::main"),
         ],
     )
     def test_pattern(self, pattern: str, want: str) -> None:

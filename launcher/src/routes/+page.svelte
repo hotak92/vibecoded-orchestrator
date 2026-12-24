@@ -63,7 +63,6 @@
   import {
     HOME_FILTERS,
     cardSummary,
-    comingSoonDetail,
     displayVersion,
     filterHomeCards,
     homeCardAction,
@@ -589,7 +588,7 @@
               statusLabel={c.statusLabel}
               statusTone={c.statusTone}
               comingSoonDetail={c.entry.kind === 'coming_soon'
-                ? comingSoonDetail(c.entry.coming_soon_tier, c.entry.coming_soon_target)
+                ? c.entry.coming_soon_target || null
                 : null}
               advanced={isInternalComponent(c.effectiveKind)}
               selected={selectedId === c.entry.id}

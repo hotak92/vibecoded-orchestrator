@@ -63,6 +63,9 @@ def build_payload() -> dict[str, object]:
 
 
 def main(argv: list[str]) -> int:
+    from vco_lib.console_text import harden_stdio
+
+    harden_stdio()
     json_path = _ROOT / "vco_lib" / "schema_versions.json"
     expected = build_payload()
     expected_text = json.dumps(expected, indent=2) + "\n"

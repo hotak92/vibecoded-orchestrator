@@ -189,6 +189,23 @@ describe('affordance (a) — card click opens the project page; ⚙ opens settin
   });
 });
 
+// ─── "Add several": the button opens the mounted dialog ───────────────────
+
+describe('affordance — add several projects from a folder', () => {
+  it('both add surfaces open the dialog, and the dialog is bound to the same state', () => {
+    const openers = elements('button').filter((b) =>
+      identifiers(attr(b, 'onclick')).has('bulkImportOpen'),
+    );
+    expect(openers.length, 'header + empty state').toBe(2);
+    expect(buttonByTestId('projects-add-several')).toBeTruthy();
+    const modal = [...walk(FRAGMENT)].find(
+      (n) => n.type === 'Component' && n.name === 'BulkImportProjectsModal',
+    );
+    expect(modal, 'the dialog is not mounted').toBeTruthy();
+    expect(identifiers(attr(modal!, 'open'))).toContain('bulkImportOpen');
+  });
+});
+
 // ─── (b) the per-project Update row action, on the ONE engine ─────────────
 
 describe('affordance (b) — per-row Update via the existing bundle-update engine', () => {

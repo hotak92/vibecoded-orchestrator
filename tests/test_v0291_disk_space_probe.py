@@ -29,6 +29,7 @@ pre-change tree.
 """
 from __future__ import annotations
 
+import os
 import sys
 from collections import namedtuple
 from pathlib import Path
@@ -259,7 +260,7 @@ def test_low_space_emits_the_registered_condition_through_the_emitter(
     assert entry.resolved_disposition == "environmental"
     assert "clears itself" in entry.why_deferred.lower()
     assert entry.dismiss_fields["mount_paths"], "dismiss identity must be populated"
-    assert "df -h" in entry.command_to_apply
+    assert ("Get-Volume" if os.name == "nt" else "df -h") in entry.command_to_apply
 
 
 def test_a_sink_receives_the_entry_instead_of_a_second_writer(install, monkeypatch):

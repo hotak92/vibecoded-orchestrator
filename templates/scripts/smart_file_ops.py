@@ -23,7 +23,7 @@ def check_file_exists(file_path: str) -> bool:
 def get_file_line_count(file_path: str) -> int:
     """Get line count without loading content"""
     try:
-        with open(file_path) as f:
+        with open(file_path, encoding="utf-8", errors="replace") as f:
             return sum(1 for _ in f)
     except (OSError, UnicodeDecodeError):
         return 0
@@ -36,7 +36,7 @@ def get_file_section(file_path: str, start_line: int, num_lines: int) -> Optiona
     Returns only the requested lines, minimizing context usage
     """
     try:
-        with open(file_path) as f:
+        with open(file_path, encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
             section = lines[start_line:start_line + num_lines]
             return ''.join(section)
@@ -52,7 +52,7 @@ def find_in_file(file_path: str, pattern: str) -> Optional[Tuple[int, str]]:
     Minimal context: just the matching line
     """
     try:
-        with open(file_path) as f:
+        with open(file_path, encoding="utf-8", errors="replace") as f:
             for i, line in enumerate(f, 1):
                 if pattern in line:
                     return (i, line.strip())

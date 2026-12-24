@@ -34,6 +34,11 @@
     runDuplicateScan,
     type DuplicateScanResult,
   } from './kg-duplicates';
+  import {
+    ignoreFileText,
+    loadIgnoreFileStatus,
+    type IgnoreFileStatus,
+  } from './codegraph-ignore-file';
   // v0.2.18 (Plan C): Re-analyze code-graph modal. Forks the enrichment
   // modal's streaming pattern against analyze_code_graph.py --json-progress.
   // Always passes --prune-stale (authoritative refresh); --language is
@@ -111,6 +116,10 @@
   // consumed by the analyzer's scope logic (T-SCOPE).
   let cgIndexDotClaude = $state(false);
   let savingIndexDotClaude = $state(false);
+
+  // What the project's `.vcoignore` leaves out of the code graph.
+  let cgIgnoreFile = $state<IgnoreFileStatus | null>(null);
+  let cgIgnoreFileError = $state('');
 
   // v0.2.72 P1 — MACHINE-GLOBAL retrieval floors. These are NOT per-project:
   // they gate code-graph retrieval across every project on this install.
@@ -223,6 +232,18 @@
     // v0.2.72: per-project .claude-index flag + machine-global floors load
     // independently too — a failure here shouldn't blank the whole tab.
     await loadCodegraphSettings();
+    // Counting files in a large project takes a while; nothing waits for it.
+    void loadIgnoreFile();
+  }
+
+  async function loadIgnoreFile() {
+    cgIgnoreFileError = '';
+    try {
+      cgIgnoreFile = await loadIgnoreFileStatus(projectId, { invoke });
+    } catch (e) {
+      cgIgnoreFile = null;
+      cgIgnoreFileError = String(e);
+    }
   }
 
   /** v0.2.72 P1 + P5: load the per-project .claude-index toggle (host-based
@@ -433,7 +454,7 @@ Continue?`;
         </label>
         <label>
           <span>Weaviate URL</span>
-          <input bind:value={kgWeaviateUrl} placeholder="http://localhost:8081" />
+          <input bind:value={kgWeaviateUrl} placeholder="http://127.0.0.1:8081" />
         </label>
       </div>
       <p class="ps-hint">
@@ -562,6 +583,11 @@ Continue?`;
           or merged there. A folder that is not a git repository is updated
           by Re-analyze only.
         </div>
+        {#if cgIgnoreFile}
+          <div class="ps-meta" title={cgIgnoreFile.path}>{ignoreFileText(cgIgnoreFile)}</div>
+        {:else if cgIgnoreFileError}
+          <div class="ps-meta">Could not read .vcoignore: {cgIgnoreFileError}</div>
+        {/if}
       </div>
       <div class="ps-btn-row">
         <button class="ps-btn-primary" onclick={saveCg}>Save codegraph binding</button>

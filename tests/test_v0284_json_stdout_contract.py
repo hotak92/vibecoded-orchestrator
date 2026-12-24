@@ -117,7 +117,8 @@ def test_adoption_update_json_stdout_parses_REGRESSION_PIN(project: Path) -> Non
 
     # And the human-facing notice is still LOUD — on stderr, where the launcher
     # surfaces it and where the audit lines already live.
-    assert "NOTICE — shipped-file adoption" in proc.stderr
+    dash = "-" if sys.platform == "win32" else "—"  # a pipe there: see vco_lib.console_text
+    assert f"NOTICE {dash} shipped-file adoption" in proc.stderr
     assert "auto-resolved" in proc.stderr
 
 

@@ -9,7 +9,6 @@ import {
   cardButtons,
   homeCardAction,
   cardSummary,
-  comingSoonDetail,
   displayVersion,
   filterHomeCards,
   homePrimaryAction,
@@ -173,12 +172,6 @@ describe('status wording', () => {
     expect(homeStatusTone('installed')).toBe('ok');
     expect(homeStatusTone('coming_soon')).toBe('muted');
     expect(homeStatusTone('available')).toBe('available');
-  });
-
-  it('coming-soon detail joins tier and target, or is null', () => {
-    expect(comingSoonDetail('pro', 'Q3 2026')).toBe('PRO · Q3 2026');
-    expect(comingSoonDetail('pro', '')).toBe('PRO');
-    expect(comingSoonDetail(undefined, undefined)).toBeNull();
   });
 });
 

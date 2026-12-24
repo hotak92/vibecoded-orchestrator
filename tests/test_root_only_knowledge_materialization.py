@@ -73,17 +73,17 @@ class GateNonRootTests(unittest.TestCase):
         other.mkdir()
         ops = project_init._enumerate_bundle_files(self.orch, project_root=other)
         dests = {op.dest_rel for op in ops
-                 if op.dest_rel.startswith("knowledge" + os.sep)
+                 if op.dest_rel.startswith("knowledge/")
                  or op.dest_rel.startswith("knowledge/")}
         # No curated node ships.
         for rel in _CURATED:
-            self.assertNotIn(str(Path(rel)), dests,
+            self.assertNotIn(rel, dests,
                              f"curated {rel} must NOT ship to a non-root target")
         # Exactly the allowlist ships.
         knowledge_dests = {d for d in dests}
         self.assertEqual(
             knowledge_dests,
-            {str(Path(r)) for r in _ALLOWLISTED},
+            set(_ALLOWLISTED),
             "non-root knowledge ops must be exactly the allowlist",
         )
 
@@ -109,12 +109,12 @@ class GateRootTests(unittest.TestCase):
     def test_root_project_root_equals_orch(self):
         dests = self._knowledge_dests(self.orch)
         for rel in _CURATED | _ALLOWLISTED:
-            self.assertIn(str(Path(rel)), dests, f"{rel} missing for root==orch")
+            self.assertIn(rel, dests, f"{rel} missing for root==orch")
 
     def test_root_project_root_none(self):
         dests = self._knowledge_dests(None)
         for rel in _CURATED | _ALLOWLISTED:
-            self.assertIn(str(Path(rel)), dests, f"{rel} missing for project_root=None")
+            self.assertIn(rel, dests, f"{rel} missing for project_root=None")
 
 
 class PredicateCanonicalizationTests(unittest.TestCase):
@@ -155,7 +155,8 @@ class PredicateCanonicalizationTests(unittest.TestCase):
         a = str(self.orch).upper()
         b = str(self.orch)
         self.assertTrue(project_init._canonical_path_eq(a, b, is_windows=True))
-        self.assertFalse(project_init._canonical_path_eq(a, b, is_windows=False))
+        if sys.platform != "win32":  # there the FILE SYSTEM says it is one folder
+            self.assertFalse(project_init._canonical_path_eq(a, b, is_windows=False))
 
     def test_resolve_error_is_false(self):
         # A NUL byte in a path raises inside resolve() → conservative False.
@@ -193,8 +194,8 @@ class AllowlistLockTests(unittest.TestCase):
                 .write_text("decoy\n", encoding="utf-8")
             ops = project_init._enumerate_knowledge_ops(orch, include_curated=False)
             dests = {op.dest_rel for op in ops}
-            self.assertIn(str(Path("knowledge/VOCABULARY.md")), dests)
-            self.assertNotIn(str(Path("knowledge/concepts/VOCABULARY.md")), dests)
+            self.assertIn(Path("knowledge/VOCABULARY.md").as_posix(), dests)
+            self.assertNotIn(Path("knowledge/concepts/VOCABULARY.md").as_posix(), dests)
         finally:
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)

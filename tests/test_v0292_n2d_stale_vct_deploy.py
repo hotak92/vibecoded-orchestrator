@@ -29,6 +29,7 @@ not-applicable (no finding) · ``ok`` · ``problem`` · ``unknown``. Absence of 
 """
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -198,9 +199,12 @@ class NeverTouchesTheStoreTests(Fixture):
         third way to fix it."""
         f = self._probe(self._deployed(ANCIENT))[0]
         cli = CHECKOUT_CLI.read_text(encoding="utf-8")
-        self.assertIn("ln -sfn", f.command)
+        if os.name == "nt":  # no links to make: the doctor names the copy only
+            self.assertIn("Copy-Item -Recurse", f.command)
+        else:
+            self.assertIn("ln -sfn", f.command)
+            self.assertIn("cp -a", f.command)
         self.assertIn("ln -sfn", cli)
-        self.assertIn("cp -a", f.command)
         self.assertIn("cp -a", cli)
 
     def _snapshot(self):

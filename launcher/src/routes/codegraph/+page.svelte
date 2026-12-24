@@ -24,6 +24,7 @@
   import Toast from '$lib/components/Toast.svelte';
   import NoProjectBanner from '$lib/components/NoProjectBanner.svelte';
   import { formatCount, formatCountAge } from '$lib/kg/count-display';
+  import { readersOf, saveReaders } from '$lib/codegraph/codegraph-access';
   import ViewSwitcher from '$lib/layout/ViewSwitcher.svelte';
   import {
     CODEGRAPH_VIEWS,
@@ -99,8 +100,16 @@
   let assignModalFor = $state<CodegraphProjectSummary | null>(null);
   let assignAllProjects = $state<Array<{ id: string; name: string }>>([]);
   let assignChecked = $state<Set<string>>(new Set());
+  /** Who can read it now; null until that is known. */
+  let assignBefore = $state<Set<string> | null>(null);
   let assignSaving = $state(false);
   let assignError = $state<string | null>(null);
+
+  /** By the owner's id: the prefix can spell the name differently. */
+  function ownerOf(s: CodegraphProjectSummary) {
+    return assignAllProjects.find((p) => p.id === s.owner_project_id);
+  }
+  const otherProjects = $derived(assignAllProjects.filter((p) => p.id !== assignModalFor?.owner_project_id));
 
   async function openAssign(s: CodegraphProjectSummary) {
     // Open the modal regardless of which project is currently "active"
@@ -117,25 +126,19 @@
     assignModalFor = s;
     assignError = null;
     assignChecked = new Set();
+    assignBefore = null;
     try {
       assignAllProjects = await invoke<Array<{ id: string; name: string }>>('list_projects_v2');
-      const owner = assignAllProjects.find((p) => p.name === s.project_name);
+      const owner = ownerOf(s);
       if (!owner) {
         assignError = `No project record found for codegraph prefix "${s.prefix}". The Weaviate collection exists but the launcher DB has no matching project — recreate the project to manage access.`;
         return;
       }
-      // Pre-fill: query existing grants for the owner project. Best
-      // effort — if codegraph_list_access isn't available we silently
-      // start with an empty set.
-      try {
-        const matrix = await invoke<{ allowed?: Array<{ id: string }>; can_read_from?: Array<{ id: string }> }>(
-          'codegraph_list_access',
-          { projectId: owner.id },
-        ).catch(() => null) as any;
-        if (matrix?.allowed) {
-          assignChecked = new Set(matrix.allowed.map((p: any) => p.id));
-        }
-      } catch { /* swallow */ }
+      // Without the current grants Save stays off: it would revoke them.
+      const readers = await readersOf(invoke, owner.id);
+      if (assignModalFor?.prefix !== s.prefix) return; // closed or another one opened meanwhile
+      assignBefore = readers;
+      assignChecked = new Set(readers);
     } catch (e) {
       assignError = e instanceof Error ? e.message : String(e);
     }
@@ -148,34 +151,19 @@
   }
 
   async function saveAssign() {
-    if (!assignModalFor) return;
+    if (!assignModalFor || !assignBefore) return;
     assignSaving = true;
     assignError = null;
     try {
       // Resolve owner from the card (NOT from acting) — the user can
       // manage access on any of their codegraphs from this dashboard
       // regardless of which project is currently "active".
-      const owner = assignAllProjects.find((p) => p.name === assignModalFor!.project_name);
+      const owner = ownerOf(assignModalFor);
       if (!owner) {
         assignError = `No project record found for "${assignModalFor.project_name}".`;
         return;
       }
-      const ownerId = owner.id;
-      // For each candidate project: if checked → grant read; if
-      // unchecked but was previously granted → revoke (access_level
-      // = "none"). We send all of them in parallel.
-      const ops = assignAllProjects
-        .filter((p) => p.id !== ownerId)
-        .map((p) =>
-          invoke('codegraph_grant_access', {
-            req: {
-              grantor_project_id: ownerId,
-              grantee_project_id: p.id,
-              access_level: assignChecked.has(p.id) ? 'read' : 'none',
-            },
-          }),
-        );
-      await Promise.all(ops);
+      await saveReaders(invoke, owner.id, assignBefore, assignChecked);
       toast.success(`Codegraph access updated for ${assignModalFor.project_name}`);
       assignModalFor = null;
       await load();
@@ -358,19 +346,20 @@
         <p class="cg-modal-error">{assignError}</p>
       {/if}
       <ul class="cg-modal-list">
-        {#each assignAllProjects.filter((p) => p.name !== assignModalFor?.project_name) as p (p.id)}
+        {#each otherProjects as p (p.id)}
           <li>
             <label>
               <input
                 type="checkbox"
                 checked={assignChecked.has(p.id)}
+                disabled={!assignBefore}
                 onchange={() => toggleAssign(p.id)}
               />
               <span>{p.name}</span>
             </label>
           </li>
         {/each}
-        {#if assignAllProjects.filter((p) => p.name !== assignModalFor?.project_name).length === 0}
+        {#if otherProjects.length === 0}
           <li class="cg-modal-empty">
             No other projects to grant access to.
           </li>
@@ -381,7 +370,7 @@
         <button
           class="cg-btn cg-btn-primary"
           onclick={saveAssign}
-          disabled={assignSaving || assignAllProjects.filter((p) => p.name !== assignModalFor?.project_name).length === 0}
+          disabled={assignSaving || !assignBefore || otherProjects.length === 0}
         >
           {assignSaving ? 'Saving…' : 'Save'}
         </button>

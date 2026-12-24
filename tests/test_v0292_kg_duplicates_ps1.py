@@ -61,8 +61,9 @@ def test_refusal_is_on_stderr_with_exit_1(tmp_path: Path) -> None:
     proj = _stage_project(tmp_path)
     env = {
         k: v for k, v in os.environ.items()
-        if k not in ("VCT_VENV", "VCT_INSTALL_ROOT", "VCT_ORCHESTRATOR_ROOT")
+        if k not in ("VCT_INSTALL_ROOT", "VCT_ORCHESTRATOR_ROOT")
     }
+    env["VCT_VENV"] = ""  # named: the Windows harness fills a missing one
     proc = subprocess.run(
         [exe, *PWSH_BASE_FLAGS, "-ExecutionPolicy", "Bypass", "-File",
          str(proj / ".claude" / "scripts" / "kg-duplicates.ps1")],

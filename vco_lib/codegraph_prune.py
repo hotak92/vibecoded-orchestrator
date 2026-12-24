@@ -575,7 +575,7 @@ def prune_failure_stats(holder: Any) -> Dict[str, Any]:
 
 #: The default in the remedy's ``${WEAVIATE_URL:-...}`` expansion (mirrors the
 #: pre-v0.2.103 hard-coded line).
-PRUNE_REMEDY_URL_DEFAULT = "http://localhost:8081"
+PRUNE_REMEDY_URL_DEFAULT = "http://127.0.0.1:8081"
 
 
 def format_prune_remedy_lines(

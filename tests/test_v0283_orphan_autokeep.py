@@ -74,7 +74,7 @@ class OrphanAutoKeepTests(unittest.TestCase):
 
     def _rel(self) -> str:
         ext = "ps1" if platform.system() == "Windows" else "sh"
-        return str(Path(".claude") / "hooks" / f"foo.{ext}")
+        return (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
 
     # -- ACT ----------------------------------------------------------------
 
@@ -88,7 +88,7 @@ class OrphanAutoKeepTests(unittest.TestCase):
             self.orch, orchestrator_root=self.orch, update_mode=False,
         )
         self.assertEqual(result["errors"], [])
-        rel = str(Path("knowledge") / "concepts" / "retired-node.md")
+        rel = (Path("knowledge") / "concepts" / "retired-node.md").as_posix()
         node = self.orch / rel
         self.assertTrue(node.is_file(), "fixture precondition: the node shipped")
         node.write_text("# my notes\n", encoding="utf-8")

@@ -134,7 +134,7 @@ def test_docs_edit_routes_through_kg_sync_ps1(tmp_path):
     )
     # The wrapper receives the file's PROJECT-RELATIVE path (same contract
     # as the bash sibling's kg-sync call), not an absolute or absent arg.
-    rel = str(Path("docs") / "page.md")
+    rel = "docs/page.md"
     assert rel in body.replace("\\", "/"), (
         f"kg-sync.ps1 was invoked with {body!r}, expected the relative path {rel!r}"
     )

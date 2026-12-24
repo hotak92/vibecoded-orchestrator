@@ -117,7 +117,7 @@ class TestCheckVcoNewCollision:
         )
         entry = report.entries[0]
         # Display string should be the relative path, not absolute.
-        assert ".claude/settings.json.vco-new" in entry.detected
+        assert str(Path(".claude/settings.json.vco-new")) in entry.detected
         # Absolute path should NOT leak (helps deferred-report portability).
         assert str(install_root) not in entry.detected
 

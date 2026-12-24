@@ -124,6 +124,18 @@ class StorageTests(unittest.TestCase):
             dd.dismissal_suppresses(self.folder, "dual_ollama_detected", fields)
         )
 
+    def test_a_windows_dismissal_from_before_v02113_still_holds(self):
+        """The file used to be recorded with backslashes."""
+        cid = "template_placeholder_unrendered_agents_x_md"
+        old = {"file": ".claude\\agents\\x.md", "placeholders": "A"}
+        new = {"file": ".claude/agents/x.md", "placeholders": "A"}
+        with TemporaryDirectory() as td:
+            folder = Path(td)
+            dd.record_dismissal(folder, cid, old)
+            self.assertTrue(dd.dismissal_suppresses(folder, cid, new))
+            self.assertFalse(dd.dismissal_suppresses(folder, cid, {**new, "placeholders": "A,B"}))
+            self.assertFalse(dd.dismissal_suppresses(folder, cid, {**new, "file": ".claude/agents/y.md"}))
+
     def test_state_change_re_fires(self):
         dd.record_dismissal(
             self.folder, "dual_ollama_detected",

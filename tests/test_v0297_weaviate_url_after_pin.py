@@ -202,7 +202,7 @@ def test_after_step_5b_the_weaviate_call_sites_see_the_row_not_the_shell(tmp_pat
         args, mock.Mock(container_cmd="podman", has_gpu=False), mock.Mock())
     assert decisions is not None
     row_url = se.render_url("weaviate", install._SERVICE_ENDPOINTS["rows"]["weaviate"])
-    assert row_url == "http://localhost:8081"
+    assert row_url == "http://127.0.0.1:8081"
     assert wh.weaviate_url_default() == row_url  # after [5b]: the row
 
 

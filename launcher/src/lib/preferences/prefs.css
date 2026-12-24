@@ -2,7 +2,7 @@
 /* Every style rule of the Preferences page (routes/preferences/+page.svelte),
    moved out of the page's <style> so the section components under
    lib/preferences/ share them instead of copying them. Imported by the page
-   only; every selector is a `pr-` class, a prefix no other page uses. */
+   and by TelemetryConsent.svelte (also shown in the dashboard); every selector is a `pr-` class, a prefix no other page uses. */
 
 .pr-page { min-height: 100vh; background: var(--color-bg, #0e0e16); color: var(--color-light, #e8e8ee); }
 .pr-header { display: flex; align-items: center; gap: 12px; padding: 10px 24px; border-bottom: 1px solid rgba(255,255,255,0.06); }

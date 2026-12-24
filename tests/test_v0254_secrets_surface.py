@@ -108,7 +108,7 @@ def test_vct_can_read_and_resolve(vct_env):
 
     cp = _vct(vct_env, "resolve", "--key", "PROBE")
     assert cp.returncode == 0
-    assert cp.stdout.strip() == str(store / "shared" / "PROBE")
+    assert Path(cp.stdout.strip()) == store / "shared" / "PROBE"
     assert "v" != cp.stdout.strip(), "resolve must print a path, not the value"
     cp = _vct(vct_env, "resolve", "--key", "ABSENT")
     assert cp.returncode == 2
@@ -154,7 +154,9 @@ def _stub_hub(state_dir, *, has_key: bool, unavailable: bool = False,
                 self.wfile.write(body)
                 return
             if has_key and "/env" in self.path:
-                body = b'{"MYGUIKEY": "kept-in-keychain"}'
+                body = (b'{"key":"MYGUIKEY","present":true}'
+                        if "/env/presence" in self.path  # v0.2.113, name-level
+                        else b'{"MYGUIKEY": "kept-in-keychain"}')
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()

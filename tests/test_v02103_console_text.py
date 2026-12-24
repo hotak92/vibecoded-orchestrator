@@ -49,7 +49,8 @@ def test_plan_real_console_keeps_its_encoding():
     assert ct.stream_plan(_ConsoleStream(), environ={}) == {"errors": "replace"}
 
 
-def test_plan_undeclared_pipe_is_ascii():
+def test_plan_undeclared_pipe_is_ascii(monkeypatch):
+    monkeypatch.setattr(ct.sys, "flags", type("Flags", (), {"utf8_mode": 0}))
     assert ct.stream_plan(_pipe(), environ={}) == {
         "encoding": "ascii", "errors": ct.ASCII_ERROR_HANDLER}
 

@@ -178,14 +178,16 @@ def test_heartbeat_file_is_written_by_the_server_and_removed_on_exit(tmp_path):
     try:
         assert proc.stdout is not None and proc.stdin is not None
         assert proc.stdout.readline().strip() == b"ready"
-        path = hb_dir / f"{proc.pid}.json"
+        # A Windows venv's python.exe starts the real interpreter as a child.
+        path = next(hb_dir.glob("*.json")) if sys.platform == "win32" else hb_dir / f"{proc.pid}.json"
         rec = json.loads(path.read_text())
+        pid = rec["pid"] if sys.platform == "win32" else proc.pid
         from vco_lib.deferral_probes import process_start_token
 
-        assert rec["pid"] == proc.pid
+        assert rec["pid"] == pid and path.name == f"{pid}.json"
         assert rec["server"] == "fake-kg"
         assert rec["marker"] == "fake_mcp/server.py"
-        assert rec["start_token"] == process_start_token(proc.pid)
+        assert rec["start_token"] == process_start_token(pid)
         assert isinstance(rec["started_at"], float)
         if sys.platform != "win32":
             assert (path.stat().st_mode & 0o777) == 0o600

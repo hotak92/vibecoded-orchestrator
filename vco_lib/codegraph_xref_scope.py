@@ -42,6 +42,7 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
+from vco_lib.codegraph_guards import symbol_leaf
 from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 logger = logging.getLogger("vco_lib.codegraph_xref_scope")
@@ -218,7 +219,7 @@ class ScopedXref:
             for obj in rows or []:
                 p = obj.properties or {}
                 full = str(p.get("full_name") or "")
-                leaf = full.rsplit(".", 1)[-1]
+                leaf = symbol_leaf(full)
                 if full == name or (prop == "name" and leaf == name):
                     out.append(obj)
         return out
@@ -237,7 +238,7 @@ class ScopedXref:
                 a._xref_source[u] = str(p.get("project_source") or "").strip()
                 a._xref_stored_ncallers.setdefault(u, p.get("n_callers"))
                 if new:
-                    short_index.setdefault(full.rsplit(".", 1)[-1], []).append(full)
+                    short_index.setdefault(symbol_leaf(full), []).append(full)
 
     def ensure_bases(self, signature: str, short_index: Dict[str, List[str]]) -> None:
         """Same for the base classes a ``class Foo(Bar, Baz)`` line names."""
@@ -252,7 +253,7 @@ class ScopedXref:
                 if a._prefer_canonical_chunk(a.class_cache, full, obj):
                     a.class_cache[full] = str(obj.uuid)
                     if new:
-                        short_index.setdefault(full.rsplit(".", 1)[-1], []).append(full)
+                        short_index.setdefault(symbol_leaf(full), []).append(full)
 
     def module_paths(self) -> List[str]:
         """The paths import names resolve against: the repository's tracked

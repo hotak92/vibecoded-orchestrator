@@ -5,7 +5,7 @@ stored state under runtime-neutral names.
 
 * ONE Python reader, ``vco_lib.local_model_server.endpoint.base_url``:
   ``LOCAL_MODELS_URL`` →
-  ``http://localhost:11435``; the code_embed container's twin (no ``vco_lib``
+  ``http://127.0.0.1:11435``; the code_embed container's twin (no ``vco_lib``
   in that image) answers the same case table.
 * The writers project the new names only (``transport_env``, the project
   projection, ``~/.claude.json``'s weaviate-kg entry).
@@ -36,15 +36,16 @@ from vco_lib import compose_env  # noqa: E402
 from vco_lib import embedding_pull_plan as epp  # noqa: E402
 from vco_lib import service_endpoints as se  # noqa: E402
 from vco_lib.local_model_server import endpoint  # noqa: E402
+from vco_lib.loopback_address import same_service_address  # noqa: E402
 
 #: (environ, expected) — the ONE resolution order, shared by both readers.
 URL_CASES = [
-    ({}, "http://localhost:11435"),
+    ({}, "http://127.0.0.1:11435"),
     ({"LOCAL_MODELS_URL": "http://new:1"}, "http://new:1"),
-    ({"OLLAMA_URL": "http://old:2"}, "http://localhost:11435"),
+    ({"OLLAMA_URL": "http://old:2"}, "http://127.0.0.1:11435"),
     ({"LOCAL_MODELS_URL": "http://new:1", "OLLAMA_URL": "http://old:2"}, "http://new:1"),
-    ({"LOCAL_MODELS_URL": "   ", "OLLAMA_URL": "http://old:2"}, "http://localhost:11435"),
-    ({"LOCAL_MODELS_URL": "", "OLLAMA_URL": "  "}, "http://localhost:11435"),
+    ({"LOCAL_MODELS_URL": "   ", "OLLAMA_URL": "http://old:2"}, "http://127.0.0.1:11435"),
+    ({"LOCAL_MODELS_URL": "", "OLLAMA_URL": "  "}, "http://127.0.0.1:11435"),
     ({"LOCAL_MODELS_URL": " http://new:1 "}, "http://new:1"),
 ]
 
@@ -67,7 +68,10 @@ def test_the_one_reader_order(environ, expected) -> None:
 
 @pytest.mark.parametrize("environ,expected", URL_CASES)
 def test_the_container_twin_answers_the_same_table(environ, expected) -> None:
-    assert _container_twin()(environ) == expected
+    # Its last-resort default still says ``localhost``: inside a Linux container
+    # that costs nothing, and the wording is part of the image's identity (a
+    # change would rebuild it on every install).
+    assert same_service_address(_container_twin()(environ), expected)
 
 
 def test_stated_url_is_the_env_legs_only() -> None:
@@ -91,7 +95,7 @@ def test_the_reader_reads_the_process_env(monkeypatch) -> None:
 
 def test_transport_env_projects_the_new_names_only() -> None:
     env = se.transport_env({})
-    assert env["LOCAL_MODELS_URL"] == "http://localhost:11435"
+    assert env["LOCAL_MODELS_URL"] == "http://127.0.0.1:11435"
     assert env["LOCAL_MODELS_PORT"] == "11435"
     assert "OLLAMA_URL" not in env and "OLLAMA_PORT" not in env
 
@@ -115,7 +119,7 @@ def test_a_stale_ollama_url_is_kept_and_the_new_key_wins(tmp_path: Path) -> None
     bundle = {
         "canonical_env": {
             "KG_COLLECTION": "TestKG", "PROJECT_NAME": "Test", "ACTIVE_EMBEDDING": "qwen3",
-            "WEAVIATE_URL": "http://localhost:8081", "WEAVIATE_PORT": "8081",
+            "WEAVIATE_URL": "http://127.0.0.1:8081", "WEAVIATE_PORT": "8081",
             "LOCAL_MODELS_URL": "http://row-host:21435", "LOCAL_MODELS_PORT": "21435",
         },
         "project_id": "test-id",

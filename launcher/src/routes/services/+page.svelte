@@ -19,6 +19,7 @@
 
   import { onMount, onDestroy } from 'svelte';
   import { invoke, listen } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { pollWhileActive } from '$lib/window-activity';
   import SectionLayout from '$lib/layout/SectionLayout.svelte';
   import { mirrorSectionInUrl } from '$lib/layout/section-url';
@@ -363,7 +364,10 @@
   {#if weaviateUncapped}
     <div class="banner warn" data-testid="weaviate-uncapped">{weaviateUncapped}</div>
   {/if}
-  {#if error}
+  {#if error && !snapshot}
+    <!-- Nothing was ever read: say why, not only "checking". -->
+    <LoadError what="the services" message={error} onRetry={() => void refresh()} />
+  {:else if error}
     <div class="banner error">{error}</div>
   {/if}
   {#if progress && isStarting(lifecycle)}

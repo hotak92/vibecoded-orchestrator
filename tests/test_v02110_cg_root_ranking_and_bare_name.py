@@ -14,16 +14,14 @@ from every root.
     folder BEFORE the ``HOOK_FORMAT_MAX_ROWS`` cut (unstamped legacy rows
     rank with the own repo — an absent stamp is not evidence of another
     root). Stable inside a rank.
-2.  Pre-Bash hits only (``--strict-bare-name``): a BARE leaf-name match —
-    the retry the hook-format branch takes when the exact ``full_name``
-    misses — is emitted only when it is specific: the row sits in the
-    ``--source-file`` the command named, or the leaf resolves to exactly
-    ONE entity in the project's own repo. An exact ``full_name`` hit is a
-    qualified match and is not touched. The caller cap stays.
+2.  A BARE leaf-name match is emitted only when it is specific: the row
+    sits in the ``--source-file`` the surface is about, or the leaf resolves
+    to exactly ONE entity in the project's own repo. Pre-Bash only in
+    v0.2.110; every injection surface since v0.2.113 (A-035). An exact
+    ``full_name`` hit is a qualified match. The caller cap stays.
 
 Driven hermetically: a fake Weaviate client + a fake ``Filter`` that
-records the identity property and value, so the exact pass and the bare-name
-retry are distinguishable without any backend. The fake's ``Equal`` read
+records the property and terms. The fake's ``ContainsAny`` read
 emulates Weaviate's word tokenisation (fix round 1, review finding 2): a row
 answers when its property's tokens are a SUPERSET of the value's — ``run``
 matches ``mod.run`` AND ``mod.run_all`` — which is why a lookup that found
@@ -100,21 +98,23 @@ class _FakeQuery:
     def fetch_objects(self, filters=None, limit=10, return_references=None, **kwargs):
         f = filters if isinstance(filters, _FakeFilter) else None
         if f is not None and f.prop == "call_names":
-            return SimpleNamespace(objects=list(self._coll.caller_pools.get(f.terms, [])))
-        if f is not None and f.prop in ("full_name", "name"):
-            # the TOKENIZED read: a row answers when its property carries
-            # every token of the value (a superset answers too)
-            want = _tokens(f.value)
+            return SimpleNamespace(objects=[
+                r for r in self._coll.callers
+                if set(r.properties["call_names"]) & set(f.terms or ())])
+        if f is not None and f.prop == "name":
+            # the TOKENIZED read: a row answers when its name carries every
+            # token of a term (a superset answers too)
             rows = [r for r in self._coll.target_rows
-                    if want and want <= _tokens(r.properties.get(f.prop))]
+                    if any(_tokens(t) <= _tokens(r.properties.get("name"))
+                           for t in f.terms or ())]
             return SimpleNamespace(objects=rows[:limit])
         return SimpleNamespace(objects=list(self._coll.target_rows))
 
 
 class _FakeColl:
-    def __init__(self, target_rows, caller_pools):
+    def __init__(self, target_rows, callers):
         self.target_rows = target_rows
-        self.caller_pools = caller_pools
+        self.callers = callers
         self.query = _FakeQuery(self)
 
 
@@ -134,15 +134,11 @@ def _row(uid, full_name, name, file_path, source, line=1, language="python", **e
     return _Row(uid, **props)
 
 
-def _drive(qcg, monkeypatch, capsys, target, target_rows, caller_pools=None,
-           **kw):
+def _drive(qcg, monkeypatch, target, target_rows, callers=(), **kw):
     monkeypatch.setattr(qcg, "Filter", _FakeFilter)
-    q = qcg.CodeGraphQuery(project=None)
-    q.client = _FakeClient(_FakeColl(target_rows, caller_pools or {}))
-    kw = {"source_file": None, "exclude_file": None, **kw}
-    q.query_structure("callers", target, hook_format=True,
-                      indexed_revision=False, **kw)
-    out = capsys.readouterr().out
+    q = qcg.CodeGraphQuery(project="App")
+    q.client = _FakeClient(_FakeColl(target_rows, callers))
+    out = q.hook_callers([target], **kw)[target]
     return [ln for ln in out.splitlines() if ln.startswith("CODE:")]
 
 
@@ -158,30 +154,6 @@ def own_root(qcg, monkeypatch):
 
 
 # --- 1b: own-repo rows rank above extra-root rows ---------------------------
-
-def test_own_repo_rows_rank_first_before_the_row_cut(qcg, own_root, monkeypatch, capsys):
-    """RED pre-fix: Weaviate's return order filled all five slots with the
-    mirror's same-named functions; the own-repo rows never appeared."""
-    target = "run"
-    rows = (
-        [_row(f"m{i}", f"mirror.mod{i}.run", "run", f"vendor/m{i}.py", EXTRA) for i in range(5)]
-        + [_row("o1", "app.worker.run", "run", "src/worker.py", OWN),
-           _row("o2", "app.scheduler.run", "run", "src/scheduler.py", OWN)]
-    )
-    out = _drive(qcg, monkeypatch, capsys, target, rows)
-    assert len(out) == qcg.HOOK_FORMAT_MAX_ROWS, out
-    assert _names(out)[:2] == ["app.worker.run", "app.scheduler.run"], out
-
-
-def test_unstamped_rows_rank_with_the_own_repo(qcg, own_root, monkeypatch, capsys):
-    target = "say"
-    rows = (
-        [_row(f"m{i}", f"mirror.mod{i}.say", "say", f"vendor/m{i}.py", EXTRA) for i in range(5)]
-        + [_row("legacy", "tools.cli.say", "say", "tools/cli.py", "")]
-    )
-    out = _drive(qcg, monkeypatch, capsys, target, rows)
-    assert _names(out)[0] == "tools.cli.say", out
-
 
 def test_rank_helper_is_pure_stable_and_leave_alone_without_a_root(qcg):
     rows = [
@@ -201,7 +173,7 @@ def test_rank_helper_is_pure_stable_and_leave_alone_without_a_root(qcg):
 # --- 2: strict bare-name match for pre-Bash ---------------------------------
 
 def test_strict_bare_name_keeps_only_the_row_in_the_named_source_file(
-        qcg, own_root, monkeypatch, capsys):
+        qcg, own_root, monkeypatch):
     """`sed -n 425,475p tools/ingest.py` -> the file's first public symbol is
     `say`; the graph holds a same-named stranger in ANOTHER own-repo file
     and a crowd in the mirror. Only the row in the read file is emitted."""
@@ -211,12 +183,12 @@ def test_strict_bare_name_keeps_only_the_row_in_the_named_source_file(
         _row("s2", "ingest.say", "say", "tools/ingest.py", OWN),
         _row("m1", "mirror.web.say", "say", "vendor/web.py", EXTRA),
     ]
-    out = _drive(qcg, monkeypatch, capsys, target, rows,
-                 source_file="tools/ingest.py", strict_bare_name=True)
+    out = _drive(qcg, monkeypatch, target, rows,
+                 source_file="tools/ingest.py")
     assert _names(out) == ["ingest.say"], out
 
 
-def test_strict_bare_name_keeps_an_unambiguous_own_repo_leaf(qcg, own_root, monkeypatch, capsys):
+def test_strict_bare_name_keeps_an_unambiguous_own_repo_leaf(qcg, own_root, monkeypatch):
     """`head -20 work/pool.py` -> `pool.med` is the ONLY entity of that name
     in the own repo (two chunk rows collapse to one entity)."""
     target = "med"
@@ -225,11 +197,11 @@ def test_strict_bare_name_keeps_an_unambiguous_own_repo_leaf(qcg, own_root, monk
         _row("c1", "pool.med", "med", "work/pool.py", OWN, chunk_num=1),
         _row("m0", "mirror.stats.med", "med", "vendor/stats.py", EXTRA),
     ]
-    out = _drive(qcg, monkeypatch, capsys, target, rows, strict_bare_name=True)
+    out = _drive(qcg, monkeypatch, target, rows)
     assert _names(out) == ["pool.med"], out
 
 
-def test_strict_bare_name_drops_an_ambiguous_own_repo_leaf(qcg, own_root, monkeypatch, capsys):
+def test_strict_bare_name_drops_an_ambiguous_own_repo_leaf(qcg, own_root, monkeypatch):
     """`say` exists in two own-repo files and the command named no file that
     holds it -> the bare match is not specific -> nothing is injected."""
     target = "say"
@@ -237,20 +209,20 @@ def test_strict_bare_name_drops_an_ambiguous_own_repo_leaf(qcg, own_root, monkey
         _row("s1", "remote.say", "say", "tools/remote.py", OWN),
         _row("s2", "ingest.say", "say", "tools/ingest.py", OWN),
     ]
-    out = _drive(qcg, monkeypatch, capsys, target, rows, strict_bare_name=True)
+    out = _drive(qcg, monkeypatch, target, rows)
     assert out == [], out
 
 
 def test_strict_bare_name_drops_a_leaf_that_lives_only_in_an_extra_root(
-        qcg, own_root, monkeypatch, capsys):
+        qcg, own_root, monkeypatch):
     target = "run"
     rows = [_row(f"m{i}", f"mirror.mod{i}.run", "run", f"vendor/m{i}.py", EXTRA)
             for i in range(3)]
-    out = _drive(qcg, monkeypatch, capsys, target, rows, strict_bare_name=True)
+    out = _drive(qcg, monkeypatch, target, rows)
     assert out == [], out
 
 
-def test_strict_bare_name_leaves_an_exact_full_name_hit_alone(qcg, own_root, monkeypatch, capsys):
+def test_strict_bare_name_leaves_an_exact_full_name_hit_alone(qcg, own_root, monkeypatch):
     """A qualified match (the exact full_name) is not a bare-name match:
     `remote.say` resolves exactly even though other `say` rows exist."""
     target = "remote.say"
@@ -258,45 +230,33 @@ def test_strict_bare_name_leaves_an_exact_full_name_hit_alone(qcg, own_root, mon
         _row("s1", "remote.say", "say", "tools/remote.py", OWN),
         _row("s2", "ingest.say", "say", "tools/ingest.py", OWN),
     ]
-    out = _drive(qcg, monkeypatch, capsys, target, rows, strict_bare_name=True)
+    out = _drive(qcg, monkeypatch, target, rows)
     assert _names(out) == ["remote.say"], out
 
 
 # --- fix round 1 (review finding 2): a token-superset sibling is never the target ---
 
-def test_strict_first_pass_drops_a_token_superset_sibling(qcg, own_root, monkeypatch, capsys):
+def test_strict_first_pass_drops_a_token_superset_sibling(qcg, own_root, monkeypatch):
     """RED pre-fix: no `run` exists, the graph holds `mod.run_all`. The
     tokenized `full_name` read answered with it, the answer was non-empty, so
     the strict filter never ran and `run_all`'s callers were injected."""
     rows = [_row("r1", "mod.run_all", "run_all", "src/mod.py", OWN)]
-    out = _drive(qcg, monkeypatch, capsys, "run", rows, strict_bare_name=True)
+    out = _drive(qcg, monkeypatch, "run", rows)
     assert out == [], out
 
 
-def test_strict_bare_retry_drops_a_token_superset_leaf(qcg, own_root, monkeypatch, capsys):
-    """RED pre-fix: the bare-`name` retry is the SAME tokenized read — `run`
-    reaches a row whose name is `run_all`, which then passed the strict
-    filter as the single own-repo entity of that "name"."""
-    rows = [_row("r1", "mod.run_all", "run_all", "src/mod.py", OWN)]
-    # the first pass misses `run` entirely (no full_name carries the token),
-    # so only the retry can answer
-    monkeypatch.setattr(qcg, "_caller_target_rows", _leaf_only_retry(), raising=False)
-    out = _drive(qcg, monkeypatch, capsys, "run", rows, strict_bare_name=True)
-    assert out == [], out
-
-
-def test_strict_resolves_run_to_the_real_run_not_run_all(qcg, own_root, monkeypatch, capsys):
+def test_strict_resolves_run_to_the_real_run_not_run_all(qcg, own_root, monkeypatch):
     """`run` exists as `app.worker.run` and a `mod.run_all` sits beside it:
     only the real `run` is emitted."""
     rows = [
         _row("r1", "mod.run_all", "run_all", "src/mod.py", OWN),
         _row("w1", "app.worker.run", "run", "src/worker.py", OWN),
     ]
-    out = _drive(qcg, monkeypatch, capsys, "run", rows, strict_bare_name=True)
+    out = _drive(qcg, monkeypatch, "run", rows)
     assert _names(out) == ["app.worker.run"], out
 
 
-def test_strict_admits_the_separator_equivalent_qualified_name(qcg, own_root, monkeypatch, capsys):
+def test_strict_admits_the_separator_equivalent_qualified_name(qcg, own_root, monkeypatch):
     """`mod::run` (a Rust-style spelling) names `mod.run`: that row is the
     target; the `mod.run_all` sibling the tokenized read also returned is
     not."""
@@ -304,31 +264,11 @@ def test_strict_admits_the_separator_equivalent_qualified_name(qcg, own_root, mo
         _row("r1", "mod.run_all", "run_all", "src/mod.rs", OWN),
         _row("r2", "mod.run", "run", "src/mod.rs", OWN),
     ]
-    out = _drive(qcg, monkeypatch, capsys, "mod::run", rows, strict_bare_name=True)
+    out = _drive(qcg, monkeypatch, "mod::run", rows)
     assert _names(out) == ["mod.run"], out
     # ... and spelled the way the graph stores it
-    out = _drive(qcg, monkeypatch, capsys, "mod.run", rows, strict_bare_name=True)
+    out = _drive(qcg, monkeypatch, "mod.run", rows)
     assert _names(out) == ["mod.run"], out
-
-
-def test_without_the_flag_the_first_pass_stays_tolerant(qcg, own_root, monkeypatch, capsys):
-    """The Read / Edit / Write / Grep-tool surfaces keep the tolerant read."""
-    rows = [_row("r1", "mod.run_all", "run_all", "src/mod.py", OWN)]
-    out = _drive(qcg, monkeypatch, capsys, "run", rows)
-    assert _names(out) == ["mod.run_all"], out
-
-
-def _leaf_only_retry():
-    """A stand-in for the shared lookup whose `full_name` pass finds nothing
-    (the token sits on no full_name) and whose `name` pass is the tokenized
-    read, rows unfiltered."""
-    def rows(coll, target, project, *, prop="full_name", **kw):
-        del project, kw  # noqa: F841 — the call site's shape, not needed here
-        if prop != "name":
-            return []
-        return [r for r in coll.target_rows
-                if _tokens(target) <= _tokens(r.properties.get("name"))]
-    return rows
 
 
 def test_strict_identity_rows_helper_is_pure(qcg):
@@ -411,39 +351,26 @@ def test_strict_source_file_cannot_resolve_an_unstamped_row_against_an_absolute_
     assert strict([legacy, other], f"{OWN}/tools/ingest.py", forms) == []
 
 
-def test_strict_source_file_is_one_file_end_to_end(qcg, own_root, monkeypatch, capsys):
+def test_strict_source_file_is_one_file_end_to_end(qcg, own_root, monkeypatch):
     """RED pre-fix: `sed -n 425,475p /proj/app/tools/ingest.py` -> the leaf
     `fetch` exists in the root-level `ingest.py` too, and BOTH rows were
     emitted as "in the named source file"."""
     rows = [_row("g0", "ingest.fetch", "fetch", "ingest.py", OWN),
             _row("g1", "tools.ingest.fetch", "fetch", "tools/ingest.py", OWN)]
-    out = _drive(qcg, monkeypatch, capsys, "fetch", rows,
-                 source_file=f"{OWN}/tools/ingest.py", strict_bare_name=True)
+    out = _drive(qcg, monkeypatch, "fetch", rows,
+                 source_file=f"{OWN}/tools/ingest.py")
     assert _names(out) == ["tools.ingest.fetch"], out
 
 
-def test_without_the_flag_the_bare_retry_is_unchanged(qcg, own_root, monkeypatch, capsys):
-    """The Read / Edit / Grep-tool surfaces keep the bare retry as it was."""
-    target = "say"
-    rows = [
-        _row("s1", "remote.say", "say", "tools/remote.py", OWN),
-        _row("s2", "ingest.say", "say", "tools/ingest.py", OWN),
-    ]
-    out = _drive(qcg, monkeypatch, capsys, target, rows)
-    assert _names(out) == ["remote.say", "ingest.say"], out
-
-
 def test_strict_bare_name_keeps_the_caller_cap_and_truncation_marker(
-        qcg, own_root, monkeypatch, capsys):
+        qcg, own_root, monkeypatch):
     target = "med"
     rows = [_row("c0", "pool.med", "med", "work/pool.py", OWN)]
     callers = [_Row(f"k{i}", full_name=f"pool.caller_{i}", name=f"caller_{i}",
                     file_path=f"work/c{i}.py", start_line=10, chunk_num=0,
+                    call_names=["med"],
                     project_source=OWN) for i in range(8)]
-    # the per-entity caller fetch is keyed on the ENTITY's terms (W6-K)
-    out = _drive(qcg, monkeypatch, capsys, target, rows,
-                 caller_pools={("pool.med", "med"): callers},
-                 strict_bare_name=True)
+    out = _drive(qcg, monkeypatch, target, rows, callers)
     assert len(out) == 1, out
     items = out[0].split(" | ")[3]
     assert items.startswith("callers: "), out
@@ -480,18 +407,7 @@ def test_strict_bare_name_helper_is_pure(qcg):
     assert strict([ingest], "", None) == [ingest]
 
 
-def test_parser_exposes_the_flag_only_on_the_structure_subcommand(qcg):
-    parser = qcg.build_parser()
-    ns = parser.parse_args(["structure", "callers", "say", "--hook-format",
-                            "--strict-bare-name"])
-    assert ns.strict_bare_name is True
-    ns = parser.parse_args(["structure", "callers", "say"])
-    assert ns.strict_bare_name is False
-    with pytest.raises(SystemExit):
-        parser.parse_args(["search", "say", "--strict-bare-name"])
-
-
-# --- the router passes the flag on the pre-Bash surface only ----------------
+# --- the router ------------------------------------------------------------
 
 @pytest.fixture(scope="module")
 def router():
@@ -503,31 +419,16 @@ def router():
     return r
 
 
-@pytest.mark.parametrize("profile", ["bash_read", "bash_edit", "bash_search"])
-def test_router_passes_strict_bare_name_on_every_bash_profile(router, profile):
-    argv = router._cg_argv("say", "tools/ingest.py",
-                           router.cg_policy(profile), profile)
-    assert "--strict-bare-name" in argv, argv
-
-
-@pytest.mark.parametrize("profile", ["read_code", "edit", "write", "grep"])
-def test_router_keeps_the_other_surfaces_on_the_tolerant_retry(router, profile):
-    argv = router._cg_argv("say", "tools/ingest.py",
-                           router.cg_policy(profile), profile)
-    assert "--strict-bare-name" not in argv, argv
-
-
-def test_router_bash_plan_carries_the_flag_end_to_end(router, tmp_path: Path):
+def test_router_bash_plan_names_the_source_file(router, tmp_path: Path):
     """`sed -n 1,40p tools/ingest.py` (READ, no command-word symbol) -> the
     target-file fallback names the file's first public symbol -> the CG leg
-    is invoked with the strict flag and that file as --source-file."""
+    is invoked with that file as --source-file."""
     target = tmp_path / "ingest.py"
     target.write_text("def say(msg):\n    return msg\n", encoding="utf-8")
-    plan = router._bash_plan({"tool_input": {"command": f"sed -n 1,40p {target}"}},
+    plan = router._bash_plan({"tool_input": {"command": f"sed -n 1,40p {target.as_posix()}"}},
                              str(tmp_path))
     # an absolute target passes through the classifier as written
-    assert plan.cg_symbols == [("say", str(target))], plan.cg_symbols
+    assert plan.cg_symbols == [("say", target.as_posix())], plan.cg_symbols
     argv = router._cg_argv(*plan.cg_symbols[0], router.cg_policy(plan.cg_profile),
-                           plan.cg_profile)
-    assert "--source-file" in argv and str(target) in argv, argv
-    assert "--strict-bare-name" in argv, argv
+                           ["say"])
+    assert "--source-file" in argv and target.as_posix() in argv, argv

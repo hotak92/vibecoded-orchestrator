@@ -30,6 +30,11 @@ unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_A
 # tool scope, the post-run validator that reverts forbidden edits, the
 # isolated `kg-sync: <hash> <subject>` commit of the reviewer's own files,
 # and the recursion guard (a `kg-sync:` commit is never reviewed).
+#
+# Which commit was made, and in which repository (the project's own or one
+# inside its folder), is that script's `commits` answer too
+# (vco_lib.kg_reviewer_commit, debounce included): this hook never reads HEAD
+# of the project folder, which says nothing about a commit made elsewhere.
 
 # Don't run for orchestrator agent subprocesses
 . "$(dirname "${BASH_SOURCE[0]}")/_lib/stderr-cap.sh"
@@ -72,6 +77,7 @@ fi
 LOG_DIR="$PROJECT_ROOT/.claude/logs"
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/kg-commit-review.log"
+HOOK_CWD="$PWD"
 
 # Read hook input from stdin
 INPUT=$(cat)
@@ -89,19 +95,7 @@ fi
 # line is then the channel. MUST MATCH the .ps1 sibling.
 HOOK_SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // ""' 2>/dev/null)
 
-# Get the last commit's short hash and subject
 cd "$PROJECT_ROOT"
-COMMIT_HASH=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
-COMMIT_MSG=$(git log -1 --format="%s" 2>/dev/null || echo "unknown")
-
-# Debounce: skip if we already reviewed this commit
-LAST_REVIEWED_FILE="$LOG_DIR/.last_reviewed_commit"
-LAST_REVIEWED=$(cat "$LAST_REVIEWED_FILE" 2>/dev/null || echo "")
-if [ "$COMMIT_HASH" = "$LAST_REVIEWED" ]; then
-    exit 0
-fi
-echo "$COMMIT_HASH" > "$LAST_REVIEWED_FILE"
-
 REVIEWER_CHAIN="$PROJECT_ROOT/.claude/scripts/kg_reviewer_backend.py"
 # shellcheck source=_lib/find-python.sh disable=SC1091
 [ -f "$SCRIPT_DIR/_lib/find-python.sh" ] && . "$SCRIPT_DIR/_lib/find-python.sh"
@@ -126,6 +120,30 @@ if [ ! -f "$REVIEWER_CHAIN" ]; then
     BROKEN_INSTALL="${BROKEN_INSTALL:+$BROKEN_INSTALL; }$REVIEWER_CHAIN is missing"
 fi
 
+COMMIT_REPO=""
+COMMIT_SHA=""
+COMMIT_HASH=""
+COMMIT_MSG=""
+if [ -z "$BROKEN_INSTALL" ]; then
+    # One line, fields separated by 0x1f: repo, full sha, short sha, subject.
+    COMMIT_RC=0
+    COMMIT_LINE=$(printf '%s' "$INPUT" | "$PY" "$REVIEWER_CHAIN" commits \
+        --project-root "$PROJECT_ROOT" --log "$LOG_FILE" --cwd "$HOOK_CWD" \
+        2>>"$LOG_FILE") || COMMIT_RC=$?
+    if [ "$COMMIT_RC" -ne 0 ]; then
+        BROKEN_INSTALL="$REVIEWER_CHAIN could not say which commit was made (exit $COMMIT_RC; its error is in $LOG_FILE)"
+    elif [ -z "$COMMIT_LINE" ]; then
+        exit 0  # already reviewed, or not reviewable (said so in the log)
+    else
+        IFS=$'\x1f' read -r COMMIT_REPO COMMIT_SHA COMMIT_HASH COMMIT_MSG <<<"$COMMIT_LINE"
+    fi
+fi
+if [ -n "$BROKEN_INSTALL" ]; then
+    # Nothing can say which commit it was: name the project's own HEAD.
+    COMMIT_HASH=$(git rev-parse --verify --short HEAD 2>/dev/null || true)
+    COMMIT_MSG=$(git log -1 --format="%s" 2>/dev/null || true)
+fi
+
 REVIEWER_PID=null
 if [ -n "$BROKEN_INSTALL" ]; then
     BROKEN_LINE="post-git-commit-kg-sync: broken install: $BROKEN_INSTALL - the KG reviewer did NOT review this commit (its guarded run needs both); repair it with the project's bundle update (launcher: project Settings -> Update bundle)"
@@ -137,22 +155,31 @@ else
     # (VCO_KG_REVIEW_MAX_TURNS; VCO_KG_REVIEW_MODEL / launcher Preferences).
     SESSION_ARGS=()
     if [ -n "$HOOK_SESSION_ID" ]; then SESSION_ARGS=(--session-id "$HOOK_SESSION_ID"); fi
+    REPO_ARGS=()
+    if [ -n "$COMMIT_REPO" ]; then REPO_ARGS=(--repo "$COMMIT_REPO"); fi
     nohup "$PY" "$REVIEWER_CHAIN" run \
         --project-root "$PROJECT_ROOT" \
-        --commit "$COMMIT_HASH" \
+        --commit "$COMMIT_SHA" \
         --log "$LOG_FILE" \
+        ${REPO_ARGS[@]+"${REPO_ARGS[@]}"} \
         ${SESSION_ARGS[@]+"${SESSION_ARGS[@]}"} \
         >> "$LOG_FILE" 2>&1 &
     REVIEWER_PID=$!
 fi
 
 # Log the event. Every string value goes through vco_json_escape (paths may
-# carry `\` or `"`; a subject may carry a tab); no python here.
+# carry `\` or `"`; a subject may carry a tab); no python here. A commit that
+# could not be named gets no row.
+[ -n "$COMMIT_HASH" ] || exit 0
+REPO_FIELD=""
+if [ -n "$COMMIT_REPO" ]; then
+    REPO_FIELD=",\"repo\":\"$(vco_json_escape "$COMMIT_REPO")\""
+fi
 BROKEN_FIELD=""
 if [ -n "$BROKEN_INSTALL" ]; then
     BROKEN_FIELD=",\"broken_install\":\"$(vco_json_escape "$BROKEN_INSTALL")\""
 fi
-echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"commit\":\"${COMMIT_HASH}\",\"message\":\"$(vco_json_escape "$COMMIT_MSG")\",\"pid\":${REVIEWER_PID}${BROKEN_FIELD}}" \
+echo "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"commit\":\"${COMMIT_HASH}\",\"message\":\"$(vco_json_escape "$COMMIT_MSG")\"${REPO_FIELD},\"pid\":${REVIEWER_PID}${BROKEN_FIELD}}" \
     >> "$LOG_DIR/kg-commit-reviews.jsonl" 2>/dev/null || true
 
 # No stdout: PostToolUse plain stdout is dropped per the v2.1.x

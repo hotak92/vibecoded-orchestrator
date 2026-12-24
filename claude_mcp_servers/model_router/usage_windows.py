@@ -1263,6 +1263,7 @@ class UsageWindows:
 
     def exhausted_windows(
         self, vendor_id: str, key_name: str, *, now: Optional[float] = None,
+        max_age_s: float = EXHAUSTED_READING_MAX_AGE_S,
     ) -> list[Window]:
         """The windows that DEFINITIVELY explain a refusal of ``key_name``.
 
@@ -1285,6 +1286,10 @@ class UsageWindows:
         row. Memory only — never a quota call. The ledger ESTIMATE never
         reaches here: it is this gateway's own count, not the vendor's
         reading, and it lives outside both sources this reads.
+
+        ``max_age_s`` (v0.2.113): a caller that only WORDS a refusal, and
+        leaves the client free to retry, may accept an older reading — a full
+        window stays full until the reset it stated.
         """
         if key_name:
             reading = self._key_readings.get((vendor_id, key_name))
@@ -1301,7 +1306,7 @@ class UsageWindows:
             w for w in windows
             if w.percent is not None and w.percent >= EXHAUSTED_PERCENT_USED
             and w.resets_at is not None and w.resets_at > moment
-            and 0 <= moment - w.observed_at <= EXHAUSTED_READING_MAX_AGE_S
+            and 0 <= moment - w.observed_at <= max_age_s
         ]
 
     def _key_rows(self, vendor_id: str, now: float) -> Optional[list[dict]]:

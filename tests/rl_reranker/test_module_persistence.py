@@ -43,7 +43,9 @@ def _dockerfile() -> str:
 
 
 def _mounted(path: str, mounts: "list[str]") -> bool:
-    p = path.rstrip("/") + "/"
+    # The paths are the container's; on Windows pathlib spells them D:\data.
+    p = path.replace("\\", "/")
+    p = (p[2:] if p[1:2] == ":" else p).rstrip("/") + "/"
     return any(p.startswith(m.rstrip("/") + "/") for m in mounts)
 
 

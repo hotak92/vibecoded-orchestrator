@@ -175,12 +175,12 @@ def test_from_db_minimal_project(tmp_path: Path) -> None:
     assert env["SHARED_KG_WRITE_DISABLED"] == "false"
     assert env["SHARED_KG_OPT_OUT"] == "false"
     assert env["ACTIVE_EMBEDDING"] == "qwen3"
-    assert env["WEAVIATE_URL"] == "http://localhost:8081"
+    assert env["WEAVIATE_URL"] == "http://127.0.0.1:8081"
     assert env["WEAVIATE_PORT"] == "8081"
-    assert env["LOCAL_MODELS_URL"] == "http://localhost:11435"
+    assert env["LOCAL_MODELS_URL"] == "http://127.0.0.1:11435"
     assert env["LOCAL_MODELS_PORT"] == "11435"
     assert "OLLAMA_URL" not in env and "OLLAMA_PORT" not in env
-    assert env["CODE_EMBED_URL"] == "http://localhost:11440"
+    assert env["CODE_EMBED_URL"] == "http://127.0.0.1:11440"
     assert env["CODE_EMBED_PORT"] == "11440"
     # Conditional keys are absent (no peers granted).
     kg_access_leaked = "VCT_KG_ACCESS_LIST" in env
@@ -1042,11 +1042,11 @@ def _bundle(project_root: Path, **env_overrides: str) -> dict:
         "PROJECT_NAME": "Test",
         "CODE_GRAPH_PROJECT": "Test",
         "ACTIVE_EMBEDDING": "qwen3",
-        "WEAVIATE_URL": "http://localhost:8081",
+        "WEAVIATE_URL": "http://127.0.0.1:8081",
         "WEAVIATE_PORT": "8081",
-        "LOCAL_MODELS_URL": "http://localhost:11435",
+        "LOCAL_MODELS_URL": "http://127.0.0.1:11435",
         "LOCAL_MODELS_PORT": "11435",
-        "CODE_EMBED_URL": "http://localhost:11440",
+        "CODE_EMBED_URL": "http://127.0.0.1:11440",
         "CODE_EMBED_PORT": "11440",
     }
     env.update(env_overrides)

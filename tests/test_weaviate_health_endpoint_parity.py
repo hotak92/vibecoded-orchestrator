@@ -62,7 +62,7 @@ def test_install_py_uses_canonical_health_endpoint_only():
 def test_bootstrap_envelope_publishes_canonical_health_endpoint(tmp_path, monkeypatch):
     """Bootstrap envelope's `weaviate_endpoints.health` is canonical AND the row's.
 
-    v0.2.96 (6a): the envelope hardcoded `http://localhost:8081` five times.
+    v0.2.96 (6a): the envelope hardcoded `http://127.0.0.1:8081` five times.
     v0.2.97 SE-2: the endpoints are this machine's launcher.db
     `service_endpoints` row — install.py takes no endpoint from env, so a
     `WEAVIATE_PORT` / `WEAVIATE_URL` exported beside it changes nothing.
@@ -80,9 +80,9 @@ def test_bootstrap_envelope_publishes_canonical_health_endpoint(tmp_path, monkey
     monkeypatch.setenv("WEAVIATE_PORT", "19999")
     monkeypatch.setenv("WEAVIATE_URL", "http://env.invalid:1")
     eps = install._bootstrap_weaviate_endpoints()
-    assert eps["base"] == "http://localhost:19731", eps
-    assert eps["health"] == "http://localhost:19731/v1/.well-known/ready", eps
-    assert eps["grpc_host"] == "localhost:51731", eps
+    assert eps["base"] == "http://127.0.0.1:19731", eps
+    assert eps["health"] == "http://127.0.0.1:19731/v1/.well-known/ready", eps
+    assert eps["grpc_host"] == "127.0.0.1:51731", eps
 
 
 def test_schema_documents_canonical_health_endpoint():

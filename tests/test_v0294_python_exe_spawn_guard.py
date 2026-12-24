@@ -134,6 +134,8 @@ class SpawnGuardBase(unittest.TestCase):
             encoding="utf-8",
         )
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        if sys.platform == "win32":  # the .exe the harness puts beside it
+            fake = fake.with_name("python3.exe")
         return fake
 
 

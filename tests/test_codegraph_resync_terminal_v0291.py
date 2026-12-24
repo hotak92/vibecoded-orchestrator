@@ -64,7 +64,7 @@ def _seed_hub_env(monkeypatch, tmp_path: Path) -> None:
     """Point the wire helper at a stubbable hub (tmp state dir + token).
 
     v0.2.102: the port is the suite's UNROUTABLE sentinel, never the real
-    default 7700. Only `urllib.request.urlopen` is stubbed here, but the
+    default 7700. Only `open_url` (the one opener) is stubbed here, but the
     driver also resolves secrets (`_active_code_slot` → `EmbeddingService.
     for_project` → `resolve_openai_api_key` → `agent_secrets.get`) through
     `requests`, which reached — and kept a pooled keep-alive connection to —
@@ -170,7 +170,7 @@ def test_driver_success_posts_terminal_success(monkeypatch, tmp_path):
     _quiet_driver_probes(monkeypatch, stale={"P": 0})
     monkeypatch.setattr(cr.subprocess, "run", _RunRecord(returncode=0))
     captured: list = []
-    monkeypatch.setattr(cr.urllib.request, "urlopen", _capture_urlopen(captured))
+    monkeypatch.setattr(cr, "open_url", _capture_urlopen(captured))
     log = _write_summary_log(tmp_path)
 
     rc = cr.run_resync_and_verify(
@@ -204,7 +204,7 @@ def test_driver_partial_when_prune_failures(monkeypatch, tmp_path):
     _quiet_driver_probes(monkeypatch, stale={"P": 0})
     monkeypatch.setattr(cr.subprocess, "run", _RunRecord(returncode=0))
     captured: list = []
-    monkeypatch.setattr(cr.urllib.request, "urlopen", _capture_urlopen(captured))
+    monkeypatch.setattr(cr, "open_url", _capture_urlopen(captured))
     log = _write_summary_log(tmp_path, prune_failures=3)
 
     cr.run_resync_and_verify(
@@ -223,7 +223,7 @@ def test_driver_nonzero_exit_posts_failed(monkeypatch, tmp_path):
     _quiet_driver_probes(monkeypatch, stale=None)
     monkeypatch.setattr(cr.subprocess, "run", _RunRecord(returncode=4))
     captured: list = []
-    monkeypatch.setattr(cr.urllib.request, "urlopen", _capture_urlopen(captured))
+    monkeypatch.setattr(cr, "open_url", _capture_urlopen(captured))
     log = _write_summary_log(tmp_path)
 
     rc = cr.run_resync_and_verify(
@@ -248,7 +248,7 @@ def test_driver_start_crash_posts_failed(monkeypatch, tmp_path):
 
     monkeypatch.setattr(cr.subprocess, "run", _boom)
     captured: list = []
-    monkeypatch.setattr(cr.urllib.request, "urlopen", _capture_urlopen(captured))
+    monkeypatch.setattr(cr, "open_url", _capture_urlopen(captured))
 
     rc = cr.run_resync_and_verify(
         "MyProj", tmp_path, tmp_path / "analyze_code_graph.py"
@@ -352,7 +352,7 @@ def test_new_driver_old_hub_404_is_the_exact_pre_fix_degrade(monkeypatch, tmp_pa
             url=req.full_url, code=404, msg="Not Found", hdrs=Message(), fp=None
         )
 
-    monkeypatch.setattr(cr.urllib.request, "urlopen", _old_hub)
+    monkeypatch.setattr(cr, "open_url", _old_hub)
 
     rc = cr.run_resync_and_verify(
         "MyProj", tmp_path, tmp_path / "analyze_code_graph.py", log_path=log
@@ -434,7 +434,7 @@ def test_registration_still_posts_to_the_base_route(monkeypatch, tmp_path):
     base route, no suffix — so old hubs and old drivers are unaffected."""
     _seed_hub_env(monkeypatch, tmp_path)
     captured: list = []
-    monkeypatch.setattr(cr.urllib.request, "urlopen", _capture_urlopen(captured))
+    monkeypatch.setattr(cr, "open_url", _capture_urlopen(captured))
 
     cr._register_spawn_with_hub("MyProj", 4321, repo_root=str(tmp_path))
 

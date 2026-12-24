@@ -36,7 +36,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   progress of the whole run at the top of its dialog: "Updating projects - 2 / 5" with a bar, and the project and
   step in progress, above the per-project rows. The run is also listed in the activity panel and on the tray icon;
   it ends with a warning when some projects failed and others were updated.
-- README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
 
 ### Changed
 - "Re-analyze code graph" and "Update all" no longer hold you behind their dialog while they run. A new "Run in
@@ -88,11 +87,502 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hidden a few seconds after the launcher starts (on Windows), has the panel's own dark background, and is shown only
   when its page has loaded; a click that comes earlier opens it as soon as that is the case. A double click on the
   tray icon leaves the panel open instead of opening and closing it.
+
+
+## [0.2.113] - 2026-12-24
+
+### Added
+
+- **Isolated agents can work on code that lives in git repositories inside the project folder.** Their worktree used to
+  be one of the project's own repository, which does not contain that code, and a lane reservation refused an inner
+  repository. It can now be reserved like any other; the worktree is made outside the project, never indexed by the code
+  graph, and removed as before. A launch without a reservation tells the agent and the coordinator which repositories
+  the worktree lacks, with the exact command; the answer is kept until a folder of the project changes.
+- **`.vcoignore`: choose what the code graph leaves out.** A file in the project folder (or in an added code folder),
+  in `.gitignore` syntax, on top of the default exclusions; a `!` line brings a default-excluded folder back. The next
+  code graph update applies a change, also in a project without git, without embedding the rest again; a file it brings
+  back that cannot be stored is tried three times, alone. A file that cannot be used changes nothing and says so. The launcher's Codegraph tab shows whether it is in force and how many files it leaves out.
+- **Add several projects at once.** Projects → **+ Add several…** finds the projects inside a folder you choose; you tick
+  the ones you want and VCO adds them one after the other, each exactly as **+ Add Project** does, with one Safe add
+  choice for all. A project that fails is shown with its reason and the others go on; you can stop after the current one.
+  A project whose setup state cannot be read for ten minutes, or that shows no progress for six hours, is marked so and
+  the next one starts.
+  Folders already in VCO and copies of VCO itself are not offered, and two folders with the same name get different
+  project names, so they do not share a knowledge graph. The search only reads and does not follow links.
+- README: an FAQ and a list of guides; `llms.txt` for AI crawlers; `CITATION.cff` for GitHub's "Cite this repository".
+- **Kimi K3.2 Flash in the model gateway**, beside K3.1 Pro: `claude-gw/kimi/k3.2-flash[1m]`, a smaller and cheaper Kimi
+  with a 1M context and image input. It is in the model picker and in the table that tells Claude which model suits which
+  task. Agents and defaults stay on K3.1 Pro. It always reasons, so a request with thinking switched off is sent at low effort.
+- **Intel Macs, best effort.** A release now also builds the launcher, hub and updater for Intel Macs, on a real Intel
+  runner, installs from that zip there, and attaches `vibecoded-orchestrator-<version>-macos-x64.zip`. Nothing else in the
+  release waits for it: if that build fails, the release ships without the zip and an Intel Mac builds the launcher from
+  source. Install and update download the Intel binaries from the zip (checked against its SHA-256) into
+  `launcher/dist/macos-x64/`, because git carries the Apple Silicon ones only. A new CI job installs the Python
+  requirements and runs the platform tests on an Intel Mac. What works and what does not is in
+  `docs/macos-install.md`, "Intel Macs".
+- The Python test suite also runs on Windows in CI, in eight parallel parts that must all pass.
+- `scripts/trainability_check.py --export DIR` judges a training export without reading any database.
+
+### Changed
+
+- **The code graph leaves out more third-party code by default**: `third_party`, `third-party`, `thirdparty`,
+  `ThirdParty`, `3rdparty`, `3rd_party`, `vendored`, `bower_components`, `jspm_packages`, `Pods`, `Carthage`, `vcpkg`,
+  `vcpkg_installed`, `_deps`, `.yarn`, `.pnpm-store`, `.eggs`, `.nox`. `Pods`, `vcpkg` and `_deps` can be your own
+  folders too, so they are left out only where a `Podfile`, a `.vcpkg-root` or a `CMakeCache.txt` shows that the tool
+  made them. The update removes the entries of the others. A project that had entries there is told once, in its pending
+  actions, which folders left and which `.vcoignore` line brings each one back; the note goes away by itself.
+- **+ Add Project refuses a name that would share another project's knowledge graph or code graph**, and suggests a free
+  one. Collections are named after the project, so two projects called "api", or two names without a Latin first letter
+  (`2048`, `文`), silently wrote into the same one. A folder that is a project already is
+  recognised however its path is written (a trailing `/`, a link, other capitals on Windows). **+ Add several…** follows the same rule: it compares with the
+  collections in use, so a project you renamed still counts, and never proposes such a name.
+- **KG and code summaries use the same model ladder as the KG commit reviewer.** After Claude Sonnet they now try Kimi
+  K3.1 Pro, then GLM-5.4, then DeepSeek V4.1 Flash (before: GLM-5.3-Flash, then DeepSeek), then the local model, OpenAI
+  and the Anthropic API as before. Both read one table, `vco_lib/kg_reviewer_config.toml`. `KG_SUMMARY_BACKEND` and the
+  launcher's backend choice accept `kimi`. A provider switched off in the launcher is no longer called for summaries.
+- Cloud summary calls have room for models that think before they answer (16 384 output tokens, 600 s; before 350 and
+  180 s). A reply with no text, or cut at the limit, is never stored; the next backend answers for that note.
+- **A summary covers the whole note and is always shorter than it.** The generator read only the first 3 000–4 000
+  characters of a note (2 000 of a chunk) and stored texts longer than the note itself. It now sends the whole text; for
+  a backend with a smaller window it sends the beginning and the end and says so in the prompt. The prompt states a
+  length limit scaled to the note, and an answer that is not shorter is asked for once more, then not stored. A note
+  below 600 characters gets no model call: search shows the note itself, and it is not reported as missing. Existing
+  summaries that are as long as their note are rewritten once by the next sync; all others stay. Code summaries follow
+  the same rules, and a function split into several chunks is summarized from all of them, not from the first. So does
+  the summary node of a long document in `documents/`, which was written from its first 3 000 characters.
+- **The local git repository VCO creates for a project without one gets a first commit**, holding only
+  `knowledge/**/*.md` and the `.gitignore` VCO wrote; until now it stayed empty, so the notes had no history and the KG
+  commit reviewer had nowhere to commit. Existing empty ones get it on the next bundle update. Only a repository VCO
+  recorded as its own creation, with no commit, remote or staged file, is touched; a run that was cut short never
+  unstages a file you staged yourself. Isolated agents still start from a
+  snapshot of the whole project until you commit your code.
+- **No Pro tier in the launcher or the docs.** Every page and command of VCO works without a license; only an optional paid
+  module asks for one. Coordination and transcription say "coming soon" until their module is present; a license alone
+  does not open the coordination page.
+- `vct get` inside Claude Code needs `--trusted`, also when its output is not a terminal.
+
+### Fixed
+
+- **An update no longer takes different line endings for your edits.** Git for Windows can write files with Windows
+  line endings (CRLF), and some editors save them that way. The launcher compared such a file with the release byte for
+  byte, so an untouched file looked changed on every line: the update stopped at the "diverged" dialog or put a needless
+  `.from-upstream-` copy beside it. It now compares what git would store, and an edited file keeps its line endings when
+  the release's changes are merged into it.
+- **VCO's own services are never asked through a proxy.** Behind a company proxy, a request to `127.0.0.1` could go to
+  the proxy: the usual Windows exception "bypass for local addresses" and a `NO_PROXY=localhost` do not cover that
+  address, so healthy services looked down. VCO's Python processes, hooks and scripts now always reach this machine
+  directly. Downloads, updates and licence checks use your proxy as before. Your `NO_PROXY` is not
+  changed.
+- **The search reranker now learns from all of a project's citations.** With reranking on, it learned only from the few
+  answers the MCP server itself waited for; the end-of-turn job that scores nearly all of them (99.8 % on the project we
+  measured) never told it. So the 300 searches it needs before its first check were out of reach. That job now sends each
+  citation it scores to the project's own model, once, and only for searches whose results the agent was shown. Searches
+  in code and very short answers are left out. With reranking off, or online training switched off, the reranker is not
+  contacted; when it does not answer, the job asks once and goes on. The check a model must pass before it may reorder
+  your results is the same.
+- **Windows: every call to VCO's own services was two seconds slower than it had to be.** VCO's addresses said
+  `localhost`. Windows tries that name at `::1` first and takes two seconds to say that nothing listens there; the
+  services listen on `127.0.0.1`. Searches, embeddings, the hooks' context lookups (some have only seven seconds) and
+  the MCP server paid it on each new connection. VCO now addresses the services it runs as `127.0.0.1` on every system;
+  the next update rewrites the address in the projects' settings, `~/.claude.json` and the root's files by itself, and
+  creates no container anew. An address you set yourself with `localhost` stays as you wrote it: on Windows each VCO process tries
+  both addresses at once the first time and then uses the one that answers.
+- **Windows: the shell scripts find the secrets and rights they ask for.** Under Git Bash the scripts that read from the
+  launcher's hub ran `python3`, which on Windows is usually Microsoft's placeholder. A stored key was reported missing,
+  and the check whether a project may write to a collection said yes for one it may only read. They now use VCO's own
+  Python. The git credential helper refused every stored GitHub token under Git Bash, because Windows files have no
+  Unix permissions; it serves them now, and `vct doctor` no longer "fixes" the same files on each run.
+- **Windows: after the VCO folder is moved, agent files that name it are updated without a backup copy.** When the old
+  folder's name needed quotes, VCO took its own file for one you had edited.
+- **Windows: an update that finds a merge conflict no longer damages `CONTEXT_STATE.md`.** Its note was written in the
+  Windows code page, after which the file could not be read as text. The next such note repairs a damaged file. Notes
+  dated by `add_temporal_metadata.py` had the same fault, and `--help` of some of VCO's commands ended in an error.
+- **Windows: accents survive in the bash hooks**, which read and wrote text in the Windows code page under Git Bash. The
+  PowerShell hooks now look for your profile folder where VCO's Python code does.
+- **Windows: a hook's helper process does not stay behind for hours.** Python processes started by hooks that had been
+  killed were found a day and a half later, still waiting for input. A helper now leaves by itself after fifteen minutes
+  without an end of input, longer than any hook may run, and three hooks no longer send Python its program through a pipe.
+- **A local model server on another machine is reached there when the launcher starts a sync or a summary run.** The
+  launcher passed `localhost` with the server's port to those runs instead of its address.
+- **Windows: VCO starts its bash scripts with Git Bash, never with WSL's bash.** On a machine with WSL a plain `bash` is
+  WSL's, which cannot open a Windows path. So at session start the model server and the code-embedding service never
+  came up (the hook now runs the PowerShell script made for Windows), an OpenAI key could not be stored while the hub was down, and three
+  fallbacks for projects without the `.ps1` scripts did nothing. One rule now finds the right bash, as Claude Code does.
+- **Windows: VCO finds the project's Claude Code transcripts.** The launcher's hub and the Python code both looked in a
+  folder with the wrong name, so the search results your answers cite could not be counted. On every system the folder
+  name now follows Claude Code's own rule: characters such as `@`, `+`, `(` or an accent, and very long paths, count too.
+- **Windows: the printed commands work where you paste them.** A path was printed as `'C:\\folder'`, which `cmd.exe` does
+  not accept. For the cleanup command that drops an old collection it was worse: pasted in Git Bash the path changed, and
+  the check that protects a collection named in the project's settings found nothing. The check also refuses now when the
+  project folder does not exist, and says so. The command that takes a stopped agent off the list stands on a line of
+  its own, for every system.
+- **Windows: names with accents survive between the launcher and its helpers.** The helpers read the launcher's text in
+  the Windows code page, so a folder such as `C:\Users\José` became another folder, and an answer with an accent could
+  not be read at all. A code file in an old encoding that holds impossible bytes is reported again, too.
+- **Windows: an update no longer stops one of its own steps when the launcher is slow to read the progress.** Passing on
+  a progress line could fail there, and the failure ended the step (the knowledge-graph sync, for instance).
+- **Windows: a commit is reviewed also when another repository lies inside the project.** If git did not ignore that
+  folder, the reviewer stopped with "Permission denied".
+- **Windows: an arrow or a similar character in VCO's own output no longer ends a command.** It is printed as `->`.
+- **Windows: a launcher that is not running is no longer called busy.** Windows takes two seconds to refuse a
+  connection, the time VCO waited, so a missing hub read as "running, but did not answer". The two container checks at
+  session start had the same fault: a healthy service could look dead and be restarted. So did the bash scripts that
+  read a secret.
+- **Windows: starting the containers at login uses the `docker` or `podman` found on the PATH**, not another copy in the
+  Windows folder.
+- **Windows: moving VCO to another folder no longer makes its own files look edited.** The update did not recognise the
+  files written for the old folder, backed each one up and said it was changed.
+- **Windows: `git push` and the project secrets work under Git Bash.** The scripts took a folder written `C:\Users\...` for a
+  project id and skipped the project's `.env`, and asked the launcher for `/c/Users/...`, a name it does not know. So a
+  GitHub token saved in the launcher was not found. `VCT_PROJECT_ROOT_PATTERN` may be a Windows path too, and `vct` no
+  longer tries to use Microsoft's `python3` placeholder.
+- **Windows: a printed command works in Git Bash as well.** Its paths are written with `/`, which `cmd`, PowerShell and
+  Git Bash all accept.
+- **Windows: the entry about an unfilled placeholder in an agent goes away when you disable that agent.** VCO compared the file's name
+  with `\` to the same name with `/`.
+- **Windows: `vco-scratch` works, and command output is compressed, without administrator rights.** To make its folder
+  private VCO used a PowerShell command that works once: on a folder that is private already it asks for a right only
+  administrators have. From the second use on `vco-scratch` stopped with "cannot make … owner-only (ACL)" and the output
+  compression stayed off without a word. A refusal now says why.
+- **Code Graph → "Assign access…" no longer takes away access you had given.** The dialog always showed every project
+  unticked, and Save then revoked the access of all of them. It now shows who has access, writes only what you change,
+  and keeps Save off when the current access cannot be read. It also finds the owner of a project whose name has dashes
+  or spaces.
+- **Knowledge Graph → "Access…" starts from what is stored.** It always opened on "This project only", for a collection
+  and for a note, and Save could take away access you had given. It now shows who can read it, writes only what you
+  change, and asks for an explicit choice when you pick many notes at once.
+- **Windows: turning an MCP server off for one project works.** The choice was written under a spelling of the project's
+  path that Claude Code does not read, so the server kept running; the next update puts existing choices right. On every
+  system the switch now changes only its own server, so one you turned off in Claude Code itself stays off.
+- The Knowledge Graph page opens on the project's notes; for many projects it opened on their documents.
+- The guards for `rm`, `kill` and secrets see the command behind `env -u NAME`, `env -C folder` and `env -S "…"`, and more
+  ways to print the whole environment are refused.
+- Windows: with PowerShell 7 from the Microsoft Store, VCO's scripts that restart themselves (the container start, Remote
+  Control) start it through the Store's own alias, not from its package folder, whose name changes with
+  every PowerShell update.
+- Windows: the entry about a Claude Code that is too old keeps the date it was first seen, instead of changing at each update.
+- **Windows: the check for duplicate knowledge notes reports what it finds.** It runs after every tenth edit of a note. Its
+  result was read in the wrong character set, so no line was recognised and the report was never written.
+- Windows: VCO's messages in the launcher and in PowerShell show a dash or an arrow as `-` or `->`, not as an unreadable
+  character.
+- **Windows: a question with accents or symbols is learned from.** The search waiting for the end of the turn was written as
+  UTF-8 and read in the Windows character set: the question came back garbled, or the search was dropped.
+- **Windows: VCO no longer hangs when it may not write to a folder.** Python's own function for temporary files tries
+  about two billion names there before it gives up. VCO now stops at once and names the folder.
+- Windows: a background program that cannot start because its folder is gone is reported with that folder's name.
+- Windows: the review of a commit recognises a file that is named the Git Bash way (`/c/Users/...`).
+- **A failed repair no longer costs you the launcher program.** When an install or update finds the launcher or hub binary
+  altered, git puts the right one back, and git deletes the old file first. With a full disk, or a folder an antivirus
+  guards, the new one could not be written and none was left. The old file is now kept until the new one is there.
+- **Windows: which notes an answer used is found without the launcher running.** The search for the session's transcripts
+  looked for a folder that never exists when the project path has a drive letter, so nothing was learned from them.
+- **Windows: the container program VCO finds is the one it starts.** With a second `docker.exe` in the Windows folder, VCO
+  checked one and ran the other, and could report an engine as running that was not.
+- **Windows: VCO's background commands no longer stop at a character the system's character set lacks.** At session start
+  such a character in a container message ended the hook, and its messages were lost.
+- Windows: the shared knowledge graph's schema update no longer refuses because it cannot find notes that are there.
+- `vct_project_config.sh` says so when `hub.port` or `hub.token` cannot be read because another program holds it.
+- `migrate-development-temporal-props.sh` run by hand in Git Bash handled only the last collection it found.
+- Windows: a hook run that was killed is recorded once; two hooks that looked at the same moment could both record it.
+- The session-start container hook waits for a running update also when the state folder's name has a quote or a
+  backslash in it, and, when PowerShell 7 runs it, also in time zones east of UTC.
+- Windows: a folder named `proc` at the top of the drive made VCO believe that every other Claude Code session was gone,
+  and it stopped their knowledge server.
+- A hook that ended well could report a failure when its small timing marker could not be deleted, for example a file held
+  open on Windows. The hook now keeps its own result.
+- Windows: two code-graph runs started at the same moment could write to one log file, and the second could be taken for
+  skipped. A damaged file of the search-ranking model could not be replaced, because VCO still had it open.
+- The bundle's record of installed files uses `/` on every system, so a project shared between Windows and Linux has one
+  entry per file. Old records are converted when they are read.
+- A lane reservation could be led out of the allowed folders by a path such as `link/..` through a symlink; the real path
+  git would use is now the one checked. The lane of a code folder that lies inside the project no longer lands inside it.
+- **The KG commit reviewer covers projects whose code lives in repositories inside the project folder.** It read the
+  project folder's own HEAD, never the repository the commit was made in; with an empty project repository it recorded
+  "unknown" once and skipped every later commit. It now reviews the commit that was made, with project-relative paths,
+  and commits the notes in the project's repository. A command that makes several commits has all of them reviewed.
+- A review that starts and then ends on a quota refusal keeps its commit queued, like one no model could start.
+- The reviewer's guard no longer takes a file for "did not exist before" where git cannot tell (a project in no git
+  repository, a file of an inner repository); reverting a write to such a file would have deleted it.
+- **Commits made while no model is available are reviewed later.** The KG commit reviewer dropped them ("not reviewed:
+  no reviewer rung available - acknowledged"). They now stay queued, and the next commit's review covers them.
+- **The KG commit reviewer no longer throws away its text on a note whose YAML header was already broken** (`tags:
+  [#a]`, an unquoted colon in the title) and wrongly says it broke it. The header must stay the same apart from
+  `updated:`, and a lock written in such a header, which was not seen before, now holds.
+- **In a git repository without any commit, the KG commit reviewer leaves its notes uncommitted and says so once.** It no
+  longer makes the first commit of a repository that is yours. The message says what to do; it is not repeated at every
+  review and session start, and once a commit exists the notes are committed again.
+- The per-project RL training command names the data split that is empty, and why, instead of ending in a traceback.
+- **Knowledge notes without a title get a summary.** The generator skipped them; it now uses the file name, as the search
+  index does. Only a file with no text is skipped.
+- **"KG nodes with no summary" no longer counts archived notes and files without text**, which have none by design.
+- **The context-injection hooks may run for 30 s instead of 10 s.** On a busy machine Claude Code stopped
+  `pre-bash`, `pre-edit` and `prompt-context-inject` at 8-10 s, before they could answer, and their context was lost.
+  All seven (`pre-bash`, `pre-edit`, `pre-write`, `grep`, `read` and `prompt-context-inject`, `agent-brief-kg-inject`)
+  now have 30 s, on Linux, macOS and Windows. The hooks still end their own work after 7 s; a fast run is as fast as
+  before.
+- **Claude Code links open in VS Code without a question.** Install and update now add `anthropic.claude-code` to
+  `extensions.confirmedUriHandlerExtensionIds` in your VS Code user settings (also Insiders, VSCodium and Cursor when
+  installed). Your other entries and comments stay, and the previous file is kept as a backup. To undo it, remove the
+  entry: VCO adds it once and never puts it back.
+- **A raised hook timeout now reaches every existing project.** An update left some hooks on the timeout an older
+  release had written: `pre-vercel-token-guard` stayed at 2 s in projects first set up with v0.2.0-v0.2.79 although VCO
+  has shipped 15 s since v0.2.110, and a guard stopped at 2 s checks nothing. "Update bundle" and "Update all" now
+  recognise every registration VCO has ever shipped, from v0.1.0 on, and bring it to the current timeout, with nothing
+  to run by hand. This includes the registrations v0.2.102-v0.2.106 wrote without a timeout: Claude Code gives those
+  600 s, but only 30 s on `UserPromptSubmit`. A timeout you chose yourself is kept, and a longer one is never
+  shortened. The one exception: when the same hook is registered twice, the longer of the two timeouts stays.
+- **Hooks from the first releases run again after an update.** v0.1.x registered four hooks under a matcher Claude Code
+  never matches (`Edit(*)`), and v0.2.0 gave two of them a filter that never matches. An update kept those entries, so
+  the hooks stayed silent. They now get the current registration. The syntax check of v0.2.75-v0.2.79 projects also
+  runs after an Edit again, not only after a Write.
+- **A hook registered twice ends up registered once.** Some projects had `pre-tool-use` once in a group without a
+  matcher, with an old 2 s or 5 s timeout, and once as VCO ships it. Claude Code runs the command once per call and
+  uses the timeout of the entry that comes last, so the order in the file decided whether the security hook had 2 s or
+  15 s. The update now keeps the shipped entry, or the longer timeout if yours is longer. An entry with another
+  matcher, another command or another setting of yours stays.
+- **On Windows, no VCO script starts the Microsoft Store's `python` stub any more.** `generate-workflow`,
+  `detect-workflow-needs`, the skill-suggestion hook and the start script took the first `python` on PATH, which on a
+  machine without Python in front is a stub that only prints a Store message. They now use the lookup the other hooks
+  use.
+- On Windows, an update could not recognise an older VCO registration written in the form used since v0.2.110, so a
+  later timeout change would not have reached it.
+- **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
+  virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
+- **VCO now cleans up its own logs.** Every knowledge-graph sync, code-graph run and background retry left one file in
+  `~/.vct/logs` and nothing ever removed one: one machine had 20 653. Files older than 14 days are now deleted in the
+  background after a session starts, only those VCO wrote itself, never one still in use or one named in the pending
+  actions of the open project, of VCO itself or of a project the launcher knows. A project set up without the launcher is
+  looked at only while it is the open one. The same run shortens the
+  ledgers that only grew (among them `query_enrichment.jsonl`, `model-gateway.log` and `install.jsonl`), and removes
+  leftover temporary files and the wait-guard state of finished chats. `VCO_LOG_TTL_HOURS` sets the age; `0` keeps the
+  logs.
+- **The file list saved before a compaction no longer reads the whole project.** On Windows it went through `.git`,
+  `.venv` and `node_modules` before every compaction, and on Linux and macOS through every agent worktree and log. Both
+  now use one list that never opens those folders, nor build output and VCO's own state.
+- **On Windows, compressed Bash output comes from bash again.** With `lean-ctx` installed, an install or test command
+  from the Bash tool was run by PowerShell, so `CI=1 npm test` failed and quotes and variables could change meaning. It
+  now runs in the Git Bash that Claude Code itself uses; when none is found the command runs unchanged, without
+  compression.
+- **Text from other programs is read as UTF-8 everywhere on Windows.** The knowledge-graph summaries sent to and read
+  from the `claude` command, git output and a few hardware checks still used the Windows code page, so accents and
+  arrows were garbled or the output was lost. The update's own checks now also read an install path with an accent in it
+  correctly.
+- **Every `install.py` command VCO prints or documents now works.** `python install.py --update --force` was suggested in
+  four places and stopped with an error, because that option never existed. Each place now names the command that does
+  what it promises: `--desktop-icon-only` for a shortcut that opens an old launcher, and the ordinary bundle update,
+  which backs up your changed files, for a damaged bundle record. There is still no `--force`: it could only mean
+  overwriting files without a backup.
+- Help and documentation that still named Ollama as VCO's model runtime (`install.ps1 -Help` among them) now say what
+  runs since v0.2.111: llama.cpp's model server.
+- **Opening a project costs less work.** Three start-up checks each asked podman or docker the same questions at the
+  same moment. They now share one answer for a minute; a failed or old answer is never reused.
+- **The installer can resolve its Python requirements on an Intel Mac.** The last PyTorch with a wheel for it is 2.2.2,
+  so `torch>=2.11` could never install. Intel Macs get torch 2.2.2 with numpy 1 on Python 3.11 and 3.12, and neither torch
+  nor sentence-transformers on 3.13 and newer (nothing VCO runs outside its containers uses them). Every other platform
+  resolves exactly as before.
+- **An Intel Mac no longer starts, or downloads, the Apple Silicon launcher.** `start-launcher.command`, the first-install
+  helper and the release download pick this Mac's own architecture; when there is no binary for it they say so and build
+  from source.
+- **The launcher builds on a machine that has pnpm.** `build-bundled-launcher.sh`, the first-install helper and
+  `first-install.bat` preferred pnpm whenever it was installed, and the last two installed it globally when it was not,
+  although the repository has only npm's lockfile (`ERR_PNPM_NO_LOCKFILE`). The lockfile that exists now decides.
+- **Podman hints on an Intel Mac name something that works.** Podman 6 dropped Intel Macs and Homebrew's formula needs
+  Apple Silicon; the installer now points to the 5.8.x installer package and gives a `podman-compose` command without
+  Homebrew.
+- **The RL corpus check judges what is actually trained.** `scripts/trainability_check.py` refused every corpus in which no
+  single project held 95 % of the searches, although one model is trained on all of them. Each project and embedding
+  profile is now counted on its own, and is adequate from 300 paired and 50 citing searches (the serving gate's own
+  minimums); the largest share is printed as information. The check no longer reads the live `launcher.db` unless
+  `--allow-live-db` is given.
+- **An agent can no longer print a stored secret by accident.** The command hook refuses, in Bash and in PowerShell, a
+  command whose output would be a secret value: the resolver script on its own, `vct get`, a file under
+  `~/.vct-secrets` given to `cat`, `head`, `grep` or `Get-Content`, a dump of the hub's `/env`, or an `echo` of a variable
+  that captured one. The message shows what to run instead (`exec_with_secrets`, `vct exec`). Capturing a value in a
+  variable, or piping it into the program that needs it, works as before. Searching the environment for a token is now
+  also caught when the pattern is quoted (`env | grep 'TOKEN'`) and in PowerShell. The same holds for the answer of
+  `git credential fill` or of git's credential helper run by hand, for reading every file of the store in a loop or
+  through `find -exec`, `xargs` or `mapfile`, for PowerShell's `gci <store> | gc`, for a copy the same command made of a
+  stored secret, and for a program that prints its environment under `vct exec`. `env | grep -v HOME` is refused too: it
+  prints every other variable, tokens included. It passes when the search leaves out the names with KEY, TOKEN, SECRET
+  and PASS, or when only names are shown (`env | cut -d= -f1`). Printing the environment after the same command exported
+  a stored secret (`export X=$(vct get …); env`) is refused as well. So is
+  printing the whole environment in the usual ways (`env`, `set`, `gci env:`, python's `print(os.environ)`), because it
+  can hold keys; the message names what to run instead. Names only (`env | cut -d= -f1`), `printenv HOME` and
+  `env | grep PATH` pass, and `git push` is not affected.
+- **Reading a file again after changing it is no longer taken for polling.** The wait guard refuses the fourth identical
+  read of a file within ten minutes. It now forgets the earlier reads once the same chat edits the file. A refused read
+  no longer counts either, so trying again cannot extend the block, and the message says when the read is allowed again.
+- **A very long command no longer holds up the command check.** The check runs before every command. On a command of
+  many `bash -c`, `ssh` or `python` options its time grew with the square of the length (64 KB took 3 seconds); it now
+  grows with the length.
+- **Claude Code's Read tool is denied the secret store.** New and existing projects get the rule `Read(~/.vct-secrets/**)`;
+  your own permission rules are not touched, and if you delete the rule it stays deleted. `vct readme` prints the one
+  document in there that is meant to be read.
+- The hub answers "is this secret set?" by name (`GET /api/v1/projects/{id}/env/presence?key=…`), and
+  `vco_lib.agent_secrets.is_present()` asks it. The model table, the providers card and the key picker no longer fetch
+  a key's value to learn that it exists.
+- **A failed "Migrate from .env" says what went wrong.** The launcher's Secrets tab hid the error and named an
+  `install.py` command that migrates no secret. It now shows the real cause and what to do in the launcher.
+- **Code graph: two symbols with the same name in one file are now two symbols everywhere.** Nested classes (`Config` in
+  two classes), overloads and per-system variants shared one name, so search, summaries and callers showed only one of
+  them. A nested symbol now gets its full name (`models.User.Config`), and overloads are numbered (`Svc.valueOf#2`).
+  A symbol with no namesake in its file keeps its name and is not indexed again. Asking for `Svc.valueOf` (callers,
+  methods, base classes, interactions, paths, the hooks' code context) answers with every overload and says where each
+  one is; `Svc.valueOf#2` asks for that one. The name that nested twins shared before (`models.Config`) answers with
+  all of them. The code graph does not record which overload a call picks, so the callers shown are those of the name.
+  The hooks show five at most and say how many they left out. An overload added above others renumbers those below it, so
+  they are indexed again.
+- **Files with accents or other non-ASCII letters in their path are no longer skipped.** Git prints such a path in an
+  escaped form that matches no file, so an incremental code-graph update never indexed an edited or renamed `café.py`
+  while removing its old entries. The launcher's update dialogs now show such names as they are, an agent worktree that
+  holds only caches under such a folder is cleaned up, and the repository's own privacy and secret checks read them.
+- **A commit that touches only PowerShell or Svelte files updates the code graph.** The catch-up that runs after a commit
+  used its own list of file types without `.ps1`, `.psm1` and `.svelte`, so it recorded such a commit as indexed without
+  indexing it. It now uses the indexer's own list.
+- **UTF-16 and other non-UTF-8 source files are indexed properly.** A script saved as UTF-16 (the default of Windows
+  PowerShell 5.1 when it writes a file) had no functions in the code graph, a Latin-1 file lost its accented letters, and
+  a Python file with a byte-order mark was skipped. A file that cannot be read cleanly is now counted and named at
+  the end of the run (`Files not read cleanly`). One that is not text at all (binary data under a source extension) is
+  left out, and entries it had are removed.
+- **Python functions defined inside other functions, or under `if`, `try` or `with`, are in the code graph.** They were left
+  out without a word. A route handler nested in an app factory is linked to its endpoint too.
+- **Python methods have callers and callees.** The calls made inside a method were never read, because an indented body
+  does not parse on its own, so `callers` missed every call made from a method.
+- **An embedding server that never finishes its answers no longer stops a sync.** After four such requests every later
+  one waited in a queue and timed out without being sent, and the process could not end. Each request now has its own
+  thread, and one that is given up closes its connection. No timeout changed.
+- **Existing code graphs get the missing entries with the ordinary update.** The update runs one background walk that reads
+  every file but writes only the files that gain something. What it costs, once: an embedding for each new entry and for
+  each entry that got a new name, and a one-line description and a summary for those entries from the model that writes
+  your code summaries. A project of 3 355 files and 104 485 entries had 795 files written and 3 691 entries embedded. It
+  is not the full forced walk earlier releases needed, except where a re-chunk from an earlier update is still owed: then
+  the walk is a full one and pays that too. Nothing has to be run by hand.
+- **The code graph now finds `requests.get("https://…")` in Python.** Only the form without a method name was matched, so
+  most literal HTTP calls were missing: `get`, `post`, `put`, `patch`, `delete`, `head`, `options` and `request` on
+  requests, httpx and session or client objects.
+- **The code graph finds HTTP calls to a literal URL in JavaScript, TypeScript, Go, Java, C#, C++ and Rust.** The `//` of
+  `https://` was taken for the start of a comment, so the address was cut off and none was found.
+- **Switching the code-graph embedding model has the same protection.** While VCO's database cannot be read, searches
+  move to the new vectors only when every code collection holds them to its end.
+- **A long fine-tune of the search reranker is no longer killed after a restart of the hub.** The hub waited 30 minutes
+  and then re-created the container, training or not; the launcher's own 5-minute watch dropped the protection even
+  earlier. The hub now asks the container whether the job is over.
+- **A container engine that is still starting is no longer reported as a missing image.** The module's start tried a
+  rebuild and said "the bundled image is missing"; it now shows the engine's own error and builds nothing.
+- **Switching the knowledge-graph embedding model no longer risks an early switch to the new, half-filled vectors.**
+  When VCO's database could not be read during the re-embedding, the first 20 notes were taken for the whole
+  collection, and searches missed most notes. The end of the collection is checked as well now. After such a failed
+  read a running search server asks again within a minute instead of keeping the first answer until it restarts.
+- **The Python licence check keeps your tier when it gets no verdict.** A rate limit, a blocked or missing page, or a
+  Wi-Fi sign-in page was read as "free" and saved. As in the launcher, only the licence server's own answer counts now.
+- **macOS: no more false "Another session is starting the service, skipping" at every session start.** macOS has no
+  `flock` command, and the code-embedding hook read that as a lock held by another session. The lock is now taken
+  without that command. On Windows the hook uses a real lock too, instead of the age of a file, and a container it
+  restarts no longer keeps the lock.
+- **A file's service-call links no longer disappear when saving one of them fails.** The failure was ignored, the run
+  reported success and the file's earlier links were deleted. The file now counts as failed, keeps its earlier links and
+  is indexed again on the next run.
+- **Moving a project no longer leaves code search nearly empty while the new folder is being indexed.** The old folder's
+  code-graph rows were deleted as soon as the new folder had one row; they now stay until a full index of the new folder
+  has finished.
+- **VCO no longer re-creates healthy containers at every session start on macOS and Windows with podman.** There the
+  containers run inside the podman machine, and the session hooks looked for their process on the host, did not find it
+  and called every container dead. A container is now called dead only when podman runs on this very Linux machine and
+  its process is gone; the launcher's Services page follows the same rule. An older podman, or one reached through a
+  socket, does not say where it runs; it counts as this machine when it reports this machine's name and kernel
+  and its record of the container's process is on this disk. When in doubt, the container is left alone.
 - **The privacy notice now names VCO's background jobs.** Note summaries, code summaries and the commit reviewer send
   notes, code and commit diffs to a model without a prompt from you, and can use a third-party vendor whose key you
   added. The notice said a vendor is contacted only when you pick its model; it now also says how to limit the jobs.
-- **The doctor no longer calls VCO's own Python "outside this VCO install".** `mcp_rows_foreign_interpreter` followed the
-  virtual environment's link to the system Python, so it named healthy rows on Linux and macOS.
+- **A provider plan that has ended is no longer reported as a bad key.** QwenCloud answers HTTP 403
+  (`AccessDenied.Unpurchased`) for a model the plan does not cover, and for every model once the plan has ended. The chat
+  now reads "Your QwenCloud plan has ended or does not include …; your key is fine", and the key is not marked as
+  rejected. The refused model leaves the picker, agents pinned to it are not launched, and the provider's next key or
+  the fallback model takes over where you allowed one. The gateway asks again after 10 minutes, so a renewed plan comes
+  back by itself. One refused model holds back only that model; the usage card names the refused models when
+  several were refused and none answered in between.
+- **A provider's "wait 30 seconds" is no longer shown as "resets in 30s".** Kimi sends that pause even when its 5-hour or
+  weekly window is used up for hours. The message now gives the reset time of the full window the gateway last read for
+  that key; with no such reading it says that the provider did not say when the limit resets.
+- **An agent that stops on a quota, a provider error or its turn limit is no longer forgotten.** VCO now records it as stopped and
+  unfinished: agent type and id, task, reason, worktree and time. The chat is told at its next step, and again after a
+  compaction, after `/clear` and in a new session, until the agent answers again or you run the command printed with the
+  list (on Windows, one line for the Bash tool and one for PowerShell). At most 50 such agents are kept, for 7 days. An agent that is only waiting, or that you stopped, is not listed.
+  The `StopFailure` hook's timeout goes from 5 to 60 seconds, also in installed projects that never changed it.
+- **An install now sees values the launcher has just saved.** `read_app_state_key` opened `launcher.db` in a mode that
+  skips the database's write-ahead log, so it could return the previous value of a key; it now reads what is committed.
+- **Code search stays inside the project's grants.** `search_code_graph`, `query_code_structure` and `code-graph-query`
+  took any project name, and `project=""` meant every project on the machine, so a session could read the code of a
+  project that never shared it. They now read this project plus the ones that granted it access (`""` means all of
+  those). Any other name is refused with a message that names the launcher's **Cross-project access** tab. The command
+  line tool also finds its project and grants in a plain terminal with the hub stopped. When VCO cannot tell which
+  project a session belongs to, the answer says that its own code was not searched, only the projects shared with it. A result's
+  neighbours (the rest of a long function, the code around it, what it calls) now come from the project the result is
+  from; before, a result of another project could be shown with code of a same-named file of yours.
+  line tool also finds its project and grants in a plain terminal with the hub stopped. A project always reaches its own
+  code: with the hub stopped and no VCO variables in the session, both tools take its name from the project's settings,
+  its registration, `.claude/env` or its folder. When VCO cannot tell which
+  project a session belongs to, the answer says that its own code was not searched, only the projects shared with it.
+- **A private note stays private after an edit.** The access you set on a note in the launcher's Knowledge Graph screen
+  was lost the next time the note was edited, synced or stored again, so every project could read it. It is now carried
+  over, and if it cannot be read the old rows are kept and the sync reports a failure. Setting it now covers all parts
+  of a long note; before, only the part you clicked. Restrictions already lost have to be set again.
+- **The code context added by the hooks names the right function.** A bare name such as `main` or `run` was answered with
+  same-named functions of unrelated files, each with up to 50 callers. A symbol now means the function in the file being
+  read or edited, or the only one of that name in your project; otherwise nothing is added. `main` and names like
+  `__init__` are looked up only when written with their class or module, a `grep` that filters another program's output
+  no longer triggers a lookup, and `run_all` is no longer listed as a call of `run`.
+- **Those lookups cost Weaviate much less.** Reading a file with five functions took 5 connections and 25 queries, and a
+  common name could page through a large part of the code graph. It is now 1 connection and 2 queries, with a limit of 3
+  pages per query. The hooks use the orchestrator's own copy of the lookup script, so projects get this without a bundle
+  update.
+- **A module that failed to install no longer opens the hub to your network.** The hub listens on all interfaces only
+  while a module whose container needs it is enabled and installed. Any leftover install entry used to be enough, also
+  one in error whose container never existed; then the hub now stays on 127.0.0.1 from its next start.
+- A module whose first start took longer than the launcher waits (its image was still being built) no longer stays marked
+  "error" after it has started, so it is started again after a reboot. Entries left that way by earlier versions are
+  corrected when the hub starts.
+- **The dashboard's telemetry switches are real.** "Telemetry" and "anonymous usage" on the launcher's dashboard were saved
+  to a file nothing reads. They are now the same two switches as in Preferences → Privacy, with one reader and one writer.
+  If you had switched the dead one off, the real one is switched off once at the next start; a dead switch left on turns
+  nothing on.
+- **The dashboard's update switch works.** "Auto-update" did nothing and asked for a Pro tier. It is now the switch of the
+  automatic update check, the same one as in Preferences → Updates. The old switch's saved value is not carried over: it
+  was off unless you turned it on, so it does not show a choice. To stop the checks, switch them off here.
+- **A page that cannot load says so.** Services, dashboard, storage, projects and the other pages and tabs of the launcher
+  stayed on "Loading…" or looked empty when their first read failed. They now show the error and a Retry button.
+- **The offer to enable the RL reranker appears, and stays dismissed.** It was announced once at start, often before the
+  window was listening, and a dismissal was forgotten. The launcher now asks after the window is up and saves the answer.
+- **The launcher in the tray does much less work.** Every 5 seconds it opened several database connections and new HTTP
+  clients. It now makes one read per pass and keeps its clients. On Windows and macOS it checks every 30 seconds and at
+  once when the pointer reaches the icon; on Linux, which does not report the pointer, it stays at 5 seconds.
+- **The RL panels no longer count the same log twice.** Each count walks a table that can be many GB. The panels now make
+  one count per load, on a separate read-only connection, so the rest of the launcher does not wait for it.
+- **Settings of a module installed outside the launcher are visible.** A module that is present and registered with Claude
+  Code (for example team coordination and its "Receive team notifications") now shows its settings, marked "Present
+  module", and the hub delivers them to it.
+- **`git push` finds the GitHub token you saved in the launcher.** The `git-credential-vct` helper read only the files
+  under `~/.vct-secrets`; it now asks the launcher when no file holds the token, works with the bash 3.2 that macOS
+  ships, and says on stderr which store answered (never the token). Register the script inside the VCO checkout: a
+  copy made earlier is not refreshed by updates.
+- **An update no longer leaves your uncommitted changes in the git stash without telling you.** When git could not put
+  them back after the merge (another git command held the repository, or a file was written meanwhile), it kept them as
+  a stash entry and reported success; the launcher took that for a clean restore. Every update path (update, merge,
+  rebase, continue, the one-click conflict buttons, abort) now checks the stash itself, applies exactly that entry with
+  a few retries and then file by file, and removes it only when everything is back. If a file cannot be restored, the
+  final message and an `update_local_changes_in_stash` entry name it, with the command that restores it. Entries left by
+  earlier updates are reported at launcher start and by `vco doctor`, never applied automatically. When you finished the
+  merge yourself in a terminal, Continue update only reports: it never reopens a conflict you resolved, or brings back
+  an entry you dropped. An entry VCO cannot prove to be the update's own is reported, not touched.
+  Changes git could not even store in the stash are found too: the update stores them, or keeps their commit under a ref
+  of its own and names it.
+  With a recent git (seen with 2.56), an abort refused because another git command was running made git forget the
+  changes; the next abort now brings them back.
+- "Reset to upstream" during a stopped merge or rebase lost the uncommitted changes that merge had set aside: its backup
+  could not see them. They are now kept in the git stash and reported.
+- A merge or rebase that landed but whose restored changes conflict now opens the "your local changes" dialog. It used
+  to open the merge-conflict dialog, whose buttons then refused because no merge was in progress.
+- Resolving that dialog removes the stash entry of that update by its commit, not whatever entry is newest.
 
 ### Removed
 

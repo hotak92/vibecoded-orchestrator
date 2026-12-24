@@ -504,5 +504,6 @@ def test_the_printed_driver_command_is_quoted_for_windows_shells(monkeypatch):
     cmd = cr.driver_resume_command(py, Path(r"C:\work\a repo"),
                                    Path(r"C:\work\a repo\analyze_code_graph.py"), "MyProj")
     assert "'" not in cmd
-    assert cmd.startswith(f'"{py}" -m vco_lib.codegraph_resync --run-resync')
-    assert '"C:\\work\\a repo"' in cmd
+    # With `/`, which cmd.exe, PowerShell and Git Bash all read (v0.2.113).
+    assert cmd.startswith('"C:/Program Files/VCO/.venv/Scripts/python.exe" -m vco_lib.codegraph_resync --run-resync')
+    assert '"C:/work/a repo"' in cmd

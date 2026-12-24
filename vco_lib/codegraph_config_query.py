@@ -57,7 +57,9 @@ from vco_lib.codegraph_config_refs import (
 )
 from vco_lib.codegraph_guards import join_chunk_bodies
 from vco_lib.codegraph_lang.config import CONFIG_FORMATS, config_format, parse_body_line
-from vco_lib.codegraph_lookup import code_identity_rows, pick_canonical_chunk
+from vco_lib.codegraph_lookup import (
+    code_identity_rows, overload_rows, source_ref_filter,
+)
 from vco_lib.codegraph_references import read_cross_reference
 
 __all__ = [
@@ -466,12 +468,12 @@ def config_of(
     filter_cls: Any, ref_cls: Any = None, limit: int = DEFAULT_LIMIT,
 ) -> Dict[str, Any]:
     """Every config value the function / module ``target`` reads."""
-    func = pick_canonical_chunk(code_identity_rows(
+    funcs = overload_rows(code_identity_rows(
         coll_for("CodeFunction"), "full_name", target, project,
         filter_cls=filter_cls, tolerant_limit=8,
     ))
-    if func is not None:
-        ref = filter_cls.by_ref("source_function").by_id().equal(str(func.uuid))
+    if funcs:
+        ref = source_ref_filter(filter_cls, "source_function", funcs)
     else:
         mods = code_identity_rows(
             coll_for("CodeModule"), "path", target, project,

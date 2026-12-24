@@ -16,7 +16,7 @@ retrieval code:
     F4  — GUI post-rerank floor override was inert in auto mode
           (make_code_tier_fn(min_gate=...) derives the tier `min` at call time).
     F5  — peer-project hits assembled the WRONG project's chunks
-          (_self_project_chunk_fetcher gates the fetcher to self rows).
+          (_row_project_fetcher binds the fetcher to the row's project).
     F6  — callers/type_users/composed_by returned one row per chunk
           (_dedup_objects_by_full_name).
     F7  — chunked functions lost call_names/call edges
@@ -274,31 +274,17 @@ def test_tier_env_override_names_kept():
 
 
 # ---------------------------------------------------------------------------
-# F5 — peer rows must not assemble self-project chunks.
+# F5 — a row's chunks and siblings are fetched from the row's own project.
 # ---------------------------------------------------------------------------
 
 
-def test_f5_peer_row_gets_no_chunk_fetcher():
-    fetcher = object()
-    assert srv._self_project_chunk_fetcher(
-        {"_src": "PeerProj"}, "SelfProj", fetcher) is None
-
-
-def test_f5_self_and_bare_rows_keep_the_fetcher():
-    fetcher = object()
-    assert srv._self_project_chunk_fetcher({"_src": "SelfProj"}, "SelfProj", fetcher) is fetcher
-    assert srv._self_project_chunk_fetcher({"_src": ""}, "SelfProj", fetcher) is fetcher
-    assert srv._self_project_chunk_fetcher({}, "SelfProj", fetcher) is fetcher
-    # No effective project (cross-tenant search) → no gating.
-    assert srv._self_project_chunk_fetcher({"_src": "X"}, None, fetcher) is fetcher
-
-
-def test_f5_both_surfaces_use_the_shared_gate():
-    for src_path in (_SERVER_PATH, _CLI_PATH):
-        src = src_path.read_text(encoding="utf-8")
-        assert "_self_project_chunk_fetcher(" in src, (
-            f"{src_path.name} must gate the chunk fetcher via the shared helper"
-        )
+@pytest.mark.parametrize("row, project", [
+    ({"_src": "PeerProj"}, "PeerProj"), ({"_src": "SelfProj"}, "SelfProj"),
+    ({"_src": ""}, "SelfProj"), ({}, "SelfProj"),
+])
+def test_f5_the_fetcher_is_bound_to_the_rows_project(row, project):
+    fetch = srv._row_project_fetcher(row, "SelfProj", lambda name, *, project: (name, project))
+    assert fetch("m.f") == ("m.f", project)
 
 
 # ---------------------------------------------------------------------------
@@ -471,7 +457,7 @@ def _run_cli_search(cli_mod, monkeypatch, capsys, exclude_file=None):
     monkeypatch.setattr(cli_mod, "_active_code_vector_slot", lambda: "codesage_embed")
     monkeypatch.setattr(
         cli_mod, "_code_graph_collections_to_query",
-        lambda self_project, bases=None: [("TP_CodeFunction", "TP")],
+        lambda self_project, bases=None, peers=None: [("TP_CodeFunction", "TP")],
     )
     q = cli_mod.CodeGraphQuery(project="TP")
     coll = _NVColl(objs)
@@ -782,9 +768,12 @@ class _F7Coll:
 
 def test_f7_two_chunk_body_reassembles_and_parses(analyzer_mod):
     analyzer = _bare_analyzer(analyzer_mod)
+    # Every stored row names its entity; the reader keeps only the rows that do.
+    row = {"full_name": "m.f", "file_path": "src/m.py", "project": analyzer.project_name or ""}
     analyzer.functions_collection = _F7Coll([
-        {"chunk_num": 1, "function_body": "[chunk 2/2]\n\n    b = 2\n    g()"},
-        {"chunk_num": 0, "function_body": "[chunk 1/2]\n\ndef f():\n    a = 1"},
+        {**row, "chunk_num": 1, "function_body": "[chunk 2/2]\n\n    b = 2\n    g()"},
+        {**row, "chunk_num": 0, "function_body": "[chunk 1/2]\n\ndef f():\n    a = 1"},
+        {**row, "full_name": "m.f#2", "chunk_num": 1, "function_body": "[chunk 2/2]\n\n    twin()"},
     ])
     body = analyzer._assemble_full_body_from_chunks(
         "m.f", {"file_path": "src/m.py"}, 2, fallback="FALLBACK",
@@ -796,6 +785,7 @@ def test_f7_two_chunk_body_reassembles_and_parses(analyzer_mod):
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
     }
     assert "g" in call_names, "call_names from the tail chunk must be extractable"
+    assert "twin()" not in body, "a same-named twin's chunk must not mix in"
 
 
 def test_f7_fetch_error_falls_back_to_chunk_zero_body(analyzer_mod):
@@ -849,9 +839,9 @@ def test_f8_walkers_and_dispatch_share_one_suffix_home(analyzer_mod):
     assert "_TS_SKIP_SUFFIXES)" in src, "TS skip suffixes must feed _FINDER_SPECS"
     # The shared walker consumes them as `name_skip_suffixes`.
     assert "name_skip_suffixes" in src
-    # The single-file dispatch guard reads the SAME constants (one home).
-    assert "for s in _JS_SKIP_SUFFIXES" in src
-    assert "for s in _TS_SKIP_SUFFIXES" in src
+    # The single-file dispatch skips every name the walkers skip.
+    for suffix in analyzer_mod._JS_SKIP_SUFFIXES + analyzer_mod._TS_SKIP_SUFFIXES:
+        assert analyzer_mod._dispatch_name_for_file(Path(f"src/x{suffix}")) == "", suffix
     # Behavioural anchor (survives any future re-expression): .d.ts is skipped.
     assert ".d.ts" in analyzer_mod._TS_SKIP_SUFFIXES
 

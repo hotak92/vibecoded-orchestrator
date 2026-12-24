@@ -564,7 +564,7 @@ DB; the binding row is the launcher's record of what those should be.
 - Auto-populated by `populate_kg_bindings()`:
   - `primary` row → `collection_name = sanitize_kg_collection(project_name) + "_KnowledgeGraph"`. For a project named `Acme` that's `Acme_KnowledgeGraph`. The sanitizer strips non-alphanumerics and TitleCases (`my project name` → `MyProjectName`).
   - `shared` row → `collection_name = "VibeCodedOrchestrator_KnowledgeGraph"` (cross-project shared KG used by all projects; renamed from `VibeCodedTools_KnowledgeGraph` in v0.2.12 — see the Identity tab "Manage shared KG collection" picker for migration).
-  - Both default to `weaviate_url = http://localhost:8081`,
+  - Both default to `weaviate_url = http://127.0.0.1:8081`,
     `embedding_dim = 1024`. (They no longer record an embedding model:
     v0.2.102 retired the per-binding KG model pick — the KG embeds with the
     one global embedding profile, for every project and the shared KG.)
@@ -615,7 +615,7 @@ Both toggles load on mount and on project change and revert the checkbox on a fa
 | `collection_name` | Weaviate collection. Must satisfy Weaviate's "starts with [A-Z], alphanumeric only" rule — `sanitize_kg_collection` enforces this. |
 | `embedding_dim` | Default 1024 (qwen3, also matches snowflake-arctic-embed2). |
 | `kg_dir_path` | Optional override of the `knowledge/` directory. Usually `null` (defaults to `<project>/knowledge/`). |
-| `weaviate_url` | Default `http://localhost:8081`. |
+| `weaviate_url` | Default `http://127.0.0.1:8081`. |
 | `config` | Reserved JSON blob. |
 
 (The table also has an `embedding_model` column, retired in v0.2.102: the

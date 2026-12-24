@@ -46,6 +46,11 @@ def execve_recorder(monkeypatch):
         # do NOT actually exec — that would replace the test process
 
     monkeypatch.setattr(install.os, "execve", _fake_execve)
+    # The recorded hop is the POSIX one; Windows waits for a child instead
+    # (tests/test_v0297_windows_exec_handoff.py).
+    from vco_lib import install_companions
+
+    monkeypatch.setattr(install_companions, "_exec_replaces_process", lambda: True)
     return calls
 
 

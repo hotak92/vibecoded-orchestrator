@@ -91,7 +91,7 @@ Usage
     python scripts/build_shipped_kg_embeddings.py --verify
 
 Env: ``LOCAL_MODELS_URL`` overrides the backend URL (default
-``http://localhost:11435``).
+``http://127.0.0.1:11435``).
 """
 
 from __future__ import annotations

@@ -42,8 +42,8 @@ class FindNpxLadderTests(unittest.TestCase):
         with mock.patch("shutil.which", side_effect=lambda n: {
                 "npm": "/opt/node/bin/npm"}.get(n)), \
              mock.patch.object(npx_resolver, "_usable",
-                               side_effect=lambda p: str(p) == "/opt/node/bin/npx"):
-            self.assertEqual(npx_resolver.find_npx(), "/opt/node/bin/npx")
+                               side_effect=lambda p: Path(p) == Path("/opt/node/bin/npx")):
+            self.assertEqual(npx_resolver.find_npx(), str(Path("/opt/node/bin/npx")))
 
     def test_step4_fnm_installation_bin_wins_over_lib_shim(self):
         """The reported 2026-06-09 machine: ~/.local/bin/npm is a symlink into
@@ -54,10 +54,9 @@ class FindNpxLadderTests(unittest.TestCase):
         real = Path(
             "/home/u/.fnm/node-versions/v20/installation/lib/node_modules/npm/bin/npm-cli.js"
         )
-        canonical = "/home/u/.fnm/node-versions/v20/installation/bin/npx"
-        lib_sibling = (
-            "/home/u/.fnm/node-versions/v20/installation/lib/node_modules/npm/bin/npx"
-        )
+        canonical = str(Path("/home/u/.fnm/node-versions/v20/installation/bin/npx"))
+        lib_sibling = str(Path(
+            "/home/u/.fnm/node-versions/v20/installation/lib/node_modules/npm/bin/npx"))
         with mock.patch("shutil.which", side_effect=lambda n: {
                 "npm": "/home/u/.local/bin/npm"}.get(n)), \
              mock.patch.object(Path, "resolve", lambda self: real), \

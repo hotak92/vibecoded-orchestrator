@@ -172,7 +172,7 @@ class TestScriptFiles:
 
     def test_the_absolute_path_resolves_without_cwd(self, tmp_path, scripts):
         reason = _eval(tmp_path, _payload(
-            "Bash", {"command": f"bash {scripts / 'poll.sh'}"}))
+            "Bash", {"command": f"bash {(scripts / 'poll.sh').as_posix()}"}))
         assert reason is not None and "in script" in reason
 
     @pytest.mark.parametrize("command", [

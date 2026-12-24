@@ -11,7 +11,7 @@ preserves user edits outside them).
 1. Render this file with values appropriate for your machine
 2. Set up `.claude/` directory + hooks
 3. Configure MCP servers
-4. Start container services (Weaviate, Ollama)
+4. Start container services (Weaviate, the llama.cpp local model server)
 
 Until you run first-install, this file just points you here.
 

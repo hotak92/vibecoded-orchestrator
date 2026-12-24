@@ -86,7 +86,6 @@ TIER_FEATURES: dict[str, Tier] = {
     # "the RL reranker is no more paid": it ships in the public repository and
     # every install may use it. Its remaining gates are the RL scoring lock
     # (`vco_lib/rl_scoring_lock.toml`) and the per-project module toggle.
-    "auto_update": "pro",
     "curated_agent_packs": "pro",
     "multi_agent_orchestration": "mao",
     "soc2_compliance": "enterprise",
@@ -203,7 +202,7 @@ def _read_macos_platform_uuid() -> Optional[str]:
         proc = subprocess.run(
             ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=5,
             check=False,
         )
@@ -303,7 +302,7 @@ def _machine_id_hash() -> str:
 
 def _write_status(message: str) -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    STATUS_FILE.write_text(message + "\n")
+    STATUS_FILE.write_text(message + "\n", encoding="utf-8")
 
 
 def _load_cached() -> Optional[LicenseResult]:
@@ -404,10 +403,12 @@ def _remote_validate(key: str, machine_hash: str) -> Optional[LicenseResult]:
         4. Returns { valid, tier, expires_at, machine_count, machine_limit }
 
     Returns:
-        LicenseResult — definitive answer (200 with tier, 401 invalid-key, 200
-                        with `error: instance_limit`). Caller MUST cache it.
-        None          — network error / 5xx. Caller falls back to cache within
-                        the 3-day grace window.
+        LicenseResult — definitive answer (200 with tier, 401 invalid-key, 400,
+                        or `error: instance_limit`). Caller MUST cache it.
+        None          — no verdict: network error, 5xx, any other 4xx (rate
+                        limit, timeout, missing route), or a body without
+                        the server's boolean `valid`. Caller falls back to
+                        cache within the 3-day grace window.
 
     Never raises.
     """
@@ -457,6 +458,15 @@ def _remote_validate(key: str, machine_hash: str) -> Optional[LicenseResult]:
             log.warning("validate-tier returned non-JSON body (status=%s)", status)
             return None
 
+        # Every answer of the licence server carries a boolean `valid`. One
+        # without it came from something in between (a captive portal, a
+        # company proxy's own 401) and says nothing about the licence. MUST
+        # MATCH `ask_license_server` in launcher/src-tauri/src/commands/licensing.rs.
+        if not isinstance(payload, dict) or not isinstance(payload.get("valid"), bool):
+            log.debug("validate-tier %s: not an answer of the licence server; "
+                      "falling back to cache", status)
+            return None
+
         # 401 → invalid / expired / disabled. Definitive: drop to free,
         # overwrite cache so a previously-valid Pro tier doesn't linger.
         if status == 401:
@@ -492,6 +502,11 @@ def _remote_validate(key: str, machine_hash: str) -> Optional[LicenseResult]:
                 message=str(payload.get("message", "Invalid request.")),
             )
 
+        # Any other error status (429, 408, 403, 404 ...) is not a verdict either.
+        if not 200 <= status < 300:
+            log.debug("validate-tier %s; falling back to cache", status)
+            return None
+
         tier_value = payload.get("tier", "free")
         if tier_value not in TIER_ORDER:
             log.warning("validate-tier returned unknown tier=%r; coercing to free", tier_value)
@@ -499,7 +514,7 @@ def _remote_validate(key: str, machine_hash: str) -> Optional[LicenseResult]:
 
         return LicenseResult(
             tier=tier_value,
-            valid=bool(payload.get("valid", False)),
+            valid=payload["valid"],
             expires_at=payload.get("expires_at"),
             last_validated_at=time.time(),
             message=str(payload.get("message", "Validated.")),
@@ -750,7 +765,7 @@ def license_status() -> dict:
     status_message = ""
     try:
         if STATUS_FILE.exists():
-            status_message = STATUS_FILE.read_text().strip()
+            status_message = STATUS_FILE.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         pass
 

@@ -440,6 +440,24 @@ def test_the_composed_acl_script_runs_under_pwsh(tmp_path: Path) -> None:
     assert scratch_dir._default_acl_runner(target) is True
 
 
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh not installed")
+@pytest.mark.parametrize("second,private", [("", True), ("throw 'Access is denied.'", False)])
+def test_a_second_try_that_works_makes_the_folder_private(
+        tmp_path: Path, monkeypatch, capsys, second: str, private: bool) -> None:
+    real = scratch_dir._owner_only_acl_script
+
+    def script(text: str) -> str:
+        block, end, trailer = real(text).rpartition("\nif (Set-OwnerOnlyAcl ")
+        assert end
+        return (block + "\nfunction Set-OwnerOnlyAcl([string]$Path, [switch]$Directory) { return $false }\n"
+                "function New-OwnerOnlyAcl([switch]$Directory) { return 1 }\n"
+                "function Write-OwnerOnlyAcl([string]$Path, $Acl, [switch]$Directory) { " + second + " }" + end + trailer)
+
+    monkeypatch.setattr(scratch_dir, "_owner_only_acl_script", script)
+    assert scratch_dir._default_acl_runner(tmp_path) is private
+    assert ("Access is denied." in capsys.readouterr().err) is not private
+
+
 # ---------------------------------------------------------------------------
 # Shipped wrapper pair + the SessionStart trigger
 # ---------------------------------------------------------------------------
@@ -767,9 +785,36 @@ def test_the_acl_block_is_self_contained() -> None:
     block = text[text.index(scratch_dir.ACL_BEGIN):text.index(scratch_dir.ACL_END)]
     code = "\n".join(line.split("#", 1)[0] for line in block.splitlines())
     defined = set(re.findall(r"^\s*function\s+([A-Za-z]+-[A-Za-z]+)", code, re.M))
-    builtins = {"Set-Acl"}
+    builtins: set[str] = set()
     invoked = set(re.findall(r"(?<![\w.:\[$-])([A-Z][a-z]+-[A-Z][A-Za-z]+)\b", code))
-    assert defined == {"New-OwnerOnlyAcl", "Set-OwnerOnlyAcl"}
+    assert defined == {"New-OwnerOnlyAcl", "Write-OwnerOnlyAcl", "Set-OwnerOnlyAcl"}
     assert invoked - defined - builtins == set(), invoked - defined - builtins
     assert "$script:" not in code and "$global:" not in code
     assert not re.search(r"^\s*\.\s", code, re.M), "the block must not dot-source"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access rules")
+@pytest.mark.parametrize("shell", ["pwsh", "powershell"])
+def test_windows_the_folder_ends_with_one_rule_for_this_user(tmp_path: Path, monkeypatch, shell) -> None:
+    exe = shutil.which(shell)
+    if exe is None:
+        pytest.skip(f"{shell} not installed")
+    monkeypatch.setattr(scratch_dir.shutil, "which", lambda name: exe)
+    target = tmp_path / "d"
+    target.mkdir()
+    assert scratch_dir._default_acl_runner(target) is True
+    done = subprocess.run(["icacls", str(target)], capture_output=True, text=True, timeout=60)
+    rules = [ln for ln in done.stdout.splitlines() if "(F)" in ln or "(I)" in ln]
+    assert len(rules) == 1 and "(I)" not in rules[0], done.stdout
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None or os.name == "nt", reason="pwsh on POSIX")
+def test_a_refused_folder_says_why(tmp_path: Path, monkeypatch, capsys) -> None:
+    lib = REPO.joinpath(*scratch_dir.ACL_LIB_REL)
+    gate = "[System.PlatformID]::Win32NT) { return $true }"
+    real = scratch_dir._owner_only_acl_script
+    monkeypatch.setattr(scratch_dir, "_owner_only_acl_script",
+                        lambda text: real(text).replace(gate, "'never') { return $true }").replace("-ne 'never'", "-eq 'never'"))
+    assert gate in lib.read_text(encoding="utf-8-sig")
+    assert scratch_dir._default_acl_runner(tmp_path) is False
+    assert "scratch_dir: Windows says: " in capsys.readouterr().err

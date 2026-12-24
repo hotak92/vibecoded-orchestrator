@@ -237,6 +237,37 @@ class ShippedSidecarLifecycleTest(unittest.TestCase):
         )
 
 
+    def test_the_generator_keeps_every_entry_as_it_is(self):
+        """Asked of the generator itself: an entry it finds unusable (a text as
+        long as its node, a non-answer) would be rewritten by a model on every
+        install's first sync. And no shipped text stops mid-sentence."""
+        spec = importlib.util.spec_from_file_location(
+            "_rt_summarizer_usable", RUNTIME_SUMMARIZER)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["_rt_summarizer_usable"] = mod
+        spec.loader.exec_module(mod)
+        from vco_lib.summary_length import is_shorter
+
+        rewritten, cut = [], []
+        for key, entry in self.db.items():
+            node = TEMPLATES_KNOWLEDGE / key.removeprefix("knowledge/")
+            _title, _text, body = mod.read_node(node)
+            chunks = list((entry.get("chunk_summaries") or {}).values())
+            if not mod.stored_entry_is_usable(entry, body) or not all(
+                    is_shorter(c, body) for c in chunks):
+                rewritten.append(key)
+            texts = [entry.get("description"), entry.get("summary"), *chunks]
+            if any(t and t.rstrip()[-1] not in ".!?`)\"" for t in texts):
+                cut.append(key)
+        self.assertEqual(rewritten, [])
+        self.assertEqual(cut, [])
+        key, entry = next(iter(self.db.items()))
+        _t, _f, body = mod.read_node(
+            TEMPLATES_KNOWLEDGE / key.removeprefix("knowledge/"))
+        self.assertFalse(mod.stored_entry_is_usable(
+            {**entry, "summary": body + " more"}, body), "the check can fail")
+
+
 class ConsumeShippedSidecarLifecycleTest(unittest.TestCase):
     """Part 1.2: the runtime summarizer must REUSE (skip) a hash-matching
     shipped entry instead of regenerating — the whole point of the pre-ship.
@@ -255,7 +286,7 @@ class ConsumeShippedSidecarLifecycleTest(unittest.TestCase):
             node = root / "knowledge" / "concepts" / "x.md"
             node.parent.mkdir(parents=True)
             node.write_text(
-                "---\ntitle: X Node\ntype: concept\n---\nbody text here\n",
+                "---\ntitle: X Node\ntype: concept\n---\n" + "body text here\n" * 50,
                 encoding="utf-8",
             )
             full = node.read_text(encoding="utf-8")

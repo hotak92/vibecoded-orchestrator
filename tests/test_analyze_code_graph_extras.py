@@ -191,7 +191,7 @@ def test_filter_changed_files_default_diff_range_is_head_minus_one(
         stub._filter(tmp_path, files, since_commit=None)
 
     args_seen = run_mock.call_args_list[0].args[0]
-    assert args_seen == ["git", "diff", "--name-only", "HEAD~1", "HEAD"], (
+    assert args_seen == ["git", "diff", "--name-only", "-z", "HEAD~1", "HEAD"], (
         f"unexpected git diff argv: {args_seen!r}"
     )
 
@@ -218,7 +218,7 @@ def test_filter_changed_files_since_commit_overrides_diff_range(
     diff_calls = [c for c in run_mock.call_args_list if "diff" in c.args[0]]
     assert len(diff_calls) == 1
     diff_argv = diff_calls[0].args[0]
-    assert diff_argv == ["git", "diff", "--name-only", "abc1234", "HEAD"], (
+    assert diff_argv == ["git", "diff", "--name-only", "-z", "abc1234", "HEAD"], (
         f"unexpected git diff argv: {diff_argv!r}"
     )
 

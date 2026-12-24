@@ -209,7 +209,7 @@ class DelegatedIsIdempotentTest(unittest.TestCase):
             second = _snap()
 
             # Manifest carries a volatile timestamp; compare it semantically.
-            manifest_rel = ".claude/.vco-manifest.json"
+            manifest_rel = str(Path(".claude/.vco-manifest.json"))
             volatile = ("updated_at", "installed_at")
             for rel, first_bytes in first.items():
                 if rel not in second:

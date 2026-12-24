@@ -154,12 +154,12 @@ class BlockedPassesAreRecordedTests(unittest.TestCase):
         """Observability never gates work — the pre-existing contract, now
         exercised on the new row type too."""
         deferral_retry.record_attempt(
-            Path("/proc/definitely/not/writable"),
+            Path(__file__).resolve() / "not" / "writable",
             deferral_retry.RetryResult(CID, deferral_retry.BLOCKED, "x"),
         )
         with mock.patch.object(deferral_retry, "trail"):
             results = deferral_retry.dispatch(
-                Path("/proc/definitely/not/writable"), condition_ids=[CID],
+                Path(__file__).resolve() / "not" / "writable", condition_ids=[CID],
                 backend_probe=lambda f, k: False, runner=_runner(0),
                 single_instance=False,
             )

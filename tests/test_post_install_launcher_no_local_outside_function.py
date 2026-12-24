@@ -11,9 +11,10 @@ outside a function:
 4. the next reference to the unassigned variable triggers
    "unbound variable" → script exits 127 silently.
 
-The trigger is the build-path's npm→pnpm install branch — reached on
-every macOS user given the M-P0-4 + M-P0-2 cascade. The fix removes
-the bare `local` keywords.
+The trigger was the build-path's npm→pnpm install branch — reached on
+every macOS user given the M-P0-4 + M-P0-2 cascade. The fix removed
+the bare `local` keywords; v0.2.113 removed that branch itself (the
+lockfile picks npm), and this scan keeps covering the whole script.
 
 This test scans the script for `local` declarations not enclosed in a
 `<name>() { ... }` (or `function <name>() { ... }`) block.
@@ -119,67 +120,3 @@ def test_no_local_outside_function_in_post_install_launcher():
         "outside any function — these abort under `set -u` (M-P0-5):\n"
         + "\n".join(f"  line {n}: {t}" for n, t in offenders)
     )
-
-
-def test_npm_prefix_assignment_does_not_use_local():
-    """Direct positive-controlled check on the M-P0-5 fix site."""
-    src = TARGET.read_text(encoding="utf-8")
-    # The fix block should contain plain `npm_prefix=""` (no `local`).
-    # Search a window around the original offending lines.
-    assert re.search(
-        r"^\s*npm_prefix=\"\"\s*$", src, re.MULTILINE
-    ), "Expected plain `npm_prefix=\"\"` after M-P0-5 fix"
-    assert re.search(
-        r"^\s*probe_dirs=\(\)\s*$", src, re.MULTILINE
-    ), "Expected plain `probe_dirs=()` after M-P0-5 fix"
-    # Ensure no `local` precedes EITHER npm_prefix or probe_dirs.
-    # We do NOT check for `local cand` here because there IS a
-    # legitimate `local cand` inside the `_ensure_path_for_tool`
-    # function (line ~218) — the structural scanner above proves no
-    # `local` appears outside a function.
-    bad = re.search(
-        r"^\s*local\s+npm_prefix\b|^\s*local\s+probe_dirs\b",
-        src,
-        re.MULTILINE,
-    )
-    assert not bad, (
-        "Found re-introduced `local npm_prefix`/`local probe_dirs` at the "
-        "M-P0-5 site: " + (bad.group(0) if bad else "")
-    )
-
-
-def test_set_u_simulation_block_runs():
-    """Smoke: run the FIXED block under `set -uo pipefail` to confirm it
-    doesn't error on the first variable reference.
-
-    This re-creates the exact pattern from the script — empty
-    `npm_prefix`, then `probe_dirs+=` extensions, then a loop.
-    """
-    import subprocess
-    snippet = """
-        set -uo pipefail
-        npm_prefix=""
-        npm_prefix="${npm_prefix:-}"
-        probe_dirs=()
-        if [ -n "$npm_prefix" ]; then
-            probe_dirs+=("$npm_prefix/bin")
-        fi
-        probe_dirs+=(
-            "$HOME/.local/share/npm/bin"
-            "$HOME/.npm-global/bin"
-        )
-        for cand in "${probe_dirs[@]}"; do
-            echo "would probe: $cand"
-        done
-    """
-    out = subprocess.run(
-        ["bash", "--noprofile", "--norc", "-c", snippet],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert out.returncode == 0, (
-        f"Fixed block failed under set -uo pipefail: rc={out.returncode}, "
-        f"stderr={out.stderr!r}"
-    )
-    assert "would probe" in out.stdout

@@ -37,6 +37,11 @@ POST_BASH_PS1 = HOOKS / "post-bash-file-sync.ps1"
 _BASH = pytest.mark.skipif(
     not (shutil.which("bash") and shutil.which("python3")), reason="bash required"
 )
+_SH_LEG = pytest.mark.skipif(
+    os.name == "nt",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: "
+           "tests/test_v02104_edit_reminder_scope.py::"
+           "test_ps1_post_file_edit_lists_only_main_agent_in_project_edits")
 _PWSH = pytest.mark.skipif(not shutil.which("pwsh"), reason="pwsh required")
 
 SID = "sessMain1"
@@ -127,6 +132,7 @@ def _check_three_arms(tmp_path: Path, argv: list[str]) -> None:
 
 
 @_BASH
+@_SH_LEG
 def test_sh_post_file_edit_lists_only_main_agent_in_project_edits(tmp_path: Path) -> None:
     _check_three_arms(tmp_path, _sh(POST_EDIT_SH))
 
@@ -159,6 +165,7 @@ def _check_bash_write(tmp_path: Path, argv: list[str]) -> None:
 
 
 @_BASH
+@_SH_LEG
 def test_sh_post_bash_file_sync_skips_subagent_writes_in_reminder(tmp_path: Path) -> None:
     _check_bash_write(tmp_path, _sh(POST_BASH_SH))
 
@@ -220,6 +227,7 @@ def _bash_argv(hook: Path) -> list[str]:
 
 
 @_BASH
+@_SH_LEG
 def test_sh_reminder_excludes_the_project_state_dir(tmp_path: Path) -> None:
     _check_scratch_stays_out(tmp_path, _sh(POST_EDIT_SH), POST_BASH_SH)
 

@@ -368,12 +368,12 @@
   {
     "chunk_num": 0,
     "class_body": "class Account\n  def withdraw?(amount)\n    amount <= @balance\n  end\nend",
-    "content_hash": "68a381ffb439ff76e6ede9dac0127af8a5721651191a1b4451149a87619d6caf",
+    "content_hash": "50cfd01e2d90caae24203c7cc0722bdda4248bf84ee87197d8ee35b1b61ee0c6",
     "doc": "",
     "embed_revision": 0,
     "end_line": 33,
     "file_path": "src/ledger.rb",
-    "full_name": "ledger.Account",
+    "full_name": "ledger.Account#2",
     "is_test": false,
     "language": "ruby",
     "methods": [

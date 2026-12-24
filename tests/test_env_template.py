@@ -204,8 +204,8 @@ def test_from_db_happy_returns_subset(tmp_path: Path) -> None:
     assert keys["SHARED_KG_WRITE_DISABLED"] == "false"
     assert keys["SHARED_KG_OPT_OUT"] == "false"
     assert keys["ACTIVE_EMBEDDING"] == "qwen3"
-    assert keys["WEAVIATE_URL"] == "http://localhost:8081"
-    assert keys["LOCAL_MODELS_URL"] == "http://localhost:11435"
+    assert keys["WEAVIATE_URL"] == "http://127.0.0.1:8081"
+    assert keys["LOCAL_MODELS_URL"] == "http://127.0.0.1:11435"
 
 
 def test_from_db_excludes_access_lists_even_when_resolver_populates_them(
@@ -301,8 +301,8 @@ def _keys() -> dict[str, str]:
         "PROJECT_NAME": "TestProj",
         "KG_COLLECTION": "TestKG",
         "DEVELOPMENT_COLLECTION": "TestDev",
-        "WEAVIATE_URL": "http://localhost:8081",
-        "LOCAL_MODELS_URL": "http://localhost:11435",
+        "WEAVIATE_URL": "http://127.0.0.1:8081",
+        "LOCAL_MODELS_URL": "http://127.0.0.1:11435",
     }
 
 
@@ -409,7 +409,7 @@ def test_apply_appends_managed_block_to_legacy_env(tmp_path: Path) -> None:
         "PROJECT_NAME=LegacyName\n"
         "\n"
         "# added by vco 2026-04-28: appended missing canonical keys\n"
-        "WEAVIATE_URL=http://localhost:8081\n"
+        "WEAVIATE_URL=http://127.0.0.1:8081\n"
     )
 
     report = apply_env_template(_keys(), project_folder=tmp_path)
@@ -425,11 +425,11 @@ def test_apply_appends_managed_block_to_legacy_env(tmp_path: Path) -> None:
     assert _assignments(text, "PROJECT_NAME") == ["LegacyName"]
     # The legacy section's only line moved into the block (with its header).
     assert "# added by vco 2026-04-28" not in text
-    assert _assignments(text, "WEAVIATE_URL") == ["http://localhost:8081"]
+    assert _assignments(text, "WEAVIATE_URL") == ["http://127.0.0.1:8081"]
     assert ENV_TEMPLATE_BEGIN in text
     assert text.rstrip().endswith(ENV_TEMPLATE_END)
     managed = text[text.find(ENV_TEMPLATE_BEGIN):]
-    assert "WEAVIATE_URL=http://localhost:8081" in managed
+    assert "WEAVIATE_URL=http://127.0.0.1:8081" in managed
     assert "KG_COLLECTION" not in managed
     assert report["user_set"] == ["KG_COLLECTION", "PROJECT_NAME"]
     assert report["migrated"] == ["WEAVIATE_URL"]
@@ -477,11 +477,11 @@ _RUST_TEMPLATE = (
     "# treated as \"use default\". Created by vco 2026-05-06.\n"
     "\n"
     "# === Service URLs (launcher-resolved; edit only if you know what you're doing) ===\n"
-    "# WEAVIATE_URL=http://localhost:8081\n"
+    "# WEAVIATE_URL=http://127.0.0.1:8081\n"
     "# WEAVIATE_PORT=8081\n"
-    "# OLLAMA_URL=http://localhost:11435\n"
+    "# OLLAMA_URL=http://127.0.0.1:11435\n"
     "# OLLAMA_PORT=11435\n"
-    "# CODE_EMBED_URL=http://localhost:11440\n"
+    "# CODE_EMBED_URL=http://127.0.0.1:11440\n"
     "\n"
     "# === Per-project Weaviate collections ===\n"
     "# Resolved by the launcher when the project is registered. Don't\n"
@@ -506,11 +506,11 @@ def _acme_keys() -> dict[str, str]:
         "DEVELOPMENT_COLLECTION": "Acme_Development",
         "SHARED_KG_COLLECTION": "VibeCodedOrchestrator_KnowledgeGraph",
         "ACTIVE_EMBEDDING": "arctic",
-        "WEAVIATE_URL": "http://localhost:8081",
+        "WEAVIATE_URL": "http://127.0.0.1:8081",
         "WEAVIATE_PORT": "8081",
-        "LOCAL_MODELS_URL": "http://localhost:11435",
+        "LOCAL_MODELS_URL": "http://127.0.0.1:11435",
         "LOCAL_MODELS_PORT": "11435",
-        "CODE_EMBED_URL": "http://localhost:11440",
+        "CODE_EMBED_URL": "http://127.0.0.1:11440",
         "CODE_EMBED_PORT": "11440",
     }
 
@@ -558,7 +558,7 @@ def test_legacy_old_name_lines_are_retired_under_their_new_name(tmp_path: Path) 
     (review R5 F35)."""
     env_path = tmp_path / ".env"
     env_path.write_text(
-        _RUST_TEMPLATE.replace("# OLLAMA_URL=http://localhost:11435", "OLLAMA_URL=http://127.0.0.1:21435")
+        _RUST_TEMPLATE.replace("# OLLAMA_URL=http://127.0.0.1:11435", "OLLAMA_URL=http://127.0.0.1:21435")
         .replace("# OLLAMA_PORT=11435\n", "")
     )
 
@@ -567,7 +567,7 @@ def test_legacy_old_name_lines_are_retired_under_their_new_name(tmp_path: Path) 
 
     assert "# === Service URLs" not in text
     assert "OLLAMA_" not in text
-    assert _assignments(text, "LOCAL_MODELS_URL") == ["http://localhost:11435"]
+    assert _assignments(text, "LOCAL_MODELS_URL") == ["http://127.0.0.1:11435"]
     assert _assignments(text, "LOCAL_MODELS_URL_old") == ["http://127.0.0.1:21435"]
 
 

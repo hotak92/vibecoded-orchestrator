@@ -51,8 +51,10 @@ from tests.test_v02107_reap_interim import (
     _age,
     _idle_process,
     _kept_with_commit,
+    _readonly,
     _rec_file,
     _registered,
+    _rewrite,
     _rows,
     _session,
     _stop,
@@ -154,11 +156,11 @@ def test_kept_unchanged_worktree_whose_git_fails_stays(flavour: str, tmp_path: P
     _age(repo, "kpu005", 8)
     gitfile = wt / ".git"
     saved = gitfile.read_text(encoding="utf-8")
-    gitfile.write_text("gitdir: /nonexistent/broken\n", encoding="utf-8")
+    _rewrite(gitfile, "gitdir: /nonexistent/broken\n")
     try:
         _session(flavour, "SessionStart", repo, "s2")
     finally:
-        gitfile.write_text(saved, encoding="utf-8")
+        _rewrite(gitfile, saved)
     assert wt.is_dir() and (wt / "app.py").is_file()
     assert _record(repo, "kpu005")["status"] == "kept"
 
@@ -223,6 +225,8 @@ def test_worktree_with_only_generated_caches_is_a_candidate_and_goes(flavour: st
     wt = _launch_in(flavour, repo, "gen001")
     (wt / "pkg" / "__pycache__").mkdir(parents=True)
     (wt / "pkg" / "__pycache__" / "m.cpython-312.pyc").write_bytes(b"\0")
+    (wt / "café" / "__pycache__").mkdir(parents=True)  # git quotes this path by default
+    (wt / "café" / "__pycache__" / "m.pyc").write_bytes(b"\0")
     (wt / "loose.pyc").write_bytes(b"\0")
     (wt / "node_modules" / "x").mkdir(parents=True)
     (wt / "node_modules" / "x" / "i.js").write_text("1\n", encoding="utf-8")
@@ -656,11 +660,11 @@ def test_windows_orphaned_created_worktree_goes_once_windows_lets_it_go(
 def test_windows_orphaned_created_worktree_in_use_is_kept_whole(flavour: str, tmp_path: Path) -> None:
     repo = _committed_repo(tmp_path / "proj")
     wt, _ = _orphan(flavour, repo, tmp_path, "org009")
-    wt.parent.chmod(0o555)
+    lanes = _readonly(wt.parent)
     try:
         _win_session(flavour, _windows_hooks(flavour, tmp_path), repo, "s2")
     finally:
-        wt.parent.chmod(0o755)
+        lanes.chmod(0o755)
     assert (wt / "app.py").is_file() and _registered(repo, wt)
     assert _record(repo, "org009")["status"] == "created"
     row = _sweep_rows(repo)[-1]

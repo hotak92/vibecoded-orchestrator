@@ -1,0 +1,50 @@
+{
+ "kimi": {
+  "model": "k3.1-pro",
+  "role": "assistant",
+  "type": "message",
+  "content": [
+   {
+    "type": "thinking",
+    "thinking": "I need respond with 1-2 sentence summary of note. Should comply concise specific factual no filler preamble. \"A circuit breaker temporarily stops requests to a failing backend during a cooldown period, then resumes calls to test whether it has recovered.\" That's one sentence. Perhaps distinguish half-open trial? Note says tries it again. Fine. Ensure no unnecessary."
+   },
+   {
+    "type": "text",
+    "text": "A circuit breaker stops requests to a failing backend for a cooldown period, then retries it to check whether it has recovered."
+   }
+  ],
+  "stop_reason": "end_turn",
+  "usage": {
+   "input_tokens": 156,
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0,
+   "output_tokens": 110,
+   "output_tokens_details": {
+    "thinking_tokens": 71
+   },
+   "service_tier": "standard",
+   "inference_geo": "not_available"
+  }
+ },
+ "zai": {
+  "model": "glm-5.4",
+  "role": "assistant",
+  "type": "message",
+  "content": [
+   {
+    "type": "text",
+    "text": "The note describes a circuit breaker pattern: calls to a failing backend are halted for a cooldown period, after which a retry attempt is made to test if the backend has recovered."
+   }
+  ],
+  "stop_reason": "end_turn",
+  "usage": {
+   "input_tokens": 73,
+   "output_tokens": 37,
+   "cache_read_input_tokens": 0,
+   "server_tool_use": {
+    "web_search_requests": 0
+   },
+   "service_tier": "standard"
+  }
+ }
+}

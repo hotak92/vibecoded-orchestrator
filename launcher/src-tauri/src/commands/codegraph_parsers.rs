@@ -112,9 +112,9 @@ pub fn cli_args(sub: &str, parsers: &[String], projects: &[String]) -> Vec<Strin
     out
 }
 
-fn module_command(python: &Path, sandboxed: bool) -> Command {
+fn module_command(python: &Path, module: &str, sandboxed: bool) -> Command {
     let mut cmd = Command::new(python).silent();
-    cmd.arg("-m").arg(MODULE);
+    cmd.arg("-m").arg(module);
     if sandboxed {
         crate::services::vco_lib_bridge::reinject_minimal_env(&mut cmd);
     }
@@ -124,26 +124,33 @@ fn module_command(python: &Path, sandboxed: bool) -> Command {
     cmd
 }
 
-fn run_json(
+/// Run `python -m <module> <args>` and parse its one-JSON-object stdout.
+pub(crate) fn run_json(
+    module: &str,
     args: &[String],
     sandboxed: bool,
     timeout: Duration,
 ) -> Result<serde_json::Value, String> {
     let python = python_or_err()?;
-    let mut cmd = module_command(&python, sandboxed);
+    let mut cmd = module_command(&python, module, sandboxed);
     cmd.args(args);
-    let (code, stdout, stderr) = run_to_completion_within(cmd, MODULE, timeout)?;
-    parse_last_json(code, &stdout, &stderr)
+    let (code, stdout, stderr) = run_to_completion_within(cmd, module, timeout)?;
+    parse_last_json(module, code, &stdout, &stderr)
 }
 
 /// The helper's answer is the LAST stdout line, one JSON object — the same
 /// rule for the plain and the streaming run.
-fn parse_last_json(code: i32, stdout: &str, stderr: &str) -> Result<serde_json::Value, String> {
+fn parse_last_json(
+    module: &str,
+    code: i32,
+    stdout: &str,
+    stderr: &str,
+) -> Result<serde_json::Value, String> {
     let last = stdout.trim().lines().last().unwrap_or("").to_string();
     serde_json::from_str::<serde_json::Value>(&last).map_err(|e| {
         format!(
             "{} exited {} and did not return JSON ({}): {}",
-            MODULE,
+            module,
             code,
             e,
             without_progress_lines(stderr).trim()
@@ -257,7 +264,7 @@ fn run_json_reporting(
     on_progress: impl Fn(&InstallProgress) + Send + 'static,
 ) -> Result<serde_json::Value, String> {
     let python = python_or_err()?;
-    let mut cmd = module_command(&python, false);
+    let mut cmd = module_command(&python, MODULE, false);
     cmd.args(args);
     let mut feed = InstallProgressFeed::default();
     let out = vct_launcher_core::process::output_bounded_tapped(
@@ -272,6 +279,7 @@ fn run_json_reporting(
     )
     .map_err(|e| format!("{}: {}", MODULE, e))?;
     parse_last_json(
+        MODULE,
         out.status.code().unwrap_or(-1),
         &String::from_utf8_lossy(&out.stdout),
         &String::from_utf8_lossy(&out.stderr),
@@ -301,9 +309,10 @@ pub async fn codegraph_parser_offers(
         return Ok(ParserOfferReport::default());
     }
     let args = cli_args("offer", &[], &project_paths);
-    let value = tauri::async_runtime::spawn_blocking(move || run_json(&args, true, OFFER_TIMEOUT))
-        .await
-        .map_err(|e| format!("parser offer task failed: {}", e))??;
+    let value =
+        tauri::async_runtime::spawn_blocking(move || run_json(MODULE, &args, true, OFFER_TIMEOUT))
+            .await
+            .map_err(|e| format!("parser offer task failed: {}", e))??;
     serde_json::from_value::<ParserOfferReport>(value)
         .map_err(|e| format!("unexpected codegraph_parsers offer payload: {}", e))
 }
@@ -318,7 +327,7 @@ pub async fn codegraph_parsers_decline(
         return Ok(());
     }
     let args = cli_args("decline", &parsers, &project_paths);
-    tauri::async_runtime::spawn_blocking(move || run_json(&args, true, DECLINE_TIMEOUT))
+    tauri::async_runtime::spawn_blocking(move || run_json(MODULE, &args, true, DECLINE_TIMEOUT))
         .await
         .map_err(|e| format!("parser decline task failed: {}", e))??;
     Ok(())
@@ -464,10 +473,11 @@ mod tests {
     #[test]
     fn progress_lines_do_not_break_the_final_json_or_pollute_the_error() {
         let stderr = "VCO-PROGRESS step Installing\nreal problem\nVCO-PROGRESS line x\n";
-        let v = parse_last_json(0, "noise\n{\"ok\":true}\n", stderr).expect("json");
+        let v = parse_last_json(MODULE, 0, "noise\n{\"ok\":true}\n", stderr).expect("json");
         assert_eq!(v["ok"], true);
-        let e = parse_last_json(1, "not json", stderr).expect_err("no json");
+        let e = parse_last_json(MODULE, 1, "not json", stderr).expect_err("no json");
         assert!(e.contains("real problem"));
+        assert!(e.starts_with(MODULE), "names the module that ran: {e}");
         assert!(!e.contains("VCO-PROGRESS"));
     }
 

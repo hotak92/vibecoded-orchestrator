@@ -973,7 +973,7 @@ def test_r15_in_project_symlink_to_a_huge_target_backs_up_link_text_only(repo):
         backed = [p for p in (repo / ".claude/backups").rglob("*") if p.is_file()]
         assert all(p.stat().st_size < 4096 for p in backed), backed
         assert any(p.name == "notes-link.md.symlink" for p in backed)
-        assert (res.backup_dir / "notes-link.md.symlink").read_text() == str(big)
+        assert (res.backup_dir / "notes-link.md.symlink").read_text() == os.readlink(link)
     finally:
         snap.cleanup()
 
@@ -1448,7 +1448,9 @@ def _git_env(repo: Path, env: dict, *args: str) -> str:
                      capture_output=True, text=True).stdout
 
 
-@pytest.mark.parametrize("sibling", ["sh", "ps1"])
+@pytest.mark.parametrize("sibling", [pytest.param("sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")), "ps1"])
 def test_hook_end_to_end_commits_only_the_reviewer_node(tmp_path, sibling):
     import stat
     import time

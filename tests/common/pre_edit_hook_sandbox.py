@@ -16,7 +16,7 @@ without touching the real project tree:
       templates/hooks/pre-edit-context-inject.sh   (the REAL hook under test)
       templates/hooks/_lib/…                       (REAL helpers + minimal stubs)
       claude_mcp_servers/scripts/rl_kg_search.py   (STUB producer)
-      .claude/scripts/code-graph-query             (STUB producer)
+      templates/scripts/query_code_graph.py        (STUB producer)
       .claude/state/                               (per-session stores + caches)
       .venv/bin/python -> system python3
 
@@ -113,6 +113,7 @@ def build_sandbox(tmp_path: Path) -> dict:
         "state_dir": install_root / ".claude" / "state",
         "scripts_dir": install_root / "claude_mcp_servers" / "scripts",
         "cg_dir": install_root / ".claude" / "scripts",
+        "cg_module_dir": install_root / "templates" / "scripts",
     }
 
 
@@ -128,7 +129,8 @@ def write_stub_producers(env: dict, kg_lines: list, code_lines: list) -> None:
     shim) and calls ``main()``, so both stubs are Python MODULES accepting the
     router's argv (KG: ``query --limit N --hook-format --injection-profile P
     --task-type T [--transcript …]``; CG: ``structure callers <sym>
-    --hook-format [--source-file …] [--exclude-file …] [--indexed-revision]``).
+    --hook-format [--source-file …] [--exclude-file …] [--indexed-revision]
+    --with-symbols <a,b>``).
     Each stub appends its pinned argv to its marker file (``VCO_TEST_KG_MARKER``
     / ``VCO_TEST_CG_MARKER``) so tests can prove WHICH path ran and how often.
     The legacy bash ``code-graph-query`` CLI stub is kept for suites that still
@@ -161,11 +163,15 @@ def write_stub_producers(env: dict, kg_lines: list, code_lines: list) -> None:
     # (v0.2.101 wave-2 SF-2: the legacy bash `code-graph-query` CLI stub was
     # retired with codegraph_query_block — nothing spawns the CLI wrapper any
     # more; the router loads the MODULE below.)
-    # The router loads `query_code_graph.py` as a MODULE from the project's
-    # .claude/scripts (mirroring the real installed layout). REMAINDER
-    # capture records the router's PINNED argv (not sys.argv).
+    # The router loads `query_code_graph.py` as a MODULE from ITS OWN
+    # checkout's templates/scripts (v0.2.113: a project's copy is as old as
+    # its last bundle update). REMAINDER capture records the router's PINNED
+    # argv (not sys.argv). The project's copy must never be loaded.
     cg_py_lines = "\n        ".join(f"print({line!r})" for line in code_lines) or "pass"
     (env["cg_dir"] / "query_code_graph.py").write_text(
+        "raise SystemExit('the router loaded the project copy')\n", encoding="utf-8")
+    env["cg_module_dir"].mkdir(parents=True, exist_ok=True)
+    (env["cg_module_dir"] / "query_code_graph.py").write_text(
         "import argparse, json, os\n"
         "def main():\n"
         "    ap = argparse.ArgumentParser(add_help=False)\n"

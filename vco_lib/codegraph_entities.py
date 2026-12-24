@@ -101,6 +101,11 @@ class CodeEntity:
     # function → ``function_body``. Emitted only when not None.
     body: Optional[str] = None
 
+    # v0.2.113: the type a function belongs to when no entity of the file
+    # encloses it (Rust ``impl``, Go receiver). Never stored: it only names
+    # same-named twins (``codegraph_guards.file_entity_identities``).
+    owner: Optional[str] = None
+
     # Per-kind oddities that do not warrant a named field (see module docstring
     # inventory). Merged verbatim into properties.
     extras: Dict[str, Any] = field(default_factory=dict)
@@ -299,6 +304,10 @@ class FileExtraction:
     interactions: List[InteractionGroup] = field(default_factory=list)
     imports: List[str] = field(default_factory=list)
     stats: Dict[str, int] = field(default_factory=dict)
+    #: v0.2.113: how many Python functions of the file are nested or
+    #: conditional — rows a graph built before that release lacks
+    #: (``codegraph_extractor_generation.extraction_gains``).
+    nested_functions: int = 0
     #: v0.2.105: the walked source root and the file's text, stamped by the
     #: shared shim (``_shared.run_pure_extractor``) for the writer's config
     #: links (:func:`vco_lib.codegraph_config_refs.link_groups`) — the root

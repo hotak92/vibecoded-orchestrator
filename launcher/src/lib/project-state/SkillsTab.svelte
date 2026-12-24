@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import type { ProjectSkill } from '$lib/types/project-state';
   import Dropdown from '$lib/components/Dropdown.svelte';
@@ -17,6 +18,7 @@
 
   let skills = $state<ProjectSkill[]>([]);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   let showAdd = $state(false);
   let newName = $state('');
   let newSource = $state<'bundled' | 'user' | 'paid-module' | 'project'>('user');
@@ -24,9 +26,10 @@
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
       skills = await invoke<ProjectSkill[]>('list_project_skills', { projectId });
-    } catch (e) { toast.error(e); }
+    } catch (e) { loadError = e; }
     finally { loading = false; }
   }
 
@@ -132,6 +135,8 @@
 
   {#if loading}
     <p class="ps-empty">Loading…</p>
+  {:else if loadError !== null}
+    <LoadError what="this project's skills" message={loadError} onRetry={() => void load()} />
   {:else if skills.length === 0}
     <div class="ps-empty-state">
       <p class="ps-empty">No skills registered.</p>

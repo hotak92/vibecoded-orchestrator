@@ -337,7 +337,10 @@ def user_kept_keys(
 ) -> dict[str, str]:
     """``{key: value}`` of the ``owned`` keys in ``settings.local.json`` whose
     value is the USER's: a string that is neither ``projected[key]`` nor a
-    value VCO is known to have written (:func:`_vco_evidence`). Read-only."""
+    value VCO is known to have written (:func:`_vco_evidence`), where
+    ``localhost`` and 127.0.0.1 are one address. Read-only."""
+    from vco_lib.loopback_address import same_service_address
+
     local = _local_env(folder)
     owned = [k for k in owned if isinstance(local.get(k), str)]
     if not owned:
@@ -345,7 +348,8 @@ def user_kept_keys(
     evidence = _vco_evidence(folder, owned)
     return {
         k: local[k] for k in owned
-        if local[k] != projected.get(k) and local[k] not in evidence[k]
+        if not any(same_service_address(local[k], ours)
+                   for ours in (projected.get(k), *evidence[k]))
     }
 
 
@@ -453,6 +457,7 @@ def move_machine_env_out_of_settings(
     from vco_lib import config_projection as cp
     from vco_lib.claude_settings_env import SETTINGS_ENV_FILES
     from vco_lib.jsonc_edit import load_object
+    from vco_lib.loopback_address import same_service_address
 
     folder = Path(folder)
     machine = {k: v for k, v in expected.items() if is_machine_env_key(k)}
@@ -465,7 +470,7 @@ def move_machine_env_out_of_settings(
     env = loaded[0].get("env") if loaded is not None else None
     if not isinstance(env, dict):
         return []
-    present = {k: v for k, v in machine.items() if env.get(k) == v}
+    present = {k: v for k, v in machine.items() if same_service_address(env.get(k), v)}
     if not present:
         return []
     state, git_error = layer_probe(folder)

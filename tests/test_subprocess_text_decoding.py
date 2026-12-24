@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from tests.common.child_env import child_env
 from vco_lib import console_text
 
 REPO = Path(__file__).resolve().parents[1]
@@ -63,12 +65,16 @@ def test_shared_kwargs_replace_a_non_utf8_third_party_byte() -> None:
     assert proc.stdout == "tool output: �"
 
 
-def test_bare_text_mode_still_demonstrates_the_cp1252_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp1252")
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_bare_text_mode_still_demonstrates_the_cp1252_failure() -> None:
+    """POSIX raises. Windows reads the pipe on a thread, so the error ends that
+    thread and the caller gets no output at all: worse, and silent."""
+    payload = "✓ → ⚠ Ѝ".encode("utf-8")
+    if sys.platform == "win32":
+        assert not _run_with_payload(payload, text=True, encoding="cp1252").stdout
+        return
     with pytest.raises(UnicodeDecodeError):
-        _run_with_payload("✓ → ⚠ Ѝ".encode("utf-8"), text=True)
+        _run_with_payload(payload, text=True, encoding="cp1252")
 
 
 def _function_names(function: ast.expr) -> set[str]:
@@ -107,7 +113,20 @@ def _uses_shared_kwargs(call: ast.Call) -> bool:
     )
 
 
-def _has_safe_decoding(call: ast.Call) -> bool:
+#: Windows system tools that write a pipe in the OEM code page.
+_OEM_READERS = {"claude_mcp_servers/model_router/fileperms.py"}
+
+
+def _shipped_python() -> list[Path]:
+    """install.py, vco_lib and every other Python file VCO ships or runs."""
+    roots = ("vco_lib", "templates", "claude_mcp_servers", "VCThelpers", "scripts",
+             "migrations", ".github/scripts")
+    return [REPO / "install.py",
+            *sorted(p for root in roots for p in (REPO / root).rglob("*.py")
+                    if ".venv" not in p.parts)]
+
+
+def _has_safe_decoding(call: ast.Call, *, oem: bool = False) -> bool:
     """The explicit ``encoding="utf-8"`` + ``errors="replace"`` pair, as
     literals on the call. (A call through ``**subprocess_text_kwargs()``
     carries no text-mode literal at all, so it never needs this.)"""
@@ -116,7 +135,7 @@ def _has_safe_decoding(call: ast.Call) -> bool:
     errors = keywords.get("errors")
     return bool(
         isinstance(encoding, ast.Constant)
-        and encoding.value == "utf-8"
+        and encoding.value == ("oem" if oem else "utf-8")
         and isinstance(errors, ast.Constant)
         and errors.value == "replace"
     )
@@ -169,8 +188,8 @@ def test_the_native_server_runner_still_runs_a_command() -> None:
     assert output == "ok"
 
 
-def test_install_and_vco_lib_have_no_locale_decoded_subprocess_reads() -> None:
-    """Any call in install.py / vco_lib carrying a literal text-mode keyword
+def test_shipped_python_has_no_locale_decoded_subprocess_reads() -> None:
+    """Any call in :func:`_shipped_python` carrying a literal text-mode keyword
     must carry the explicit UTF-8/replace pair, WHATEVER it is called
     through: ``subprocess.run(...)``, ``_run(...)``, ``alias = Popen`` —
     the callee's name proves nothing, the keyword does.
@@ -187,16 +206,38 @@ def test_install_and_vco_lib_have_no_locale_decoded_subprocess_reads() -> None:
     positive.
     """
     offenders: list[str] = []
-    for path in [REPO / "install.py", *sorted((REPO / "vco_lib").rglob("*.py"))]:
+    for path in _shipped_python():
+        rel = path.relative_to(REPO).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.Call)
                 and _is_text_mode(node)
-                and not _has_safe_decoding(node)
+                and not _has_safe_decoding(node, oem=rel in _OEM_READERS)
             ):
-                offenders.append(f"{path.relative_to(REPO)}:{node.lineno}")
+                offenders.append(f"{rel}:{node.lineno}")
+            # `kwargs = {"text": True, ...}` splatted into a call later.
+            if isinstance(node, ast.Dict):
+                keys = {k.value: v for k, v in zip(node.keys, node.values)
+                        if isinstance(k, ast.Constant)}
+                text = keys.get("text")
+                if (isinstance(text, ast.Constant) and text.value is True
+                        and "encoding" not in keys):
+                    offenders.append(f"{rel}:{node.lineno}")
     assert not offenders, (
         "text-mode subprocess reads must use console_text.subprocess_text_kwargs() "
         f"or explicit UTF-8/replace: {offenders}"
     )
+
+
+def test_a_python_child_under_minus_I_answers_in_utf8() -> None:
+    """The resume check's probes run ``python -I``, which ignores
+    ``PYTHONUTF8``; their stdout is a path. The C locale stands in for a
+    Windows ANSI code page: without the flag the child cannot write ``é``."""
+    env = child_env() if sys.platform == "win32" else child_env(
+        {"PATH": "", "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"})
+    code = "import sys; print(sys.stdout.encoding, 'caf\\xe9')"
+    proc = subprocess.run([sys.executable, "-I", *console_text.UTF8_PYTHON_FLAGS, "-c", code],
+                          capture_output=True, env=env, timeout=60,
+                          **console_text.subprocess_text_kwargs())
+    assert proc.stdout.strip() == "utf-8 caf\u00e9", proc.stderr

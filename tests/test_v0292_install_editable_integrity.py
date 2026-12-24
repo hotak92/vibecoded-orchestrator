@@ -35,6 +35,7 @@ real pip and is skip-gated accordingly.
 """
 from __future__ import annotations
 
+import os
 import ast
 import json
 import sys
@@ -165,8 +166,8 @@ class DirectUrlTests(unittest.TestCase):
             self.assertEqual(parse_direct_url(payload), (None, ""))
 
     def test_file_url_to_path(self):
-        self.assertEqual(file_url_to_path("file:///opt/vco"), "/opt/vco")
-        self.assertEqual(file_url_to_path("file:///opt/my%20vco"), "/opt/my vco")
+        self.assertEqual(file_url_to_path("file:///opt/vco"), os.path.normpath("/opt/vco"))
+        self.assertEqual(file_url_to_path("file:///opt/my%20vco"), os.path.normpath("/opt/my vco"))
         self.assertEqual(file_url_to_path("git+https://example/x"), "")
         self.assertEqual(file_url_to_path(None), "")
 
@@ -230,7 +231,7 @@ class ShadowRepairPlanTests(unittest.TestCase):
         """ACT: every gate satisfied -> remove, and name the exact path."""
         should, reason, target = shadow_repair_plan(**_editable_gate_kwargs())
         self.assertTrue(should)
-        self.assertEqual(target, f"{SITE}/{VCO_PACKAGE_NAME}")
+        self.assertEqual(target, os.path.join(SITE, VCO_PACKAGE_NAME))
         self.assertIn(VCO_DISTRIBUTION_NAME, reason)
 
     def test_leave_alone_healthy_install(self):
@@ -496,7 +497,7 @@ class RepairOrchestrationTests(unittest.TestCase):
                 remove=removals,
             )
         self.assertEqual(result["action"], "removed")
-        self.assertEqual(removals.calls, [f"{SITE}/{VCO_PACKAGE_NAME}"])
+        self.assertEqual(removals.calls, [os.path.join(SITE, VCO_PACKAGE_NAME)])
         self.assertEqual(result["verified_state"], ORIGIN_CHECKOUT)
         self.assertEqual(seen["n"], 2, "must re-measure after removing")
 

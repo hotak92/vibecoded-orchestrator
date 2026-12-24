@@ -73,7 +73,7 @@ OPENAI_API_KEY = resolve_openai_api_key()
 # Ollama-compatible endpoint) — through the ONE client resolver
 # (``vco_lib.code_embed_image.service_base_url``, v0.2.97 lane Y): explicit →
 # ``CODE_EMBED_SERVICE_URL`` → ``CODE_EMBED_URL`` (the client alias) →
-# ``http://localhost:<CODE_EMBED_PORT|11440>``. This was a fourth inline copy
+# ``http://127.0.0.1:<CODE_EMBED_PORT|11440>``. This was a fourth inline copy
 # that ignored both the alias and ``CODE_EMBED_PORT``, so a service moved with
 # either knob was probed at the compiled default.
 from vco_lib.code_embed_image import service_base_url  # noqa: E402
@@ -588,11 +588,10 @@ def _container_model_name(url: str) -> "str | None":
     """The model the code_embed container reports on ``/health`` (None when
     it does not answer). Soft-fails to None."""
     try:
-        import requests
-
         from vco_lib.embedding_providers.codeembed import CodeEmbedAdapter
+        from vco_lib.service_probe_http import service_session
 
-        with requests.Session() as session:
+        with service_session() as session:
             return CodeEmbedAdapter(url, session, timeout=5.0).model_name
     except Exception:  # noqa: BLE001
         return None

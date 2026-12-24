@@ -3,7 +3,8 @@
   // (2026-12-04): headline numbers, then Apps / Messages / Data catalog side
   // by side at the same height. Empty columns say what to do.
   import { onMount } from 'svelte';
-  import { safeInvoke, invoke, isTauriRuntime } from '$lib/tauri';
+  import { invoke, isTauriRuntime } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { selectedProject } from '$lib/stores/projects';
   import { toast } from '$lib/stores/toast';
   import Toast from '$lib/components/Toast.svelte';
@@ -22,26 +23,26 @@
   let messages = $state<any[]>([]);
   let loaded = $state(false);
   let loading = $state(false);
+  let loadError = $state<unknown>(null);
 
   const inTauri = isTauriRuntime();
 
   async function load() {
     if (!inTauri) return; // Browser mode: render placeholder, no toast spam.
     loading = true;
+    loadError = null;
     try {
-      info = await safeInvoke<{ port: number; reachable: boolean }>('hub_info');
+      info = await invoke<{ port: number; reachable: boolean }>('hub_info');
+      const [a, c] = await Promise.all([
+        invoke<any>('hub_list_apps'),
+        invoke<any>('hub_data_catalog'),
+      ]);
+      apps = Array.isArray(a) ? a : (a?.apps ?? []);
+      catalog = Array.isArray(c) ? c : (c?.entries ?? []);
+      loaded = true;
     } catch (e) {
-      toast.error(e);
+      loadError = e;
     }
-    try {
-      const result = await safeInvoke<any>('hub_list_apps');
-      apps = Array.isArray(result) ? result : (result?.apps ?? []);
-    } catch (e) { console.warn(e); }
-    try {
-      const result = await safeInvoke<any>('hub_data_catalog');
-      catalog = Array.isArray(result) ? result : (result?.entries ?? []);
-    } catch (e) { console.warn(e); }
-    loaded = true;
     loading = false;
   }
 
@@ -85,6 +86,9 @@
     </p>
   {:else if !project}
     <NoProjectBanner section="the Orchestrator Hub" />
+  {/if}
+  {#if loadError !== null}
+    <LoadError what="the hub's data" message={loadError} busy={loading} onRetry={() => void load()} />
   {/if}
 
   <StatRow {stats} />

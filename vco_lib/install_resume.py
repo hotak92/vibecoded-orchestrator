@@ -60,6 +60,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
+from vco_lib.console_text import UTF8_PYTHON_FLAGS as _UTF8
 from vco_lib.console_text import subprocess_text_kwargs as _text_kwargs
 
 #: A session older than this is not resumed (the pre-existing 24 h rule).
@@ -380,10 +381,10 @@ def deps_verifier(root: Path, venv_python: Path, *, dev: bool,
         py = str(venv_python)
         with tempfile.TemporaryDirectory(prefix="vco-resume-probe-") as cwd:
             probes: "tuple[tuple[list, str, Optional[Callable[[str], tuple[bool, str]]]], ...]" = (
-                ([py, "-I", "-m", "pip", "check"], "`pip check`", None),
-                ([py, "-I", "-c", _EDITABLE_PROBE], "the vco_lib editable-import probe",
+                ([py, "-I", *_UTF8, "-m", "pip", "check"], "`pip check`", None),
+                ([py, "-I", *_UTF8, "-c", _EDITABLE_PROBE], "the vco_lib editable-import probe",
                  lambda out: vco_lib_resolution_verdict(out, root)),
-                ([py, "-I", "-c", weaviate_mcp_probe], "the weaviate_mcp import probe", None),
+                ([py, "-I", *_UTF8, "-c", weaviate_mcp_probe], "the weaviate_mcp import probe", None),
             )
             for argv, what, judge in probes:
                 ok, why, stdout = _ok(argv, what, cwd)

@@ -28,12 +28,14 @@ ENDPOINT_DOWN_TTL_S = 30.0
 def endpoint_identity(base_url: str = "") -> str:
     """``host:port`` of the endpoint. Empty ``base_url`` resolves exactly as
     the hook's client does (``kg_query_core``: ``WEAVIATE_URL``, else
-    ``localhost:$WEAVIATE_PORT``, else 8081), so the router's check and the
-    client's mark name the same marker."""
+    ``127.0.0.1:$WEAVIATE_PORT``, else 8081), so the router's check and the
+    client's mark name the same marker. ``localhost`` in either (settings
+    written before v0.2.113 say it) is the same endpoint."""
     url = (base_url or (os.environ.get("WEAVIATE_URL") or "").strip()
-           or f"http://localhost:{(os.environ.get('WEAVIATE_PORT') or '').strip() or 8081}")
+           or f"http://127.0.0.1:{(os.environ.get('WEAVIATE_PORT') or '').strip() or 8081}")
     rest = url.replace("http://", "").replace("https://", "").rstrip("/")
     host = rest.split(":")[0].split("/")[0]
+    host = "127.0.0.1" if host.lower() == "localhost" else host
     port = rest.split(":")[-1].split("/")[0] if ":" in rest else "8081"
     return f"{host}:{port}"
 

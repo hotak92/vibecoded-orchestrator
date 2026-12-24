@@ -417,12 +417,9 @@ async fn start_container_with_gpu_mode_reporting(
                 tracing::error!(
                     module_id = %manifest.id,
                     error = %e,
-                    "[module_service] bundled image rebuild for start failed"
+                    "[module_service] bundled image not ready for start"
                 );
-                return Err(format!(
-                    "module {}: the bundled image is missing and could not be rebuilt: {}",
-                    manifest.id, e
-                ));
+                return Err(format!("module {}: {}", manifest.id, e));
             }
         }
     }
@@ -1360,7 +1357,7 @@ pub(crate) async fn auto_migrate_per_project_to_global_with(
                         module_id,
                         e
                     );
-                    let _ = db.set_global_module_last_error(&module_id, Some(&e));
+                    let _ = db.set_global_module_last_error(&module_id, &e);
                 }
             }
         }
@@ -2247,36 +2244,59 @@ pub async fn apply_weights_update(
 /// Creating it writes `<vct_root_dir>/<module_id>.finetuning`; dropping it
 /// removes the file. Because it's dropped on EVERY exit path of
 /// `run_finetune_then_rotate_async` (early `?`, normal return, panic-unwind),
-/// the sentinel can never be orphaned by this task — the one residual case is
-/// a hard process crash, for which the hub's resume sweep treats a sentinel
+/// the sentinel can never be orphaned by this task. A job still training when
+/// the task stops watching it keeps its file ([`Self::leave_to_the_hub`]); it
+/// names the job, so the hub can ask the container whether it is over. For a
+/// hard process crash the hub's resume sweep treats a sentinel
 /// with no running container as stale (see the hub-side guard). The file's
 /// presence tells the hub's resume sweep "don't recreate the global container
 /// right now — a training job is using it."
 struct FinetuneSentinel {
     path: std::path::PathBuf,
+    keep: bool,
 }
 
 impl FinetuneSentinel {
     fn create(module_id: &str) -> Self {
-        let path = vct_launcher_core::paths::finetune_sentinel_path(module_id);
+        let sentinel = Self {
+            path: vct_launcher_core::paths::finetune_sentinel_path(module_id),
+            keep: false,
+        };
+        // No job yet; [`Self::name_job`] follows.
+        sentinel.write("1");
+        sentinel
+    }
+
+    fn write(&self, content: &str) {
         // Best-effort: a failed write just means the hub MIGHT recreate the
         // container mid-job (the old behavior); the poller still treats the
         // resulting job-loss as failure, so we never report false success.
-        if let Err(e) = std::fs::write(&path, b"1") {
+        if let Err(e) = std::fs::write(&self.path, content) {
             tracing::error!(
                 "[module_service] could not write finetune sentinel {:?}: {} \
                  (hub may recreate the container mid-job)",
-                path,
+                self.path,
                 e
             );
         }
-        Self { path }
+    }
+
+    /// Record which job the container is training.
+    fn name_job(&self, job_id: &str) {
+        self.write(job_id);
+    }
+
+    /// The job outlives this watcher: its file stays.
+    fn leave_to_the_hub(&mut self) {
+        self.keep = true;
     }
 }
 
 impl Drop for FinetuneSentinel {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if !self.keep {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -2355,7 +2375,7 @@ async fn run_finetune_then_rotate_async(
     // on Drop — covering EVERY exit path (early `?`, panic-unwind, normal
     // return). Only meaningful for a global install (the recreate-on-running
     // self-heal only applies to global rows), but harmless to write either way.
-    let _finetune_sentinel = FinetuneSentinel::create(RL_RERANKER_MODULE_ID);
+    let mut finetune_sentinel = FinetuneSentinel::create(RL_RERANKER_MODULE_ID);
 
     let _ = app.emit(
         "module://finetune-progress",
@@ -2425,6 +2445,9 @@ async fn run_finetune_then_rotate_async(
                     .get("job_id")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
+            }
+            if let Some(ref jid) = job_id {
+                finetune_sentinel.name_job(jid);
             }
 
             // Poll /finetune_status. Hard cap: 60 attempts × 5s = 5 min.
@@ -2530,6 +2553,10 @@ async fn run_finetune_then_rotate_async(
         )),
         Err(e) => FtOutcome::Failed(format!("finetune unreachable: {}", e)),
     };
+
+    if outcome == FtOutcome::Inconclusive && job_id.is_some() {
+        finetune_sentinel.leave_to_the_hub();
+    }
 
     // Rotate unconditionally — see contract pin in fn doc: the user always
     // gets the new GLOBAL model; fine-tuning is a quality improvement layered
@@ -2732,9 +2759,9 @@ pub async fn get_rl_dashboard_state(
     // independent of the module install: event collection runs whether or
     // not the RL module is installed, so the "not installed" state must
     // still report the real corpus size.
-    let (recent_events_count, total_events_count) =
-        rl_event_counts(&db, &project_id, now_unix_ms());
     let events_by_embedding_source = rl_event_counts_by_source(&db, &project_id);
+    let (recent_events_count, total_events_count) =
+        rl_event_counts(&db, &project_id, now_unix_ms(), &events_by_embedding_source);
 
     let install = db.get_module_install(&project_id, RL_RERANKER_MODULE_ID)?;
     let install = match install {
@@ -2874,24 +2901,37 @@ fn now_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// `(events in the last 24h, all events)` for one project, counted from the
-/// `rl_events` table in launcher.db via `Db::count_rl_events` (the same
-/// accessor the hub's `GET /api/v1/rl/events/count` uses). The corpus moved
+/// `(events in the last 24h, all events)` for one project, from the
+/// `rl_events` table in launcher.db. The total is the sum of `by_source`
+/// ([`rl_event_counts_by_source`]), so a panel load walks the project's events
+/// once; the 24 h window is a short index range (`Db::count_rl_events`, the
+/// accessor the hub's `GET /api/v1/rl/events/count` uses).
+///
+/// Why the walk has no covering index: SQLite reads one table row per event
+/// for `embedding_source` / `event_type`. An index on `(project_id,
+/// embedding_source, event_type)` would avoid that, but building it on an
+/// existing database reads a leaf page per event (about 3 GB for 735 000
+/// events) while holding the only write lock, so every hook and MCP write
+/// would wait for minutes: not something to do at start-up, or behind the
+/// user's back. The walk runs on its own read-only connection instead, where
+/// it delays nobody but this one figure.
+/// The corpus moved
 /// from `~/.claude/retrieval_rl_data/rl_events_<slug>.jsonl` to that table in
 /// v0.2.47; this used to tail the JSONL, which nothing has written since, so
 /// the dashboard figure read 0 while events were being collected.
 ///
-/// Soft-fails to `(0, 0)` on a DB error: a dashboard counter must never
+/// Soft-fails to 0 on a DB error: a dashboard counter must never
 /// error the load. Saturates into `u32`.
-pub(crate) fn rl_event_counts(db: &Db, project_id: &str, now_ms: i64) -> (u32, u32) {
+pub(crate) fn rl_event_counts(
+    db: &Db,
+    project_id: &str,
+    now_ms: i64,
+    by_source: &[RlSourceEventCount],
+) -> (u32, u32) {
     let clamp = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
-    let total = match db.count_rl_events(Some(project_id), None, None, None) {
-        Ok(n) => n,
-        Err(e) => {
-            tracing::warn!("[rl-dashboard] count rl_events failed: {}", e);
-            return (0, 0);
-        }
-    };
+    let total = by_source
+        .iter()
+        .fold(0u32, |sum, s| sum.saturating_add(s.total));
     let recent = db
         .count_rl_events(
             Some(project_id),
@@ -2900,7 +2940,7 @@ pub(crate) fn rl_event_counts(db: &Db, project_id: &str, now_ms: i64) -> (u32, u
             None,
         )
         .unwrap_or(0);
-    (clamp(recent), clamp(total))
+    (clamp(recent), total)
 }
 
 /// W5R-13: one project's `rl_events` per `embedding_source`, folded from
@@ -3225,7 +3265,7 @@ where
                     );
                     // Mirror NEW-3.C: surface to last_error so the GUI
                     // can render a clear failure state. Soft-fail.
-                    let _ = db.set_global_module_last_error(&module_id, Some(&e));
+                    let _ = db.set_global_module_last_error(&module_id, &e);
                 }
             }
             Some(project_id) => {
@@ -5015,7 +5055,10 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(rl_event_counts(&db, &pid, now), (2, 3));
+        assert_eq!(
+            rl_event_counts(&db, &pid, now, &rl_event_counts_by_source(&db, &pid)),
+            (2, 3)
+        );
     }
 
     /// Another project's events, and events with no project, never count.
@@ -5036,7 +5079,10 @@ mod tests {
             "{}",
         )
         .unwrap();
-        assert_eq!(rl_event_counts(&db, &pid, 10), (0, 0));
+        assert_eq!(
+            rl_event_counts(&db, &pid, 10, &rl_event_counts_by_source(&db, &pid)),
+            (0, 0)
+        );
     }
 
     /// W5R-13: the corpus split by embedding source (qwen3 primary + arctic
@@ -6221,11 +6267,10 @@ mod tests {
             Ok(())
         }
 
-        async fn start_global(
-            &self,
-            manifest: &ModuleManifest,
-            _db: &Db,
-        ) -> Result<String, String> {
+        async fn start_global(&self, manifest: &ModuleManifest, db: &Db) -> Result<String, String> {
+            // The real start restarts a loopback-bound hub, which derives its
+            // bind from this state: the row must be live BEFORE the start.
+            assert!(db.has_live_global_module_install().unwrap());
             self.started.lock().unwrap().push(manifest.id.clone());
             Ok(format!("{}-recorded", manifest.id))
         }
@@ -6539,6 +6584,29 @@ mod tests {
     /// emits "finetune-failed" — a no-op/killed/failed/inconclusive fine-tune
     /// can NEVER masquerade as success. This is exactly what the pre-fix code
     /// got wrong (blanket "percent:100, Done").
+    /// The 5-minute watch ended while the job trains: the file stays and names
+    /// the job, so the hub does not re-create the container under it.
+    #[test]
+    fn the_finetune_sentinel_stays_only_for_a_job_that_outlives_the_watch() {
+        let dir = tempfile::tempdir().unwrap();
+        for keep in [false, true] {
+            let path = dir.path().join("m.finetuning");
+            let mut sentinel = FinetuneSentinel {
+                path: path.clone(),
+                keep: false,
+            };
+            sentinel.name_job("job-7");
+            if keep {
+                sentinel.leave_to_the_hub();
+            }
+            drop(sentinel);
+            assert_eq!(
+                std::fs::read_to_string(&path).ok().as_deref(),
+                keep.then_some("job-7")
+            );
+        }
+    }
+
     #[test]
     fn v0261_finetune_emit_decision_only_done_succeeds() {
         // Genuine success.

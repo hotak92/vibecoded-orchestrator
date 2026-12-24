@@ -282,7 +282,7 @@ class TestDeferralCommandIncludesProjectFolder(unittest.TestCase):
             self.assertTrue(deferred.is_file())
             content = deferred.read_text(encoding="utf-8")
             self.assertIn("--project-folder", content)
-            self.assertIn(str(folder), content)
+            self.assertIn(folder.as_posix(), content.replace("\\", "/"))
             self.assertNotIn(
                 "falls back to drop+re-embed", content,
                 "stale promise removed: the CLI now actually re-ingests",

@@ -6,7 +6,8 @@
   // this is it.
 
   import { onMount } from 'svelte';
-  import { safeInvoke, isTauriRuntime } from '$lib/tauri';
+  import { invoke, isTauriRuntime } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { selectedProject, projects } from '$lib/stores/projects';
   import Dropdown from '$lib/components/Dropdown.svelte';
   import {
@@ -71,7 +72,9 @@
       const [from, to] = rangeBounds(filterRange);
       const actor = filterActor.trim() || undefined;
       const search = filterText.trim() || undefined;
-      const result = await safeInvoke<AuditEvent[]>('list_audit_events', {
+      // Browser preview: the note above says it needs the app.
+      if (!inTauri) return;
+      events = await invoke<AuditEvent[]>('list_audit_events', {
         projectId: project_id,
         actor,
         sinceMs: from ?? undefined,
@@ -79,7 +82,6 @@
         search,
         limit: 5000,
       });
-      events = result ?? [];
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -388,11 +390,11 @@
   {/if}
 
   {#if error}
-    <p class="error">{error}</p>
+    <LoadError what="the audit log" message={error} busy={loading} onRetry={() => void load()} />
   {/if}
 
   {#if view === 'timeline'}
-    {#if !loading && filtered.length === 0}
+    {#if !loading && !error && filtered.length === 0}
       <p class="tl-empty">No audit events match the current filter.</p>
     {:else}
       <div class="tl">
@@ -449,7 +451,7 @@
             <td class="col-detail" title={e.detail}>{detailSummary(e.detail)}</td>
           </tr>
         {/each}
-        {#if !loading && filtered.length === 0}
+        {#if !loading && !error && filtered.length === 0}
           <tr>
             <td colspan={showModuleCol ? 6 : 5} class="empty">No audit events match the current filter.</td>
           </tr>

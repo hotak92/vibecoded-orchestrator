@@ -202,6 +202,10 @@ ADVERSARIAL: dict[str, list[str]] = {
 }
 
 
+#: The quadratic rules took 27 s and more; a slow CI machine needs 1.6 s now.
+_SLOW_S = 5.0
+
+
 @pytest.mark.parametrize("name", sorted(ADVERSARIAL))
 def test_rewritten_rule_is_fast_on_40k_repeats(name: str) -> None:
     """RED pre-fix: e.g. `curl x` x40k took 27 s, `pip install x` 84 s."""
@@ -212,7 +216,7 @@ def test_rewritten_rule_is_fast_on_40k_repeats(name: str) -> None:
             s = sep.join([tok] * 40000)
             t0 = time.monotonic()
             pat.search(s)
-            assert time.monotonic() - t0 < 1.5, (name, tok, sep)
+            assert time.monotonic() - t0 < _SLOW_S, (name, tok, sep)
 
 
 @pytest.mark.parametrize("tok", [
@@ -223,7 +227,7 @@ def test_check_command_is_fast_on_40k_repeats(tok: str) -> None:
     cmd = "; ".join([tok] * 40000)
     t0 = time.monotonic()
     bs.check_command(cmd)
-    assert time.monotonic() - t0 < 1.5, tok
+    assert time.monotonic() - t0 < _SLOW_S, tok
 
 
 @pytest.mark.parametrize("tok", ["invoke-expression x", "get-childitem x", "env: |", "remove-item x"])
@@ -231,7 +235,7 @@ def test_check_powershell_is_fast_on_40k_repeats(tok: str) -> None:
     cmd = "; ".join([tok] * 40000)
     t0 = time.monotonic()
     bs.check_powershell(cmd)
-    assert time.monotonic() - t0 < 1.5, tok
+    assert time.monotonic() - t0 < _SLOW_S, tok
 
 
 # --- the ps1 hook's raw net (.NET backtracks like Python `re`) ---------------
@@ -318,4 +322,4 @@ def test_ps1_raw_net_is_fast_on_40k_repeats(which: str) -> None:
         s = "; ".join([tok] * 40000)
         t0 = time.monotonic()
         new.search(s)
-        assert time.monotonic() - t0 < 1.5, (which, tok)
+        assert time.monotonic() - t0 < _SLOW_S, (which, tok)

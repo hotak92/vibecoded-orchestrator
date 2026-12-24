@@ -405,7 +405,9 @@ class Ps1HookWiringTests(_HookCase):
 
         env = self._env(FAKE_RESOLVE_SHELL=RESOLVE_SHELL_DOWN,
                         FAKE_RESOLVE_JSON=RESOLVE_JSON_DOWN,
-                        FAKE_ENGINE_STDERR=ENGINE_STDERR_TEXT)
+                        FAKE_ENGINE_STDERR=ENGINE_STDERR_TEXT,
+                        # The copied hooks are in no checkout; Windows needs its spawn helper.
+                        VCT_ORCHESTRATOR_ROOT=str(PROJECT_ROOT))
         proc = subprocess.run([PWSH, *PWSH_BASE_FLAGS, "-ExecutionPolicy", "Bypass",
                                "-File", str(hooks_dir / "ensure-containers.ps1")],
                               env=env, capture_output=True, text=True,

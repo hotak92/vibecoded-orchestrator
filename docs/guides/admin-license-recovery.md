@@ -181,7 +181,7 @@ this log to audit unexpected rebinds.
 - [`docs/license/MACHINE_BINDING.md`](../license/MACHINE_BINDING.md) —
   full hash algorithm, OS-specific source identifiers, what does and
   does not change the hash.
-- [`docs/license/USER_FLOW.md`](../license/USER_FLOW.md) — Pro-tier
+- [`docs/license/USER_FLOW.md`](../license/USER_FLOW.md) — license key
   activation flow (Lemon Squeezy slot-based, not admin-Vault).
 - [`launcher/supabase/functions/rebind-admin-token/index.ts`](../../launcher/supabase/functions/rebind-admin-token/index.ts) —
   edge function implementing the rebind RPC.

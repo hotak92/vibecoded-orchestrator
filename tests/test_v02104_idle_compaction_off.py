@@ -25,6 +25,10 @@ import pytest
 
 from vco_lib import bundle_settings_io, project_init
 
+#: On Windows a bundle run asks the CLI its version (the hooks' exec form needs
+#: 2.1.139 or newer).
+pytestmark = pytest.mark.usefixtures("fake_claude_cli")
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = {
     "linux": REPO_ROOT / "templates" / "settings.json.linux.template",

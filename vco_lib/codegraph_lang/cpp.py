@@ -32,9 +32,9 @@ from vco_lib.codegraph_defs import extract_definitions, note_path
 from vco_lib.codegraph_lang._shared import (
     _extract_balanced_block,
     _extract_external_calls,
-    blank_block_comments_preserving_lines,
     run_pure_extractor,
     skip_leading_whitespace,
+    strip_comments,
 )
 
 # ── v0.2.92 WP-5c: free functions (R25) ────────────────────────────────────
@@ -171,8 +171,7 @@ def extract_cpp_file(
     relative_path = file_path.relative_to(repo_root).as_posix()
 
     # Strip comments for pattern matching
-    content_clean = re.sub(r'//.*$', '', content, flags=re.MULTILINE)
-    content_clean = blank_block_comments_preserving_lines(content_clean)
+    content_clean = strip_comments(content, "cpp")
 
     # Includes
     includes = re.findall(r'#include\s*[<"]([^>"]+)[>"]', content)

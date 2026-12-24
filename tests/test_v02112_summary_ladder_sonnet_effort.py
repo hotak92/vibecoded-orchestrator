@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
-"""v0.2.112 — the summary ladder is Sonnet (medium) -> GLM-5.3-Flash
-(medium) -> DeepSeek V4.1 Flash (medium), then the local / OpenAI / API
-tiers unchanged (owner 2026-12-22).
+"""v0.2.112 — the summary ladder starts at Sonnet (medium); the cloud vendors
+after it (since 2026-12-23 the KG commit reviewer's rungs) are asked at medium
+too, then the local / OpenAI / API tiers unchanged.
 
 * the ``cli`` tier asks the headless ``claude -p`` for ONE model constant
   at ONE effort constant, in the availability probe AND the real call (a
@@ -134,10 +134,12 @@ class _FakeResponse:
 
 
 def _registry(monkeypatch, sb) -> None:
-    """A synthetic gateway registry: z.ai + QwenCloud rows, the gateway's own
-    cheap-rung model for z.ai, the ``SUMMARY_TIER_MODELS`` override for
-    QwenCloud (the same shape ``test_v02103``'s registry uses)."""
+    """A synthetic gateway registry: one row per cloud vendor."""
     rows = {
+        "kimi": SimpleNamespace(vendor_id="kimi", display_name="Kimi Code",
+                                display_suffix="",
+                                upstream="https://k.example",
+                                auth_header="x-api-key", auth_scheme=""),
         "zai": SimpleNamespace(vendor_id="zai", display_name="Z.ai",
                                display_suffix="",
                                upstream="https://z.example",
@@ -149,14 +151,13 @@ def _registry(monkeypatch, sb) -> None:
                                 auth_header="Authorization",
                                 auth_scheme="Bearer "),
     }
-    ladder = (SimpleNamespace(to_vendor_id="zai", to_model_id="glm-5.3-flash"),)
 
     class _Resolver:
         def resolve(self, vendor):
             return SimpleNamespace(key="k-TEST")
 
     monkeypatch.setattr(sb, "_load_gateway_registry", lambda: (
-        rows, ladder, "2023-06-01", _Resolver()))
+        rows, "2023-06-01", _Resolver()))
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -247,12 +248,13 @@ class TestCliTierSonnetAtMedium:
 # The cloud tiers — the effort is sent explicitly
 # ═══════════════════════════════════════════════════════════════════════════
 class TestCloudTiersCarryTheEffort:
-    @pytest.mark.parametrize("call, model", [
-        ("call_zai", "glm-5.3-flash"),
-        ("call_qwen", "deepseek-v4.1-flash-1214"),
+    @pytest.mark.parametrize("vendor, model", [
+        ("kimi", "k3.1-pro"),
+        ("zai", "glm-5.4"),
+        ("qwen", "deepseek-v4.1-flash-1214"),
     ])
     def test_the_payload_asks_for_medium_explicitly(
-            self, sb, monkeypatch, call, model):
+            self, sb, monkeypatch, vendor, model):
         _registry(monkeypatch, sb)
         seen: dict = {}
 
@@ -262,28 +264,23 @@ class TestCloudTiersCarryTheEffort:
                 {"content": [{"type": "text", "text": " A summary. "}]})
 
         monkeypatch.setattr(sb.urllib.request, "urlopen", _fake_urlopen)
-        assert getattr(sb, call)("summarise: foo()") == "A summary."
+        assert sb._call_vendor(vendor, "summarise: foo()") == "A summary."
         # What goes on the wire: the model ids are unchanged, the effort is
         # the one new key. No thinking block is added.
         assert seen["data"]["model"] == model
         assert seen["data"]["output_config"] == {"effort": "medium"}
-        assert seen["data"]["max_tokens"] == 350
+        assert seen["data"]["max_tokens"] == sb.VENDOR_MAX_TOKENS
         assert "thinking" not in seen["data"]
 
-    def test_what_is_really_served_is_the_vendors_documented_table(self):
-        """``medium`` is SENT on both routes. QwenCloud's own table maps it
-        to ``high`` on the DeepSeek family (a vendor-side collapse the
-        gateway records and never rewrites); z.ai serves ``medium`` as asked
-        on glm-5.3-flash (accepted live). This pins the table the send
-        relies on, so a change there is a visible decision."""
+    def test_no_rung_rejects_the_effort_sent(self, sb):
+        """``medium`` is SENT on every route: a (vendor, model) pair that
+        refuses it needs a row in the gateway's table, which the call applies."""
         from model_router.effort import EFFORT_POLICIES  # noqa: PLC0415
 
-        qwen = EFFORT_POLICIES[("qwen", "deepseek-v4.1-flash-1214")]
-        assert "medium" in qwen.accepted
-        assert qwen.translate == {}
-        assert qwen.collapses["medium"] == "high"
-        zai = EFFORT_POLICIES[("zai", "glm-5.3-flash")]
-        assert "medium" in zai.accepted and zai.translate == {}
+        for rung in sb.cloud_vendor_rungs().items():
+            policy = EFFORT_POLICIES.get(rung)
+            if policy is not None:
+                assert "medium" in policy.accepted | set(policy.translate), rung
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -297,8 +294,10 @@ class TestSidecarRecordsTheModel:
 
     def test_cloud_tier_models_come_from_the_one_table(self, sb, monkeypatch):
         _registry(monkeypatch, sb)
-        assert sb.tier_model("zai") == "glm-5.3-flash"
-        assert sb.tier_model("qwen") == sb.SUMMARY_TIER_MODELS["qwen"]
+        from vco_lib.kg_reviewer_model import gateway_rung_models
+
+        for vendor, model in gateway_rung_models():
+            assert sb.tier_model(vendor) == model
 
     @pytest.mark.parametrize("extra", [
         {},                        # written before v0.2.112: backend only
@@ -386,7 +385,9 @@ class TestSidecarRecordsTheModel:
 def test_display_names_read_as_model_and_provider(sb, monkeypatch):
     _registry(monkeypatch, sb)
     assert sh.tier_display_name("cli") == "Claude Sonnet (Claude Code) [`cli`]"
-    assert sh.tier_display_name("zai") == "GLM-5.3-Flash (Z.ai) [`zai`]"
+    assert sh.tier_display_name("zai") == "GLM-5.4 (Z.ai) [`zai`]"
+    assert sh.tier_display_name("kimi") == \
+        "Kimi K3.1 Pro (Kimi Code) [`kimi`]"
     assert sh.tier_display_name("qwen") == \
         "DeepSeek V4.1 Flash (QwenCloud) [`qwen`]"
     assert sh.tier_display_name("nope") == "tier `nope`"

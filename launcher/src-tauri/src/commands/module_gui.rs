@@ -39,6 +39,7 @@ use vct_launcher_core::module_setting_bindings::{
     LiveSource, SettingBinding, BUNDLED_SETTING_BINDINGS,
 };
 use vct_launcher_core::module_settings_schema::{self, DeclOrigin, FoundSetting};
+use vct_launcher_core::registered_modules::registered_modules;
 
 // ─── Wire types ─────────────────────────────────────────────────────────
 
@@ -164,13 +165,20 @@ pub async fn get_module_nav_items(db: State<'_, Db>) -> Result<Vec<ModuleNavItem
 
 /// The manifest declaration of `module_id`'s `key`, if any manifest the
 /// launcher knows declares it: the BUNDLED manifests embedded in this binary
-/// first (authoritative for the core modules), then the installed / catalog
-/// manifests on disk ([`manifest_scan_paths`]). `None` = an undeclared key
+/// first (authoritative for the core modules), then the modules registered in
+/// `~/.claude.json` that the launcher did not install, then the installed /
+/// catalog manifests on disk ([`manifest_scan_paths`]). `None` = an undeclared key
 /// (a `gui.config_tab` control's state).
 fn declared_setting(db: &Db, module_id: &str, key: &str) -> Option<FoundSetting> {
     let bundled = module_settings_schema::bundled_module_settings();
     if let Some(d) = module_settings_schema::find_setting(&bundled, module_id, key) {
         return Some(FoundSetting::bundled(d.clone()));
+    }
+    if let Some(m) = registered_modules(db)
+        .iter()
+        .find(|m| m.manifest.id == module_id)
+    {
+        return FoundSetting::in_registered(m, key);
     }
     // Installed manifests first; a manifest found ONLY under the dev
     // passthrough is a module under development, not an installed one
@@ -275,7 +283,8 @@ pub async fn set_module_setting(
 /// Every module whose manifest `settings` the Preferences → Modules page's
 /// "Module settings" editor lists: the BUNDLED core modules (for every
 /// project), then each INSTALLED catalog module that declares settings (with
-/// the projects it is installed + enabled in). Each setting carries its
+/// the projects it is installed + enabled in), then each module present and
+/// registered that the launcher did not install (`registered_modules`). Each setting carries its
 /// binding (`module_setting_bindings`): stored → editable through
 /// [`get_module_setting`] / [`set_module_setting`]; elsewhere → shown
 /// read-only with [`module_setting_live_values`].
@@ -286,6 +295,7 @@ pub async fn list_module_settings(
     module_settings_schema::list_module_settings(
         &db,
         &installed_manifests(&db),
+        &registered_modules(&db),
         &dev_passthrough_manifests(&db),
     )
 }
@@ -800,6 +810,7 @@ mod tests {
         let listed = module_settings_schema::list_module_settings(
             &db,
             &installed_manifests(&db),
+            &registered_modules(&db),
             &dev_passthrough_manifests(&db),
         )
         .unwrap();

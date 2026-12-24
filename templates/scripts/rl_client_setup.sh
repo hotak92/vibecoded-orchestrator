@@ -4,6 +4,9 @@
 #
 # rl_client_setup.sh — per-project install-time setup for the RL client.
 #
+# The .ps1 sibling reads USERPROFILE first, as Python does on Windows; here the
+# home folder is $HOME for both.
+#
 # Creates the local data directories used by ``rl_client.rl_logger`` so
 # the free-tier retrieval data collection (always-on by default; opt-out
 # via Preferences) has somewhere to write before the first event fires.

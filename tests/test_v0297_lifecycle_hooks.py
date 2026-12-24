@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -83,12 +85,18 @@ print(json.dumps({"schema": 1, "entries": os.environ.get("FAKE_RECONCILE_ENTRIES
 """
 
 
+#: Above Linux's largest possible pid_max (2**22): never a live process.
+NO_SUCH_PID = "99999999"
+
+
 class _Machine:
     """A temp state dir (launcher.db + rows) and a bin dir of fakes.
 
     ``states`` maps container → ``missing`` | ``running`` | ``zombie`` |
     ``exited``. A zombie reports ``running`` with PID 0 (dead to both
-    hooks' liveness probes); ``running`` reports THIS test process's PID."""
+    hooks' liveness probes); ``unknown-pid`` reports ``running`` with a PID this
+    host does not have (dead on a local engine, meaningless on a remote one);
+    ``running`` reports THIS test process's PID."""
 
     def __init__(self, tmp: Path, rows, states: dict):
         self.tmp = tmp
@@ -116,13 +124,15 @@ class _Machine:
             "#!/usr/bin/env bash",
             f'printf "%s\\n" "$*" >> "{self.rt_log}"',
             'case "$1" in',
-            "  info|version) exit 0 ;;",
+            '  info) case "$*" in *ServiceIsRemote*) echo "${FAKE_ENGINE_REMOTE-false}" ;; '
+            '*Host.Hostname*) echo "${FAKE_ENGINE_HOST:-}" ;; esac; exit 0 ;;',
+            "  version) exit 0 ;;",
             "  compose) exit 1 ;;",
             "  ps)",
             '    case "$*" in',
         ]
         for name, st in states.items():
-            if st in ("running", "zombie"):
+            if st in ("running", "zombie", "unknown-pid"):
                 script.append(f'      *"name=^{name}\\$"*) echo {name} ;;')
         script += [
             "    esac",
@@ -138,8 +148,8 @@ class _Machine:
             if st == "missing":
                 script.append(f'      {name}) echo "Error: no such container {name}" >&2; exit 125 ;;')
             else:
-                status = "running" if st in ("running", "zombie") else st
-                pid = "0" if st == "zombie" else str(os.getpid())
+                status = "running" if st in ("running", "zombie", "unknown-pid") else st
+                pid = {"zombie": "0", "unknown-pid": NO_SUCH_PID}.get(st, str(os.getpid()))
                 script.append(f"      {name}) STATUS={status}; PID={pid} ;;")
         script += [
             '      *) echo "Error: no such container $name" >&2; exit 125 ;;',
@@ -150,6 +160,7 @@ class _Machine:
             # array (whose "Id" key is what the lookup reads).
             '      "") echo \'[{"Id":"id-\'"$name"\'"}]\' ;;',
             '      *State.Pid*) echo "$PID" ;;',
+            '      *ConmonPidFile*) echo "${FAKE_CONMON_PIDFILE:-}" ;;',
             '      *.Id*) echo "id-$name" ;;',
             # the canonical default volume at each service's data path — what
             # the fake compose `config` below renders too (data identity holds)
@@ -236,14 +247,53 @@ class _Machine:
         return [ln.split() for ln in self.lines(self.rt_log)]
 
 
-def _run_hook(machine: _Machine, shell: str, **env) -> subprocess.CompletedProcess:
+def _ended(machine: _Machine, log: Path) -> bool:
+    """Has the detached half of a hook ended? On Windows a file another process
+    has open cannot be renamed; elsewhere that half holds the session lock."""
+    if IS_WINDOWS:
+        try:
+            log.rename(log)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    lock = machine.state / "locks" / "container-session.lock"
+    if not lock.exists():
+        return False
+    with open(lock, "a", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+    return True
+
+
+def _to_the_end(machine: _Machine, proc: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
+    """*proc* with ALL the hook's output. A hook relays its detached half for a
+    few seconds and then names the log it goes on in; on a slow machine what a
+    test asserts is said or done after that."""
+    late = re.search(r"output continues in (.+?\.log)", proc.stdout)
+    if late is None:
+        return proc
+    log = Path(late[1])
+    until = time.monotonic() + 120
+    while not _ended(machine, log) and time.monotonic() < until:
+        time.sleep(0.2)
+    whole = log.read_text(encoding="utf-8", errors="replace")
+    proc.stdout = "".join(whole.splitlines(keepends=True)[2:])  # not the relay's own header
+    return proc
+
+
+def _run_hook(machine: _Machine, shell: str, to_the_end: bool = True, **env) -> subprocess.CompletedProcess:
     if shell == "bash":
         argv = ["bash", str(HOOKS / "ensure-containers.sh")]
     else:
         argv = [PWSH, *PWSH_BASE_FLAGS, "-ExecutionPolicy", "Bypass", "-File",
                 str(HOOKS / "ensure-containers.ps1")]
-    return subprocess.run(argv, env=machine.env(**env), capture_output=True, text=True,
+    proc = subprocess.run(argv, env=machine.env(**env), capture_output=True, text=True,
                           timeout=180, cwd=str(REPO_ROOT))
+    return _to_the_end(machine, proc) if to_the_end else proc
 
 
 def _run_wrapper(machine: _Machine, shell: str, args: list[str], **env) -> subprocess.CompletedProcess:
@@ -263,6 +313,17 @@ class _Shells:
         if PWSH:
             out.append("pwsh")
         return out
+
+    def left_alone(self, rows, states, run, never=("rm", "start", "restart", "stop")):
+        """Off Linux the engine runs in a VM: a dead PID says nothing there
+        (ContainerPidRuleTests), so a "zombie" is not touched at all."""
+        for shell in self.shells():
+            with self.subTest(shell=shell):
+                m = self.machine(rows, states)
+                proc = run(m, shell)
+                self.assertFalse([c for c in m.runtime_calls() if c[0] in never], proc.stdout)
+                self.assertEqual(m.compose_calls(), [], proc.stdout)
+                self.assertNotIn("zombie", proc.stdout)
 
 
 class _TmpCase(unittest.TestCase):
@@ -334,8 +395,34 @@ class HookComposeListTests(_TmpCase, _Shells):
 # (2) the zombie-recovery gate
 # ===========================================================================
 
+class PowerShellHookGpuWrapperTests(_TmpCase):
+    @unittest.skipUnless(PWSH, "no PowerShell")
+    def test_a_gpu_service_comes_up_without_bash(self):
+        """v0.2.113: the .ps1 hook started the .sh wrapper with ``bash``. On a
+        Windows machine with WSL that is WSL's, which cannot open the script,
+        so the model server and ``code_embed`` never came up at session start."""
+        m = self.machine([_row("local_models")], {"vco_local_models": "missing"})
+        real_bash = shutil.which("bash")
+        bash_log = m.tmp / "bash.log"
+        (m.bin / "bash").write_text(
+            "#!/bin/sh\ncase \"$1\" in\n"
+            f'  *launch-claude-mcp-stack.sh) echo "$1" >> "{bash_log.as_posix()}"; exit 127 ;;\n'
+            f'esac\nexec "{real_bash}" "$@"\n', encoding="utf-8")
+        (m.bin / "bash").chmod(0o755)
+        proc = _run_hook(m, "pwsh", VCT_ORCHESTRATOR_ROOT=str(REPO_ROOT),
+                         VCT_REQUIRED_CONTAINERS="vco_local_models")
+        self.assertFalse(bash_log.exists(), proc.stdout + proc.stderr)
+        calls = m.compose_calls()
+        self.assertEqual(len(calls), 1, f"{calls}\n{proc.stdout}\n{proc.stderr}")
+        _assert_explicit_managed_only(self, calls[0], ["local_models"], forbidden=("weaviate",))
+        self.assertIn("Ran launch-claude-mcp-stack.ps1 wrapper for: local_models", proc.stdout)
+
+
 class HookZombieGateTests(_TmpCase, _Shells):
     def test_a_zombie_adopted_container_is_started_never_removed(self):
+        if IS_WINDOWS:
+            return self.left_alone(DOGFOOD_ROWS, {
+                "vco_weaviate": "zombie", "vco_local_models": "running", "vco_code_embed": "running"}, _run_hook)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "zombie", "vco_local_models": "running",
@@ -348,6 +435,9 @@ class HookZombieGateTests(_TmpCase, _Shells):
                 self.assertIn("delete --force id-vco_weaviate", "\n".join(m.lines(m.runc_log)))
 
     def test_a_zombie_managed_container_is_removed_and_recomposed_alone(self):
+        if IS_WINDOWS:
+            return self.left_alone(DOGFOOD_ROWS, {
+                "vco_weaviate": "running", "vco_local_models": "running", "vco_code_embed": "zombie"}, _run_hook)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_local_models": "running",
@@ -381,7 +471,8 @@ class HookSessionReconcileTests(_TmpCase, _Shells):
                 first_inspect = next(i for i, c in enumerate(rt) if c[0] == "inspect")
                 self.assertLess(rt.index(["RECONCILE"]), first_inspect, rt)
                 self.assertFalse([c for c in rt if c[0] == "rm"], f"{rt}\n{proc.stdout}")
-                self.assertIn(["start", "vco_weaviate"], rt)
+                if not IS_WINDOWS:  # a dead PID says nothing about a container in a VM
+                    self.assertIn(["start", "vco_weaviate"], rt)
                 self.assertEqual(m.compose_calls(), [])
 
     def test_an_unreachable_entry_reaches_the_session(self):
@@ -406,18 +497,22 @@ class HookSessionReconcileTests(_TmpCase, _Shells):
                 _assert_explicit_managed_only(self, calls[0], ["code_embed"])
 
     def test_a_hung_reconcile_is_bounded_and_the_lifecycle_still_runs(self):
-        import time
-
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "running", "vco_local_models": "running",
                                                 "vco_code_embed": "missing"})
                 started = time.monotonic()
-                proc = _run_hook(m, shell, FAKE_RECONCILE_SLEEP="60")
+                proc = _run_hook(m, shell, to_the_end=False, FAKE_RECONCILE_SLEEP="60")
                 elapsed = time.monotonic() - started
                 # 8 s bound + interpreter start-up; well inside the hook's 15 s.
                 self.assertLess(elapsed, 14, proc.stdout)
-                self.assertIn("did not finish within 8 s", proc.stdout, proc.stderr)
+                said = proc.stdout
+                late = re.search(r"output continues in (.+?\.log)", said)
+                until = time.monotonic() + (60 if late else 0)
+                while late and "did not finish within 8 s" not in said and time.monotonic() < until:
+                    time.sleep(0.2)
+                    said = proc.stdout + Path(late[1]).read_text(encoding="utf-8", errors="replace")
+                self.assertIn("did not finish within 8 s", said, proc.stderr)
                 # On a slow interpreter (CI's pwsh) the 8 s bound plus start-up
                 # can outlast the hook's foreground budget; the hook then says
                 # "still working in the background" and the lifecycle finishes
@@ -429,6 +524,105 @@ class HookSessionReconcileTests(_TmpCase, _Shells):
                 while not m.compose_calls() and time.monotonic() < deadline:
                     time.sleep(0.2)
                 self.assertEqual(len(m.compose_calls()), 1, proc.stdout)
+
+
+# ===========================================================================
+# (1a) a container PID is judged only where the engine runs on this very host
+# ===========================================================================
+
+class ContainerPidRuleTests(_TmpCase, _Shells):
+    """v0.2.113: on macOS (podman machine) every running container's PID lives
+    in the VM, so both hooks called every one of them dead and re-created it at
+    every session start."""
+
+    ROWS = [_row("weaviate"), _row("local_models"), _row("code_embed")]
+    STATES = {"vco_weaviate": "unknown-pid", "vco_local_models": "unknown-pid",
+              "vco_code_embed": "unknown-pid"}
+
+    def _hooks(self, m: _Machine, shell: str, **env) -> None:
+        for hook in ("ensure-containers", "verify-container-ports"):
+            argv = (["bash", str(HOOKS / f"{hook}.sh")] if shell == "bash" else
+                    [PWSH, *PWSH_BASE_FLAGS, "-ExecutionPolicy", "Bypass", "-File",
+                     str(HOOKS / f"{hook}.ps1")])
+            subprocess.run(argv, env=m.env(**env), capture_output=True, text=True,
+                           timeout=180, cwd=str(REPO_ROOT))
+
+    def _assert_untouched(self, m: _Machine) -> None:
+        self.assertEqual(m.compose_calls(), [])
+        self.assertEqual(m.lines(m.runc_log), [])
+        touched = [c for c in m.runtime_calls() if c[0] in ("rm", "start", "restart", "stop")]
+        self.assertEqual(touched, [])
+
+    def test_a_remote_engines_pids_are_never_judged(self):
+        for shell in self.shells():
+            with self.subTest(shell=shell):
+                m = self.machine(self.ROWS, self.STATES)
+                self._hooks(m, shell, FAKE_ENGINE_REMOTE="true")
+                self._assert_untouched(m)
+
+    def test_an_engine_that_names_this_host_is_judged_like_a_local_one(self):
+        """v0.2.113: an old podman has no ServiceIsRemote ("") and one behind
+        its socket says "true"; a dead container was then never repaired. The
+        engine's own hostname and kernel decide, except under WSL, together
+        with its record of the container's PID on this host's disk: two hosts
+        cloned from one image share the names, not that record."""
+        def uname(m: _Machine, kernel: str) -> None:
+            fake = m.bin / "uname"
+            fake.write_text("#!/usr/bin/env bash\ncase \"$1\" in -r) echo " + kernel +
+                            " ;; -n) echo box ;; *) echo Linux ;; esac\n", encoding="utf-8")
+            fake.chmod(0o755)
+
+        wsl = "5.15.167.4-microsoft-standard-WSL2"
+        for shell in self.shells():
+            for remote, kernel, host, record, judged in (
+                    ("", "6.8.0-1", "box 6.8.0-1", NO_SUCH_PID, True),
+                    ("true", "6.8.0-1", "box 6.8.0-1", NO_SUCH_PID, True),
+                    ("true", "6.8.0-1", "box 6.8.0-1", None, False),  # a cloned host
+                    ("true", "6.8.0-1", "box 6.8.0-1", "77", False),  # its own container
+                    ("true", "6.8.0-1", "localhost.localdomain 6.9.7", NO_SUCH_PID, False),
+                    ("", "6.8.0-1", "", NO_SUCH_PID, False),
+                    ("true", wsl, f"box {wsl}", NO_SUCH_PID, False)):
+                with self.subTest(shell=shell, remote=remote, host=host, record=record):
+                    m = self.machine(self.ROWS, self.STATES)
+                    uname(m, kernel)
+                    if record is not None:
+                        (m.bin / "pidfile").write_text(record, encoding="utf-8")
+                    self._hooks(m, shell, FAKE_ENGINE_REMOTE=remote, FAKE_ENGINE_HOST=host,
+                                FAKE_CONMON_PIDFILE=(m.bin / "conmon.pid").as_posix())
+                    if judged and sys.platform.startswith("linux"):
+                        self.assertTrue(m.compose_calls(), m.runtime_calls())
+                    else:
+                        self._assert_untouched(m)
+
+    @unittest.skipIf(IS_WINDOWS, "bash .sh leg; Windows runs the .ps1 sibling: "
+                     "tests/test_v0297_lifecycle_hooks.py::"
+                     "ContainerPidRuleTests::test_the_powershell_rule_off_linux_trusts_the_engine")
+    def test_a_mac_never_judges_a_pid(self):
+        m = self.machine(self.ROWS, self.STATES)
+        uname = m.bin / "uname"
+        uname.write_text("#!/usr/bin/env bash\necho Darwin\n", encoding="utf-8")
+        uname.chmod(0o755)
+        self._hooks(m, "bash")
+        self._assert_untouched(m)
+
+    def test_a_dead_pid_on_the_local_engine_is_recovered_on_linux_only(self):
+        for shell in self.shells():
+            with self.subTest(shell=shell):
+                m = self.machine(self.ROWS, self.STATES)
+                self._hooks(m, shell)
+                if sys.platform.startswith("linux"):
+                    self.assertTrue(m.compose_calls(), m.runtime_calls())
+                else:
+                    self._assert_untouched(m)
+
+    @unittest.skipUnless(PWSH, "needs PowerShell")
+    def test_the_powershell_rule_off_linux_trusts_the_engine(self):
+        lib = str(HOOKS / "_lib" / "container-pid.ps1").replace("'", "''")
+        body = (f". '{lib}'; function Test-VcoLinuxHost {{ $false }}; "
+                f"Test-VcoContainerPidAlive -Runtime podman -ContainerPid {NO_SUCH_PID}")
+        proc = subprocess.run([PWSH, *PWSH_BASE_FLAGS, "-Command", body],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.stdout.strip(), "True", proc.stderr)
 
 
 # ===========================================================================
@@ -518,13 +712,16 @@ class StaleRecordHookTests(_TmpCase, _Shells):
                 root = self._stale_record_root(m)
                 env = m.env(VCT_CONTAINER_RUNTIME="", VCT_INSTALL_ROOT=str(root))
                 env["PATH"] = self._path_without_docker(m)
+                # The stale root has no venv, and a link to a venv's python.exe
+                # does not start: Windows took another Python, without PyYAML.
+                env["VCT_VENV"] = sys.executable
                 if shell == "bash":
                     argv = ["bash", str(HOOKS / "ensure-containers.sh")]
                 else:
                     argv = [PWSH, *PWSH_BASE_FLAGS, "-ExecutionPolicy", "Bypass", "-File",
                             str(HOOKS / "ensure-containers.ps1")]
-                proc = subprocess.run(argv, env=env, capture_output=True, text=True,
-                                      timeout=180, cwd=str(REPO_ROOT))
+                proc = _to_the_end(m, subprocess.run(
+                    argv, env=env, capture_output=True, text=True, timeout=180, cwd=str(REPO_ROOT)))
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 both = proc.stdout + proc.stderr
                 # NOT the pin refusal: the stack is running under podman.
@@ -558,6 +755,8 @@ class VerifyContainerPortsZombieGateTests(_TmpCase, _Shells):
     are on the unroutable port 9 besides)."""
 
     def test_an_adopted_zombie_is_never_removed(self):
+        if IS_WINDOWS:
+            return self.left_alone(DOGFOOD_ROWS, {"vco_weaviate": "zombie"}, _run_verify)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "zombie"})
@@ -568,6 +767,8 @@ class VerifyContainerPortsZombieGateTests(_TmpCase, _Shells):
                 self.assertIn("vco_weaviate is not VCO-managed", proc.stdout)
 
     def test_a_managed_zombie_is_recreated_alone_with_no_deps(self):
+        if IS_WINDOWS:
+            return self.left_alone(SENTINEL_MANAGED, {"vco_weaviate": "zombie"}, _run_verify)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(SENTINEL_MANAGED, {"vco_weaviate": "zombie"})
@@ -592,8 +793,8 @@ def _run_verify(machine: _Machine, shell: str, **env) -> subprocess.CompletedPro
     else:
         argv = [PWSH, *PWSH_BASE_FLAGS, "-ExecutionPolicy", "Bypass", "-File",
                 str(HOOKS / "verify-container-ports.ps1")]
-    return subprocess.run(argv, env=machine.env(**env), capture_output=True, text=True,
-                          timeout=180, cwd=str(REPO_ROOT))
+    return _to_the_end(machine, subprocess.run(
+        argv, env=machine.env(**env), capture_output=True, text=True, timeout=180, cwd=str(REPO_ROOT)))
 
 
 #: VCO-managed rows on an unroutable port: a probe (if any) is refused locally.
@@ -608,6 +809,9 @@ class NoRowZombieTests(_TmpCase, _Shells):
     volume. Both zombie-recovery hooks start it by name, never remove it."""
 
     def test_ensure_containers_starts_a_rowless_zombie_and_never_removes_it(self):
+        if IS_WINDOWS:
+            return self.left_alone(None, {
+                "vco_weaviate": "running", "vco_local_models": "zombie", "vco_code_embed": "running"}, _run_hook)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(None, {"vco_weaviate": "running", "vco_local_models": "zombie",
@@ -619,6 +823,8 @@ class NoRowZombieTests(_TmpCase, _Shells):
                 self.assertEqual(m.compose_calls(), [], proc.stdout)
 
     def test_verify_container_ports_never_removes_a_rowless_zombie(self):
+        if IS_WINDOWS:
+            return self.left_alone(None, {"vco_weaviate": "zombie"}, _run_verify)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(None, {"vco_weaviate": "zombie"})
@@ -674,6 +880,8 @@ class VerifyContainerPortsLogTests(_TmpCase, _Shells):
                 self.assertNotIn("recovery", rec)
 
     def test_a_recovery_logs_the_zombie_and_what_was_done(self):
+        if IS_WINDOWS:
+            return self.left_alone(SENTINEL_MANAGED, {"vco_weaviate": "zombie"}, _run_verify)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(SENTINEL_MANAGED, {"vco_weaviate": "zombie"})
@@ -696,6 +904,8 @@ class VerifyContainerPortsLogTests(_TmpCase, _Shells):
                 self.assertEqual([r["action"] for r in lines], ["waiting_for_session_lock", "recovered"])
 
     def test_an_adopted_zombie_is_logged_as_left_as_is(self):
+        if IS_WINDOWS:
+            return self.left_alone(DOGFOOD_ROWS, {"vco_weaviate": "zombie"}, _run_verify)
         for shell in self.shells():
             with self.subTest(shell=shell):
                 m = self.machine(DOGFOOD_ROWS, {"vco_weaviate": "zombie"})
@@ -721,7 +931,7 @@ class VerifyContainerPortsLogTests(_TmpCase, _Shells):
                                    VCT_CONTAINER_RUNTIME="docker")
                 lines = self._log(project)
                 self.assertEqual(len(lines), 1, f"{lines}\n{proc.stdout}\n{proc.stderr}")
-                self.assertEqual(lines[0]["action"], "skipped")
+                self.assertEqual(lines[0]["action"], "skipped", f"{lines}\n{proc.stdout}\n{proc.stderr}")
                 self.assertTrue(lines[0].get("reason"), lines[0])
 
     def test_an_unwritable_log_changes_nothing_the_hook_does(self):
@@ -732,8 +942,16 @@ class VerifyContainerPortsLogTests(_TmpCase, _Shells):
                 (project / ".claude").write_text("a file where the log directory would go\n")
                 proc = _run_verify(m, shell, CLAUDE_PROJECT_DIR=str(project))
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn(["rm", "--force", "vco_weaviate"], m.runtime_calls(), proc.stdout + proc.stderr)
-                self.assertEqual(len(m.compose_calls()), 1, proc.stdout)
+                if IS_WINDOWS:
+                    # No recovery there (a PID in the engine's VM says nothing):
+                    # the hook must ask exactly what it asks with a log it can write.
+                    other = self.machine(SENTINEL_MANAGED, {"vco_weaviate": "zombie"})
+                    _run_verify(other, shell, CLAUDE_PROJECT_DIR=str(self._project(other)))
+                    self.assertTrue(m.runtime_calls(), proc.stdout + proc.stderr)
+                    self.assertEqual(m.runtime_calls(), other.runtime_calls(), proc.stdout + proc.stderr)
+                else:
+                    self.assertIn(["rm", "--force", "vco_weaviate"], m.runtime_calls(), proc.stdout + proc.stderr)
+                    self.assertEqual(len(m.compose_calls()), 1, proc.stdout)
                 self.assertTrue((project / ".claude").is_file())
 
 

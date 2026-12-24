@@ -854,6 +854,8 @@ class ShippedDataInvariantTests(unittest.TestCase):
                 # its shipped snapshot block (the injected fetch answers
                 # nothing); its cited 1M window earns the [1m] spelling.
                 f"claude-gw/kimi/k3.1-pro{ONE_M_SUFFIX}",
+                # Its own family (flash), so the newer number does not hide Pro.
+                f"claude-gw/kimi/k3.2-flash{ONE_M_SUFFIX}",
             ],
         )
         self.assertEqual(

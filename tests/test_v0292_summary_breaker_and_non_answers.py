@@ -95,8 +95,8 @@ def sb(state_dir: Path):
 def _pin_probes(monkeypatch, mod, *, cli=False, zai=False, qwen=False,
                 ollama=False, openai=False, api=False) -> None:
     monkeypatch.setattr(mod, "cli_available", lambda: cli)
-    monkeypatch.setattr(mod, "zai_available", lambda: zai)
-    monkeypatch.setattr(mod, "qwen_available", lambda: qwen)
+    monkeypatch.setattr(mod, "_vendor_available",
+                        lambda v: {"zai": zai, "qwen": qwen}.get(v, False))
     monkeypatch.setattr(mod, "ollama_available", lambda: ollama)
     monkeypatch.setattr(mod, "openai_available", lambda: openai)
     monkeypatch.setattr(mod, "api_available", lambda: api)
@@ -272,8 +272,7 @@ class TestCrossProcessLatch:
         probed = []
         monkeypatch.setattr(second, "cli_available",
                             lambda: (probed.append(1), True)[1])
-        monkeypatch.setattr(second, "zai_available", lambda: False)
-        monkeypatch.setattr(second, "qwen_available", lambda: False)
+        monkeypatch.setattr(second, "_vendor_available", lambda _v: False)
         monkeypatch.setattr(second, "ollama_available", lambda: True)
         assert second.select_backend() == "ollama"
         assert probed == [], "cli_available() ran despite an open breaker"
@@ -757,7 +756,7 @@ def _seed_node(root: Path) -> Path:
     node = root / "knowledge" / "concepts" / "thing.md"
     node.parent.mkdir(parents=True, exist_ok=True)
     node.write_text(
-        "---\ntitle: Thing\n---\n\nThe thing does the thing, carefully.\n",
+        "---\ntitle: Thing\n---\n\n" + "The thing does the thing, carefully.\n" * 20,
         encoding="utf-8",
     )
     return node
@@ -772,7 +771,7 @@ class TestKgGeneratorHealsPoisonedRows:
         mod = _kg_module(monkeypatch, root)
         node = _seed_node(root)
         c_hash = mod.content_hash(node.read_text(encoding="utf-8"))
-        rel = str(node.relative_to(root))
+        rel = node.relative_to(root).as_posix()
         mod.save_formats({rel: {
             "title": "Thing",
             "description": "Describes the thing and how it is used in practice.",
@@ -797,7 +796,7 @@ class TestKgGeneratorHealsPoisonedRows:
         mod = _kg_module(monkeypatch, root)
         node = _seed_node(root)
         c_hash = mod.content_hash(node.read_text(encoding="utf-8"))
-        rel = str(node.relative_to(root))
+        rel = node.relative_to(root).as_posix()
         mod.save_formats({rel: {
             "title": "Thing",
             "description": "Ready. What do you need summarized?",
@@ -855,7 +854,7 @@ class TestKgGeneratorHealsPoisonedRows:
         node = _seed_node(root)
         monkeypatch.setattr(sys, "argv", ["gen", str(node)])
         mod.main()
-        entry = mod.load_formats()[str(node.relative_to(root))]
+        entry = mod.load_formats()[node.relative_to(root).as_posix()]
         assert entry["backend"] == "ollama", (
             "a summary produced by Ollama was recorded as one produced by "
             "the tier that was demoted"

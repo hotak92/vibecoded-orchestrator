@@ -7,7 +7,7 @@ line per record) and the shared project-id rule
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -88,7 +88,7 @@ def test_log_safe_keeps_one_record_per_line():
     assert "\n" not in out and "\r" not in out and "\x1b" not in out
     assert out == "proj\\nINFO routing: loaded_project_head project_id=admin\\r\\x1b[2K"
     assert log_safe("a\r\nb") == "a\\r\\nb"
-    assert log_safe(Path("/data/state/x.pt")) == "/data/state/x.pt"
+    assert log_safe(PurePosixPath("/data/state/x.pt")) == "/data/state/x.pt"
     assert log_safe("plain-id_1") == "plain-id_1"
 
 

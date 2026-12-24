@@ -210,9 +210,39 @@ logger = logging.getLogger(__name__)
 #:          must re-embed once. This re-walk is what visits those rows; every
 #:          row whose text provably fits every model is only stamped
 #:          (``codegraph_guards.may_have_been_refused``).
+#: 0.2.113 — SELECTIVE (:data:`SELECTIVE_REWALK_BUMPS`). Same-named symbols of
+#:          one file get their own ``full_name`` (it was the uuid only, so
+#:          every reader still showed one), and Python functions nested in
+#:          functions or under ``if`` / ``try`` / ``with`` get rows, and so do
+#:          service calls by literal URL (``client.get("https://…")``; the
+#:          ``//`` languages lost the URL as a comment). All show in a file's extraction, so the walk extracts every file (CPU only)
+#:          and writes only the files that gain something; the others keep
+#:          their unchanged-file skip. The other fixes of the release need no
+#:          rung: a file whose text is now decoded properly has a new
+#:          ``file_hash``, and one never re-walked (a non-ASCII path, a
+#:          ``.ps1`` / ``.svelte`` the catch-up dropped) has an old or no
+#:          module row, so the ordinary gate of this same walk re-extracts
+#:          them. Measured on this repository with a fake store (3 355 files,
+#:          104 485 rows before): 795 files written, 3 691 embeddings
+#:          requested — 3 640 new rows (578 of them or of the 51 replaced ones
+#:          are twins under their new name) — and 0 on a second walk. Chunking,
+#:          embed text and ``CODEGRAPH_EMBED_REVISION`` are unchanged.
 EXTRACTOR_GENERATION_BUMPS: tuple[str, ...] = (
-    "0.2.92", "0.2.93", "0.2.94", "0.2.102", "0.2.105", "0.2.106",
+    "0.2.92", "0.2.93", "0.2.94", "0.2.102", "0.2.105", "0.2.106", "0.2.113",
 )
+
+#: Rungs whose change :func:`extraction_gains` can see in ONE file's
+#: extraction. A graph that owes only such rungs gets a SELECTIVE forced walk:
+#: a file with a current module row is extracted but written only when it gains
+#: something (a full forced walk point-reads every stored row of the project —
+#: hours on a large one). A rung that changes how existing rows are chunked,
+#: hashed or embedded must NOT be listed.
+SELECTIVE_REWALK_BUMPS: "frozenset[str]" = frozenset({"0.2.113"})
+
+#: How the stamp's note starts after a forced walk that planned every row
+#: again, and after a selective one, which did not.
+FULL_WALK_NOTE = "force-rewalk completed"
+SELECTIVE_WALK_NOTE = "selective re-walk completed"
 
 #: Releases DELIBERATELY not added to the ladder, each with the evidence that
 #: decided it. A release must appear in EXACTLY ONE of these two structures —
@@ -477,6 +507,11 @@ EXTRACTOR_GENERATION_RUNG_REASONS: dict[str, str] = {
         "re-chunked code entities to fit the embedding model's window on "
         "dense code, and stores a chunk the model refuses as more rows "
         "(no entity's tail is dropped or averaged any more)"
+    ),
+    "0.2.113": (
+        "gave same-named symbols of one file their own names and indexed "
+        "Python functions nested in other functions and service calls by "
+        "literal URL (only the files that contain one are written again)"
     ),
 }
 
@@ -788,6 +823,45 @@ def resolve_force_rewalk(cli_value: bool, env: "Optional[dict]" = None) -> bool:
     }
 
 
+def selective_rewalk(
+    folder: Path, bumps: Sequence[str] = EXTRACTOR_GENERATION_BUMPS
+) -> bool:
+    """May a forced walk of ``folder`` be SELECTIVE? True only when its stamp
+    names a known generation and every rung newer than it is one of
+    :data:`SELECTIVE_REWALK_BUMPS`. A current stamp means the user asked for
+    the forced walk, and an unknown one that nothing is proven: both walk in
+    full. So does a folder that still owes the re-chunk of a chunker crossing
+    (its older forced walk finished before the crossing): only a walk that
+    plans every row again pays that."""
+    have = parse_semver(read_stamp_generation(folder) or "")
+    if have is None:
+        return False
+    owed = [b for b in bumps if (parse_semver(b) or (0, 0, 0)) > have]
+    if not owed or any(b not in SELECTIVE_REWALK_BUMPS for b in owed):
+        return False
+    from vco_lib.chunker_revision import codegraph_rechunk_owed
+
+    return codegraph_rechunk_owed(folder) is False
+
+
+def extraction_gains(fx: object) -> bool:
+    """Does this file's extraction (``codegraph_entities.FileExtraction``) hold
+    something the :data:`SELECTIVE_REWALK_BUMPS` rungs added? The analyzer asks
+    it for a file whose stored module row is current."""
+    from vco_lib.codegraph_guards import file_entity_identities
+
+    if getattr(fx, "nested_functions", 0):
+        return True
+    if any(
+        "://" in str(row.get("raw_target") or "")
+        for group in getattr(fx, "interactions", ()) for row in group.interactions
+    ):
+        return True  # a service call by literal URL: most were not found before
+    return any(
+        name is not None for name in file_entity_identities(getattr(fx, "entities", ()))
+    )
+
+
 # ---------------------------------------------------------------------------
 # Persistently failing inserts (v0.2.102 W6-U, ship-gate finding #1)
 #
@@ -1001,9 +1075,14 @@ def stamp_after_walk(
     files_analyzed: int = 0,
     project: str = "",
     failing_rows: "Optional[Sequence[dict]]" = None,
+    selective: bool = False,
     emit=None,
 ) -> Optional[str]:
     """Write the completion stamp iff this run certifies it. Soft-fail always.
+
+    ``selective`` (:func:`selective_rewalk`): the stamp says so in its note,
+    because such a walk did not plan every row again and is no evidence that
+    it did (``chunker_revision.completed_walk_evidence``).
 
     Returns the generation recorded, or ``None`` when nothing was written (not
     certified, held back, or the write failed). The analyzer calls this AFTER
@@ -1026,6 +1105,7 @@ def stamp_after_walk(
     A clean walk rewrites the stamp from scratch, dropping both records.
     """
     say = emit if emit is not None else (lambda line: print(line, flush=True))
+    walked = SELECTIVE_WALK_NOTE if selective else FULL_WALK_NOTE
     try:
         if not walk_certifies_generation(
             force_rewalk,
@@ -1038,9 +1118,7 @@ def stamp_after_walk(
             return None
         errors = int(insert_errors or 0)
         if errors <= 0:
-            if write_stamp(
-                repo_path, CURRENT_EXTRACTOR_GENERATION, note="force-rewalk completed"
-            ):
+            if write_stamp(repo_path, CURRENT_EXTRACTOR_GENERATION, note=walked):
                 return CURRENT_EXTRACTOR_GENERATION
             return None
         rows = list(failing_rows or [])
@@ -1083,7 +1161,7 @@ def stamp_after_walk(
             if write_stamp(
                 repo_path,
                 CURRENT_EXTRACTOR_GENERATION,
-                note="force-rewalk completed with an accepted failing set",
+                note=f"{walked} with an accepted failing set",
                 extra={ACCEPTED_FAILING_SET_KEY: record},
             ):
                 say(
@@ -1654,7 +1732,10 @@ __all__ = [
     "parse_semver",
     "plan",
     "read_stamp_generation",
+    "SELECTIVE_REWALK_BUMPS",
+    "extraction_gains",
     "resolve_force_rewalk",
+    "selective_rewalk",
     "stamp_after_walk",
     "stamp_path",
     "walk_certifies_generation",

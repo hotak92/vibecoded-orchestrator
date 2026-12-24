@@ -1,8 +1,8 @@
 {
   "binary_name": "vct-launcher",
-  "built_at": "2026-12-22T18:01:17Z",
+  "built_at": "2026-12-24T04:53:33Z",
   "os": "macos-arm64",
-  "size_bytes": 28572544,
-  "source_sha": "89221dbe737de0a68194f04daa9ad2e92b84b959",
-  "version": "0.2.112"
+  "size_bytes": 28885072,
+  "source_sha": "5d3349d77e6101b863f274ecdaef150faaf24588",
+  "version": "0.2.113"
 }

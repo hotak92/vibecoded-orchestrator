@@ -184,12 +184,14 @@ def rest_first_page(
     *,
     limit: int,
     include_vector: bool = False,
+    after: str = NIL_UUID,
     weaviate_url: Optional[str] = None,
     request: Any = None,
     timeout: float = 10.0,
 ) -> "list[dict]":
     """Up to ``limit`` objects of ``class_name`` over REST, from the nil uuid
-    cursor - the sample read (first stored objects), as raw REST dicts.
+    cursor - the sample read (first stored objects), as raw REST dicts. ``after``
+    starts it further on; no object behind it is then "undeterminable" too.
 
     Same verdict as :func:`iter_class`: ``[]`` only when the count confirms the
     class is empty; :class:`CursorUndeterminable` for a failed request, a
@@ -200,7 +202,7 @@ def rest_first_page(
     from vco_lib import weaviate_helpers as _wh
 
     base = (weaviate_url or _wh.weaviate_url_default()).rstrip("/")
-    url = f"{base}/v1/objects?class={class_name}&limit={int(limit)}&after={NIL_UUID}"
+    url = f"{base}/v1/objects?class={class_name}&limit={int(limit)}&after={after}"
     if include_vector:
         url += "&include=vector"
     try:

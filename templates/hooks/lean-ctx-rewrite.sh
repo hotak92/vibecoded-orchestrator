@@ -196,6 +196,8 @@ fi
 PYBIN="$(command -v python3 || command -v python || true)"
 [ -z "$PYBIN" ] && exit 0
 
+# v0.2.113: only the .ps1 sibling looks for Git Bash first (_lib/tool-bash.ps1);
+# here `bash` is the bash that runs the Bash tool.
 # Resolve the sibling allow-list + tee wrapper next to THIS hook. Works
 # both installed (<project>/.claude/hooks/) and in the template checkout
 # (templates/hooks/), because both live beside their _lib/ directory.

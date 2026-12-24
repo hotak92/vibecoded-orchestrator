@@ -297,6 +297,18 @@ if [ -z "$NOTIFY_FLAG" ] || [ -z "$NOTIFY_MSG" ]; then
     [ -z "$NOTIFY_MSG" ] && NOTIFY_MSG="unknown: (core unavailable; see metrics ledger)"
 fi
 
+# v0.2.113: a SUBAGENT that dies on a provider error fires this event and never
+# SubagentStop, so this is the one place its unfinished work can be recorded
+# (vco_lib/agent_stopped.py; the main chat's own failure has no agent_id).
+case "$PAYLOAD" in
+    *'"agent_id"'*)
+        if [ -n "$PROJECT_DIR" ] && [ -f "$SCRIPT_DIR/_lib/agent-alerts.sh" ]; then
+            # shellcheck source=_lib/agent-alerts.sh disable=SC1091
+            . "$SCRIPT_DIR/_lib/agent-alerts.sh"
+            printf '%s' "$PAYLOAD" | vco_agent_alerts_payload "$SCRIPT_DIR" "$PROJECT_DIR" stopped || true
+        fi ;;
+esac
+
 # Individual kill switch (v0.2.96 WP-8): VCO_STOP_FAILURE_NOTIFY=0 suppresses
 # ONLY the desktop notification -- the ledger above still records every event
 # (it is the diagnostic the 2026-09-20 storm diagnosis depended on). Distinct

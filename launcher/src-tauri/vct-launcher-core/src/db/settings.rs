@@ -1087,6 +1087,23 @@ impl Db {
         Ok(out)
     }
 
+    /// The modules that have any stored setting `project_id` could be served:
+    /// its own rows and the machine-wide ones.
+    pub fn modules_with_stored_settings(&self, project_id: &str) -> Result<Vec<String>, String> {
+        let guard = self.lock();
+        let mut stmt = guard
+            .prepare(
+                "SELECT DISTINCT module_id FROM module_settings
+                  WHERE project_id = ?1 OR project_id IS NULL",
+            )
+            .map_err(|e| format!("prepare: {}", e))?;
+        let rows = stmt
+            .query_map(params![project_id], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("query: {}", e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("row: {}", e))
+    }
+
     /// v0.2.91 WP-F2 — read ONE setting key across EVERY project, as booleans.
     ///
     /// Exists for the tray-preference re-homing migration: `tray_close_to_tray`

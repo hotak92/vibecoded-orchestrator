@@ -140,7 +140,7 @@ describe('mount budget', () => {
       localModelsListing = new Error('HTTP 401');
       await expect(PREF_LOADERS.ollamaModels.load()).rejects.toThrow('HTTP 401');
       expect(fetched).toEqual([]);
-      expect(LOCAL_MODELS_URL).toBe('http://localhost:11435');
+      expect(LOCAL_MODELS_URL).toBe('http://127.0.0.1:11435');
     } finally {
       globalThis.fetch = real;
       localModelsListing = null;
@@ -297,9 +297,13 @@ describe('every toggle still reaches its command (set_*/get_* census)', () => {
     ['set_kg_reviewer_model', 'get_kg_reviewer_model'],
   ];
 
+  // The telemetry consent is written by the component the page mounts.
+  const TELEMETRY_CONSENT = readFileSync(fileURLToPath(new URL('./TelemetryConsent.svelte', import.meta.url)), 'utf8');
+
   it('each write is invoked from the page and its read lives in the registry', () => {
     for (const [set, get] of PAIRS) {
-      expect(SCRIPT, `${set} invoked by the page`).toMatch(new RegExp(`\\(\\s*'${set}'`));
+      const writer = set === 'telemetry_set_consent' ? TELEMETRY_CONSENT : SCRIPT;
+      expect(writer, `${set} invoked by the page`).toMatch(new RegExp(`\\(\\s*'${set}'`));
       expect(LOADERS_SRC, `${get} read by the registry`).toMatch(
         get.startsWith('app_state_get')
           ? new RegExp(`'${get}'`)

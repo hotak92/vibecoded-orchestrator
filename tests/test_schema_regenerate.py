@@ -21,6 +21,7 @@ the agent env has no wall clock.
 
 from __future__ import annotations
 
+import os
 import json
 import sqlite3
 import subprocess
@@ -393,7 +394,7 @@ def test_c1_build_reingest_incomplete_entry():
     entry = sregen.build_reingest_incomplete_entry(kg, folder)
     assert entry is not None
     assert entry.condition_id == "schema_reingest_incomplete_P1_KnowledgeGraph"
-    assert "kg-sync --all" in entry.command_to_apply
+    assert ("kg-sync.ps1 --all" if os.name == "nt" else "kg-sync --all") in entry.command_to_apply
     assert entry.severity == "warning"
 
     # Codegraph → code-graph-analyze --force-recreate remediation.

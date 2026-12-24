@@ -21,6 +21,7 @@
    */
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import type {
     LegacyCodegraphReport,
@@ -30,17 +31,19 @@
 
   let report = $state<LegacyCodegraphReport | null>(null);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   let pendingDeletePrefix = $state<string | null>(null);
   let deletingPrefix = $state<string | null>(null);
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
       report = await invoke<LegacyCodegraphReport>('list_legacy_codegraph_collections', {
         includeUntrackedProjects: true,
       });
     } catch (e) {
-      toast.error(e);
+      loadError = e;
     } finally {
       loading = false;
     }
@@ -110,6 +113,8 @@
 
   {#if loading && !report}
     <p class="empty">Scanning Weaviate…</p>
+  {:else if loadError !== null}
+    <LoadError what="the Weaviate collections" message={loadError} onRetry={() => void load()} />
   {:else if !report}
     <p class="empty">No report available.</p>
   {:else}

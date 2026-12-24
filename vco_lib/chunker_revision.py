@@ -348,7 +348,8 @@ def completed_walk_evidence(folder: Path) -> bool:
     * the generation stamp names the CURRENT extractor generation, was
       written by that module, and its note starts ``force-rewalk completed``
       (a stamp set without a walk — ``version_at_or_past_bump``, ``no_graph``
-      — carries another note and proves nothing);
+      — and one of a selective walk, which skipped the files that gained
+      nothing, carry another note and prove nothing);
     * the project's chunker sentinel (:data:`STATE_REL`, written by
       :func:`gate` when it emitted the entry) names the CURRENT revision;
     * the walk's ``written_at`` is not earlier than the sentinel's
@@ -372,7 +373,7 @@ def completed_walk_evidence(folder: Path) -> bool:
             walk.get("generation") != ceg.CURRENT_EXTRACTOR_GENERATION
             or walk.get("written_by") != "vco_lib.codegraph_extractor_generation"
             or not isinstance(note, str)
-            or not note.startswith("force-rewalk completed")
+            or not note.startswith(ceg.FULL_WALK_NOTE)
         ):
             return False
         sentinel = json.loads(state_path(Path(folder)).read_text(encoding="utf-8"))
@@ -473,6 +474,34 @@ def kg_rechunk_owed(folder: Path) -> Optional[bool]:
         return False
     recorded = kg_half_recorded(folder)
     return None if recorded is None else not recorded
+
+
+def codegraph_rechunk_owed(folder: Path) -> Optional[bool]:
+    """Does ``folder`` still owe the CODE-GRAPH half of a chunker re-sync?
+
+    The sibling of :func:`kg_rechunk_owed` for the other half: ``True`` when
+    the ledger carries the entry and neither the half's stamp nor a completed
+    walk (:func:`completed_walk_evidence`) names the current revision,
+    ``False`` when nothing crossed or the walk already ran, ``None`` when that
+    cannot be read. Asked by ``codegraph_extractor_generation.
+    selective_rewalk``: the update's forced walk is a full one while this is
+    owed.
+    """
+    current = current_revision()
+    if not current:
+        return None
+    try:
+        from vco_lib.deferral_report import DeferralReport
+
+        pending = DeferralReport.read(Path(folder)).has_condition(RESYNC_CID)
+    except Exception:  # noqa: BLE001 — could not look is not a verdict
+        return None
+    if not pending:
+        return False
+    stamps = read_resync_stamps(folder)
+    if stamps is None:
+        return None
+    return stamps.get("codegraph") != current and not completed_walk_evidence(folder)
 
 
 def resync_commands(folder: Path, tail_comment: str) -> str:

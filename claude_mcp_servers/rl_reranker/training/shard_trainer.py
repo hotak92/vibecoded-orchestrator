@@ -415,6 +415,30 @@ def make_splits(
     return out
 
 
+def empty_split_reason(splits: dict[str, np.ndarray], *, val: float, time_holdout: float,
+                       purge_hours: float, select_on: str = "val") -> Optional[str]:
+    """Why these :func:`make_splits` splits cannot be trained on — which of
+    the needed ones (``train`` and the selection split) is empty, and what
+    emptied it — or ``None``."""
+    n = sum(len(splits.get(k, ())) for k in ("train", "val", "time_holdout", "purged"))
+    for name in ("train", select_on):
+        if len(splits.get(name, ())):
+            continue
+        if name == "dev":
+            return "the 'dev' split is empty: --select-on dev needs a --dev-project with queries"
+        n_val, n_time = int(round(n * val)), int(round(n * time_holdout))
+        planned = n_val if name == "val" else n - n_val - n_time
+        if planned <= 0:
+            why = (f"its share of the {n} queries available (--val {val:g}, --time-holdout "
+                   f"{time_holdout:g}) is less than one query")
+        else:
+            why = (f"all {planned} of its queries are less than {purge_hours:g} h older than "
+                   "the start of a later split and are left out (--purge-hours): the "
+                   f"{n} queries available cover too short a time")
+        return f"the '{name}' split is empty: {why}"
+    return None
+
+
 def epoch_queries(
     train_q: np.ndarray, q_project: np.ndarray, cap: float, rng: np.random.Generator,
 ) -> np.ndarray:
@@ -1083,6 +1107,12 @@ def cmd_train(args: argparse.Namespace) -> int:
           f"{data.vectors.shape[0]} vectors on {data.device}, {len(data.users)} user(s); "
           + (f"project {per_project} alone; " if per_project else f"hold-out project {holdout}; ")
           + ", ".join(f"{k}={len(v)}" for k, v in splits.items()), flush=True)
+    empty = empty_split_reason(splits, val=args.val, time_holdout=args.time_holdout,
+                               purge_hours=args.purge_hours, select_on=args.select_on)
+    if empty is not None:
+        whose = f"project {per_project}: " if per_project is not None else ""
+        print(f"train: {whose}{empty}", file=sys.stderr)
+        return 2
     init_state = resolve_init_state(args, data, splits["train"], emb_dim)
     best, runs = sweep_lrs(data, splits, args, init_state)
     net = new_net(emb_dim, data.device, args.seed, args.arch)

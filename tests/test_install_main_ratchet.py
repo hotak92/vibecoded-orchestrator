@@ -448,7 +448,9 @@ _MAIN_SPAN_MAX = 1426
 # v0.2.112 (#448 fix round) — re-pinned DOWN 21554 -> 21515 (measured with
 # `wc -l`): the hub's force-kill moved to `vco_lib.hub_process`, which checks
 # that the pid is the hub first.
-_TOTAL_LINES_MAX = 21515
+# v0.2.113 — re-pinned DOWN 21515 -> 21512 (measured with `wc -l`): reading the
+# user's CONTEXT_STATE.md for the merge note moved to `vco_lib.merge_note`.
+_TOTAL_LINES_MAX = 21512
 
 
 def _measure() -> tuple:

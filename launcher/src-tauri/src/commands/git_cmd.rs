@@ -472,6 +472,19 @@ pub(crate) fn newest_release_tag(ls_remote_output: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The paths of a `git … -z` listing (NUL-separated, literal).
+///
+/// Every command whose output is read as paths passes `-z`: without it git
+/// prints a non-ASCII path quoted and octal-escaped (`"caff\303\250.md"`),
+/// which matches no file and reads as garbage in a dialog.
+pub(crate) fn parse_z_paths(stdout: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// `true` when the working tree has no modified/staged/untracked entries.
 ///
 /// Used as a guard in front of the launcher's only path-less

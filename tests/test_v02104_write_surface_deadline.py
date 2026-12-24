@@ -268,6 +268,10 @@ def _check_wrapper(tmp_path: Path, argv: list[str]) -> None:
 
 
 @_BASH
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: "
+           "tests/test_v02104_write_surface_deadline.py::test_ps1_wrapper_skips_writes_outside_the_project")
 def test_sh_wrapper_skips_writes_outside_the_project(tmp_path: Path) -> None:
     _check_wrapper(tmp_path, ["bash", str(WRAP_SH)])
 

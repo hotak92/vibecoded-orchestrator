@@ -56,7 +56,7 @@ In scope:
 
 Out of scope:
 
-- Vulnerabilities in upstream dependencies (Weaviate, Ollama, Claude
+- Vulnerabilities in upstream dependencies (Weaviate, llama.cpp, Claude
   Code, Tauri, Python stdlib, etc.) — please report those upstream.
   We'll bump the dependency once a fix lands upstream.
 - Vulnerabilities that require an attacker to already control the user's

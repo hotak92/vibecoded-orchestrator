@@ -265,7 +265,7 @@ Lists secret key names (never values) for a project or for `shared/` if no `--pr
 Reads the secret value from stdin only — `--value` is explicitly forbidden to prevent shell-history capture. Refuses interactive TTY stdin unless `--confirm-tty` is given. Writes atomically: `mktemp` → `cat > tmp` → `mv tmp target` → `chmod 600`. Appends a `set` entry to `audit.log`.
 
 ### `vct get --project NAME --key KEY [--trusted]`
-Prints secret value to stdout. Refuses when stdout is a TTY unless `--trusted` is given — a tripwire against accidental terminal scrollback / clipboard capture. Prefer `vct exec` for most use cases.
+Prints secret value to stdout. Refuses unless `--trusted` is given when stdout is a TTY (a tripwire against accidental terminal scrollback / clipboard capture) or when `CLAUDECODE` is set (an agent's stdout is the chat). An agent's bare `vct get` is refused by the `pre-tool-use` hook either way; a captured or piped one passes. Prefer `vct exec` for most use cases.
 
 ### `vct exec --project NAME --secret KEY[=VAR_NAME]... -- CMD [ARGS...]`
 Resolves secrets, validates all exist before running anything (fail-fast), then `exec env -i <safe-env> KEY=value CMD`. Secrets never appear in `ps` output, shell history, or `set -x` traces.
@@ -343,7 +343,7 @@ A file placed at the project root (one line = project name) used by `vct detect-
 > env-first → resolver-helper path.
 
 ### `git-credential-vct` — GitHub credential helper
-At `tools/vct-secrets/git-credential-vct`. Registered via `git config --global credential.https://github.com.helper '!<path>'`. Only responds to the `get` operation (never stores). Resolution order for `github_pat`: (1) walk `$PWD` upward for `.vct-project` → use `projects/<name>/github_pat`; (2) fallback to `VCT_PROJECT_ROOT_PATTERN/<segment>/` heuristic; (3) `shared/github_pat`. Refuses to read files with perms other than 600 or 400.
+At `tools/vct-secrets/git-credential-vct`. Registered via `git config --global credential.https://github.com.helper '!<path>'`. Only responds to the `get` operation (never stores). Resolution order for `github_pat`: (1) walk `$PWD` upward for `.vct-project` → use `projects/<name>/github_pat`; (2) fallback to `VCT_PROJECT_ROOT_PATTERN/<segment>/` heuristic; (3) `shared/github_pat`; (4) the token saved in the launcher (OS keychain), asked through the shipped resolver with the repo's project first, then the VCO checkout. Refuses to read files with perms other than 600 or 400. Names the store that answered on stderr, never the value. Runs on bash 3.2 (macOS). Register the script inside the VCO checkout: a copy is not updated and finds the launcher only through `VCT_ORCHESTRATOR_ROOT`.
 
 ---
 

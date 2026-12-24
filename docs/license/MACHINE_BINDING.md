@@ -86,8 +86,8 @@ sha256 hex string.
 | Tier            | Impact                                                                            |
 | --------------- | --------------------------------------------------------------------------------- |
 | Free            | None — no key, no binding.                                                        |
-| Pro / MAO       | LS re-activates idempotently per `instance_name`. New hash → new slot. If the user hits the 3-slot limit, deactivate an old slot at vibecodedtools.it/account. |
-| Enterprise      | Same as Pro/MAO.                                                                  |
+| Paid module / MAO | LS re-activates idempotently per `instance_name`. New hash → new slot. If the user hits the 3-slot limit, deactivate an old slot at vibecodedtools.it/account. |
+| Enterprise      | Same as above.                                                                    |
 | **Admin (Vault token)** | **Existing Vault entries' bound `machine_id_hash` values are stale.** First `license_refresh` after upgrade returns `machine_mismatch`. Resolution: click **Settings → License → Rebind to this machine** in the launcher (Agent S, v0.2.36). |
 
 The admin-token rebind flow calls the `/rebind-admin-token` edge function,
@@ -108,7 +108,7 @@ Both the Python validator and the Rust launcher honour the same env var
 name and the same empty-string semantics. Production code MUST NOT set
 it.
 
-## LS-side: instance binding (Pro / MAO / Enterprise)
+## LS-side: instance binding (paid licenses)
 
 For Lemon Squeezy-issued licenses, the edge function calls
 `POST /v1/licenses/activate` with:
@@ -125,12 +125,12 @@ LS dedupes activations by `instance_name`:
 - First call → creates a new instance, increments activation count.
 - Repeat call (same hash) → idempotent, returns existing instance.
 
-When `activation_count >= activation_limit` (3 for Pro), LS returns
+When `activation_count >= activation_limit` (3), LS returns
 HTTP 422. The edge function maps this to a 200 response with
 `{error: "instance_limit", message}` so the orchestrator can show a
 clean message rather than a generic 4xx.
 
-## Quota: 3 machines per Pro license
+## Quota: 3 machines per license
 
 This matches typical "1 desktop + 1 laptop + 1 spare" usage. Set on each
 variant in the LS dashboard (Activation type=`activations`, limit=3).

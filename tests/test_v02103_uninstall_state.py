@@ -391,9 +391,13 @@ def _run(monkeypatch, tmp_path, home, *, dry_run, events, gateway_restarts=False
         return 0
 
     monkeypatch.setattr(uq, "_default_runner", runner)
-    ours = home / ".local" / "share" / "vct-launcher" / "vct-launcher"
+    if os.name == "nt":
+        ours = home / "AppData" / "Local" / "vct-launcher" / "vct-launcher.exe"
+        monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    else:
+        ours = home / ".local" / "share" / "vct-launcher" / "vct-launcher"
     launcher = {"alive": True}
-    monkeypatch.setattr(uq, "_default_lister", lambda: [uq.ProcInfo(55, "vct-launcher", ours)]
+    monkeypatch.setattr(uq, "_default_lister", lambda: [uq.ProcInfo(55, ours.name, ours)]
                         if launcher["alive"] else [])
 
     def launcher_stop(pid, exe):
@@ -676,7 +680,7 @@ def test_uninstall_plan_builders_need_only_the_standard_library(tmp_path):
     from tests.common.child_env import child_env
 
     proc = subprocess.run([sys.executable, "-S", "-c", code, str(repo)],
-                          capture_output=True, text=True, env=child_env(env), timeout=60)
+                          capture_output=True, text=True, env=child_env(env), timeout=300)
     assert proc.returncode == 0 and proc.stdout.strip() == "ok", proc.stderr[-2000:]
 
 

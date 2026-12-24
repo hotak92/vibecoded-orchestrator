@@ -458,6 +458,12 @@ find_container_runtime() {
     command -v docker &>/dev/null
 }
 
+# An x86_64 Mac (not a Rosetta shell on Apple Silicon).
+is_intel_mac() {
+    case "${OSTYPE:-}" in darwin*) ;; *) return 1 ;; esac
+    [ "$(uname -m)" = "x86_64" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" != "1" ]
+}
+
 print_podman_manual_hint() {
     echo "" >&2
     echo "Install Podman manually, then re-run ./install.sh:" >&2
@@ -470,7 +476,14 @@ print_podman_manual_hint() {
             echo "  Alpine:           sudo apk add podman podman-compose" >&2
             ;;
         darwin*)
-            echo "  macOS (brew):  brew install podman podman-compose" >&2
+            if is_intel_mac; then
+                # MUST MATCH vco_lib/intel_mac.py PODMAN_HINT.
+                echo "  Intel Mac: Podman 6 and Homebrew's podman are Apple Silicon only. Install the" >&2
+                echo "  newest 5.8.x podman-installer-macos-amd64.pkg from" >&2
+                echo "  https://github.com/podman-container-tools/podman/releases" >&2
+            else
+                echo "  macOS (brew):  brew install podman podman-compose" >&2
+            fi
             echo "  Then:          podman machine init && podman machine start" >&2
             ;;
         *)
@@ -528,6 +541,8 @@ attempt_install_podman_linux() {
 }
 
 attempt_install_podman_macos() {
+    # Homebrew has no Podman for an Intel Mac; the caller prints the manual hint.
+    is_intel_mac && return 1
     if ! command -v brew >/dev/null 2>&1; then
         for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew /home/linuxbrew/.linuxbrew/bin/brew; do
             if [ -x "$candidate" ]; then

@@ -363,6 +363,12 @@ def _http_error_code(e: "urllib.error.HTTPError") -> str:
         return ""
 
 
+def _open_url(request: Any, timeout: float) -> Any:
+    from vco_lib.service_probe_http import open_url  # noqa: PLC0415 - as elsewhere here
+
+    return open_url(request, timeout)
+
+
 def _retry_without_project_id(
     event: dict[str, Any], url: str, token: str, timeout: float
 ) -> bool:
@@ -385,7 +391,7 @@ def _retry_without_project_id(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_url(req, timeout=timeout) as resp:
             return 200 <= resp.status < 300
     except Exception:  # noqa: BLE001 — the caller records the loss
         return False
@@ -468,7 +474,7 @@ def post_rl_event(event: dict[str, Any], timeout: float = _DEFAULT_TIMEOUT_S) ->
     )
     for attempt in (1, 2):
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _open_url(req, timeout=timeout) as resp:
                 if 200 <= resp.status < 300:
                     _note_hub_contact()
                     return True
@@ -651,7 +657,7 @@ def post_rl_prune(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_url(req, timeout=timeout) as resp:
             if 200 <= resp.status < 300:
                 try:
                     return json.loads(resp.read().decode("utf-8"))

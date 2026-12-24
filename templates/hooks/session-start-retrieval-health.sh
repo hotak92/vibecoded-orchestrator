@@ -90,6 +90,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 import urllib.request
 
 # MIRROR (category C) — must match vco_lib/weaviate_helpers.py::
@@ -102,7 +103,7 @@ import urllib.request
 # TestShippedMirrorParity, which EXECUTES these lines against the shared home.
 _WEAVIATE_URL_ENV = (os.environ.get("WEAVIATE_URL") or "").strip()
 _WEAVIATE_PORT_ENV = (os.environ.get("WEAVIATE_PORT") or "").strip()
-WEAVIATE_URL = (_WEAVIATE_URL_ENV or f"http://localhost:{_WEAVIATE_PORT_ENV or 8081}").rstrip("/")
+WEAVIATE_URL = (_WEAVIATE_URL_ENV or f"http://127.0.0.1:{_WEAVIATE_PORT_ENV or 8081}").rstrip("/")
 KG_COLLECTION = os.environ.get("KG_COLLECTION", "").strip()
 # Authoritative code-graph class prefix — READ from the launcher's env
 # projection, never re-derived here (see the header block for why).
@@ -139,7 +140,13 @@ def _aggregate(class_name):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        # This machine is never asked through a proxy (stdlib mirror of
+        # vco_lib/service_probe_http.py).
+        host = urllib.parse.urlsplit(WEAVIATE_URL).hostname or ""
+        direct = re.fullmatch(r"localhost|127(\.\d+){3}|::1", host) is not None
+        handlers = [urllib.request.ProxyHandler({})] if direct else []
+        opener = urllib.request.build_opener(*handlers)
+        with opener.open(req, timeout=TIMEOUT) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except Exception:
         return (ERROR, None)  # transport / parse failure -> could not check
@@ -356,6 +363,7 @@ if [ -n "$KG_FAIL_JSONL" ] && [ -f "$KG_FAIL_JSONL" ]; then
     KG_FAIL_MARKER="$KG_FAIL_MARKER" "$PY" - <<'KGFAILEOF' 2>/dev/null || true
 import json
 import os
+import time
 
 jsonl = os.environ.get("KG_FAIL_JSONL", "")
 root = os.environ.get("KG_FAIL_ROOT", "")
@@ -372,8 +380,17 @@ try:
         seen = int((fh.read() or "0").strip() or 0)
 except (OSError, ValueError):
     seen = 0
+seen_until = ""
 if seen < 0 or seen > size:
-    seen = 0            # log rotated / truncated → re-read from the start
+    # The log sweep trimmed the file (vco_lib/log_sweep.py): read it all and
+    # tell the rows already announced by their time. The marker was written at
+    # the last read.
+    seen = 0
+    try:
+        seen_until = time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(marker)))
+    except OSError:
+        pass
 if size == seen:
     raise SystemExit(0)
 
@@ -395,6 +412,8 @@ try:
                 continue
             # Only THIS project's rows: the stream is machine-wide.
             if root and row.get("project_root") and row["project_root"] != root:
+                continue
+            if seen_until and str(row.get("ts", "")) < seen_until:
                 continue
             rows.append(row)
 except OSError:

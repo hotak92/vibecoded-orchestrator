@@ -44,8 +44,8 @@ use super::Db;
 ///  - Uninstall scrub uses a DISTINCT set — `mcp_scan_rules.toml`
 ///    [bundled].uninstall_scrub_names (install.py) — NOT this list, because
 ///    the scrub rationale differs (code-embedding is a backend service,
-///    vct-coordination is Pro-tier). Don't conflate them.
-///  - `vct-coordination` is an orchestrator-shipped MCP (Pro-tier).
+///    vct-coordination is an optional module). Don't conflate them.
+///  - `vct-coordination` is an orchestrator-shipped MCP (optional module).
 ///  - `playwright` is the default-enabled browser-automation MCP
 ///    (`KNOWN_ISSUES.md` "First-install grew by ~150 MB for Playwright
 ///    MCP" entry).

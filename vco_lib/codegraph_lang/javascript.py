@@ -35,9 +35,9 @@ from vco_lib.codegraph_defs import extract_definitions, note_path
 from vco_lib.codegraph_lang._shared import (
     _extract_balanced_block,
     _extract_external_calls,
-    blank_block_comments_preserving_lines,
     build_api_entity,
     run_pure_extractor,
+    strip_comments,
 )
 
 
@@ -370,8 +370,7 @@ def extract_js_file(
         language = "JavaScript"
 
     # Strip single-line and multi-line comments for cleaner pattern matching
-    content_clean = re.sub(r'//.*$', '', content, flags=re.MULTILINE)
-    content_clean = blank_block_comments_preserving_lines(content_clean)
+    content_clean = strip_comments(content, "javascript")
 
     # --- Imports ---
     imports: List[str] = []

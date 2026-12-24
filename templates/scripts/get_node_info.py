@@ -29,7 +29,7 @@ from weaviate.classes.query import Filter
 # cannot drift.
 _WEAVIATE_URL_ENV = (os.getenv("WEAVIATE_URL") or "").strip()
 _WEAVIATE_PORT_ENV = (os.getenv("WEAVIATE_PORT") or "").strip()
-WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://localhost:{_WEAVIATE_PORT_ENV or 8081}"
+WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://127.0.0.1:{_WEAVIATE_PORT_ENV or 8081}"
 GRPC_PORT = int(os.getenv("GRPC_PORT", "50052"))
 
 
@@ -220,14 +220,24 @@ def get_weaviate_client():
         pass
     http_host = WEAVIATE_URL.replace("http://", "").replace("https://", "").split(":")[0]
     http_port = int(WEAVIATE_URL.split(":")[-1]) if ":" in WEAVIATE_URL else 8081
+    grpc_host = http_host
+    additional_config = None
+    try:
+        from vco_lib.loopback_address import connect_host
+        from vco_lib.weaviate_helpers import direct_grpc_config
+        grpc_host = connect_host(http_host, http_port)
+        additional_config = direct_grpc_config(http_host)
+    except ImportError:
+        pass
 
     return weaviate.connect_to_custom(
         http_host=http_host,
         http_port=http_port,
         http_secure=False,
-        grpc_host=http_host,
+        grpc_host=grpc_host,
         grpc_port=GRPC_PORT,
-        grpc_secure=False
+        grpc_secure=False,
+        additional_config=additional_config,
     )
 
 def _collections_to_search() -> list[str]:

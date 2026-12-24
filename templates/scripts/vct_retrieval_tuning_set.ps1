@@ -2,6 +2,8 @@
 # Copyright (c) 2026 VibeCoded Tools
 # Parity: kept in step with vct_retrieval_tuning_set.sh (every behaviour
 # must match the .sh sibling).
+# v0.2.113: the .sh sibling looks for a real python3 and jq under Git Bash
+# (vct_windows_tools.sh); this file parses JSON with PowerShell and needs neither.
 #
 # vct_retrieval_tuning_set.ps1 — write a single retrieval tuning value
 # (or reset the whole block to defaults) into

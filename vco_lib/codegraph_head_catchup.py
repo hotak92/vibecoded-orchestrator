@@ -20,7 +20,12 @@ The catch-up closes that gap WITHOUT installing git hooks into user repos:
 
 1. read this project's recorded ``last_analyzed_commit`` (hub ``/config``,
    ``code_graph_last_analyzed_commit``) and the main checkout's HEAD;
-2. equal → nothing to do (the leave-alone case);
+2. equal → nothing to do (the leave-alone case), unless the project's
+   ``.vcoignore`` is not the one the graph was built with
+   (:func:`vco_lib.codegraph_ignore_file.change_pending`): then one incremental
+   walk removes the rows of the files it now leaves out and adds the files it
+   no longer does. A project without a commit gets a full walk for that, and
+   for nothing else;
 3. behind, and the recorded commit is an ANCESTOR of HEAD → the files in
    ``git diff --name-only <recorded>..HEAD`` are filtered (code extension, no
    transient ``.claude/state`` scratch, existing files only) and analyzed in
@@ -86,19 +91,21 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+from vco_lib import codegraph_ignore_file as _ignore_file
 from vco_lib import codegraph_root_lock as _root_lock
 from vco_lib.codegraph_extras_refresh import (
     AnalyzerResult,
     RunLog,
     run_analyzer,
 )
+from vco_lib.codegraph_lang.config import CONFIG_FORMATS
+from vco_lib.codegraph_source_filter import CODE_EXT_TO_LANG
 from vco_lib.git_meta import git_head_sha, linked_worktree_main, run_git
 from vco_lib.paths import looks_like_orchestrator_root
 
@@ -130,11 +137,15 @@ BACKOFF_BASE_SECONDS = 3600
 #: Ceiling of the doubling window.
 BACKOFF_MAX_SECONDS = 6 * 3600
 
-#: The extensions a changed file must carry to be handed to the analyzer
-#: (the analyzer applies its own language and ignore rules on top).
-CODE_RE = re.compile(
-    r"\.(py|js|mjs|jsx|ts|tsx|go|rs|lua|cpp|cc|cxx|c|h|hpp|java|rb|cs|proto|json|ini|tweakers|sh|bash)$"
-)
+
+def is_indexed_path(path: str) -> bool:
+    """Does the analyzer index files with this extension? Its own table
+    (code + config files): a second list here once missed ``.ps1``, ``.psm1``
+    and ``.svelte``, and a commit of only those was recorded as indexed. The
+    analyzer applies its own name and ignore rules on top."""
+    ext = Path(path).suffix.lower()
+    return ext in CODE_EXT_TO_LANG or ext in CONFIG_FORMATS
+
 
 
 # ── Share the extras' interpreter + analyzer runner ──────────────────────
@@ -354,7 +365,7 @@ def _str_or_none(value: object) -> Optional[str]:
 def indexable_files(root: str, rel_paths: Sequence[str]) -> tuple[list[str], int]:
     """``(absolute paths to index, count of vanished code files)``.
 
-    A code extension (``CODE_RE``), no transient ``.claude/state`` scratch, and
+    An indexed extension (:func:`is_indexed_path`), no transient ``.claude/state`` scratch, and
     the file must still exist. A path that no longer exists is counted, never
     queued — the brief's "existing, indexable files only". Deletions are the
     incremental walk's job (it prunes by ``--since-commit``), not this batch's.
@@ -363,7 +374,7 @@ def indexable_files(root: str, rel_paths: Sequence[str]) -> tuple[list[str], int
     keep: list[str] = []
     vanished = 0
     for rel in rel_paths:
-        if not CODE_RE.search(rel):
+        if not is_indexed_path(rel):
             continue
         if "/.claude/state/" in f"/{rel.replace(os.sep, '/')}":
             continue
@@ -551,7 +562,8 @@ def catchup(
     path reconciliation when it is due. Returns the catch-up outcome (one of
     ``up_to_date``, ``no_git_head``, ``no_config``, ``not_bound``,
     ``worktree_session``, ``diff_failed``, ``busy``, ``backoff``,
-    ``analyzer_failed``, ``record_failed``, ``recorded``). Never raises."""
+    ``analyzer_failed``, ``record_failed``, ``recorded``, ``rules_applied`` = a
+    changed ``.vcoignore`` in a project without git). Never raises."""
     if deps is None:
         from vco_lib import project_config
 
@@ -600,10 +612,16 @@ def catchup(
 
     def _advance() -> str:
         head = deps.git_head(root)
-        if not head:
+        rules = _ignore_file.rules_for(root)
+        if rules.problem:
+            log(f"{_ignore_file.IGNORE_FILE} of project={root} is not used: {rules.problem}; "
+                "the rules the graph was last built with stay in force")
+        rules_changed = _ignore_file.change_pending(root, prefix)
+        if not head and not rules_changed:
             log(f"skip project={root}: no git HEAD (not a repo, no commits, or git missing)")
+            _clear_backoff(state_dir, project_id)
             return "no_git_head"
-        if recorded and recorded == head:
+        if recorded and recorded == head and not rules_changed:
             # Nothing to converge, so any earlier failure chain is over: drop the
             # backoff state (review LOW) so the NEXT real difference starts fresh.
             _clear_backoff(state_dir, project_id)
@@ -634,6 +652,32 @@ def catchup(
 
         def _result(ok: bool, label: str) -> str:
             return _recorded() if ok else _failed("record_failed", label)
+
+        def _rules_note() -> None:
+            note = _ignore_file.last_note(root, prefix) if rules_changed else ""
+            if note:
+                log(f"{_ignore_file.IGNORE_FILE} of project={root}: {note}")
+
+        if not head:
+            # v0.2.113: without a commit there is no diff and nothing to record,
+            # but changed ignore rules are applied here too: one full walk, in
+            # which every unchanged file is skipped by its hash.
+            res = _run_walk(
+                root, prefix, "no git HEAD", None, full=True, lock_root=lock_root,
+                analyzer=analyzer, python=python, state_dir=state_dir, log=log,
+                timeout=timeout, deps=deps, label="ignore_file",
+            )
+            if res.reason == "busy":
+                return "busy"
+            _rules_note()
+            if not res.ok or _ignore_file.change_pending(root, prefix):
+                log(f"ignore_file: FAILED project={project_id} without git: "
+                    f"{res.reason}; the changed rules stay to be applied")
+                return _failed("analyzer_failed", "ignore_file")
+            log(f"ignore_file: applied project={project_id} without git: "
+                f"files={res.files_analyzed} ms={res.duration_ms} {res.tally}")
+            _clear_backoff(state_dir, project_id)
+            return "rules_applied"
 
         if not recorded:
             log(
@@ -705,7 +749,7 @@ def catchup(
         # analyzer's ``--incremental --since-commit`` walk does that (its
         # deleted-file pass). Same route as a huge diff: one incremental walk
         # instead of a scoped batch that cannot express a deletion.
-        if not files and vanished == 0:
+        if not files and vanished == 0 and not rules_changed:
             ok, why = deps.record(project_id, head)
             log(
                 f"{'recorded' if ok else 'NOT RECORDED'} project={project_id} "
@@ -713,8 +757,9 @@ def catchup(
             )
             return _result(ok, "empty_diff")
 
-        if vanished > 0 or len(files) > max_files:
-            label = "deleted_files" if vanished > 0 else "huge_diff"
+        if vanished > 0 or len(files) > max_files or rules_changed:
+            label = ("ignore_file" if rules_changed
+                     else "deleted_files" if vanished > 0 else "huge_diff")
             res = _run_walk(
                 root, prefix, head, recorded, full=False, lock_root=lock_root,
                 analyzer=analyzer, python=python, state_dir=state_dir, log=log,
@@ -722,6 +767,7 @@ def catchup(
             )
             if res.reason == "busy":
                 return "busy"
+            _rules_note()
             if not res.ok:
                 log(
                     f"{label}: FAILED project={project_id} {recorded[:12]}..{head[:12]}: "
@@ -736,6 +782,10 @@ def catchup(
                 f"deleted_files={res.deleted_files} removed_entities={res.deleted_entities} "
                 f"ms={res.duration_ms} {res.tally}: {why}",
             )
+            if ok and _ignore_file.change_pending(root, prefix):
+                # The walk could not finish applying the rules (a partial
+                # cleanup): asked again, with the backoff of a failed run.
+                return _failed("recorded", label)
             return _result(ok, label)
 
         key = path_key(lock_root)
@@ -794,6 +844,10 @@ def catchup(
                 reconcile_if_due(root, prefix, state_dir, log, analyzer=analyzer, python=python)
         except Exception as exc:  # noqa: BLE001 — the reconcile never fails the catch-up
             log(f"path-reconcile: ERROR unexpected: {exc!r}")
+        from vco_lib.codegraph_left_out import CONDITION_ID, tell
+
+        if tell(root, prefix):
+            log(f"told the project which folders left the code graph by default ({CONDITION_ID})")
     return outcome
 
 

@@ -85,7 +85,7 @@ def _rows(project: Path, hook: str) -> list[dict]:
 
 
 def _registered(repo: Path, wt: Path) -> bool:
-    return f"worktree {wt}" in _git(repo, "worktree", "list", "--porcelain").stdout
+    return f"worktree {wt.as_posix()}\n" in _git(repo, "worktree", "list", "--porcelain").stdout
 
 
 # ── SubagentStop: mark, never remove ────────────────────────────────────────
@@ -217,9 +217,10 @@ def test_current_session_candidate_is_never_swept(flavour: str, tmp_path: Path) 
 
 
 # The in-use check reads /proc/<pid>/cwd on Linux and asks lsof on macOS;
-# elsewhere (Windows) it cannot tell, and "cannot tell" keeps the worktree too.
+# Windows refuses to rename a folder a process works in. Elsewhere it cannot
+# tell, and "cannot tell" keeps the worktree too.
 _CWD_SCAN = sys.platform.startswith("linux") or sys.platform == "darwin"
-_IN_USE_REASON = "in_use" if _CWD_SCAN else "in_use_unknown"
+_IN_USE_REASON = "in_use" if _CWD_SCAN or sys.platform == "win32" else "in_use_unknown"
 
 
 def _idle_process(cwd: Path) -> subprocess.Popen:
@@ -443,10 +444,10 @@ def test_merged_lane_whose_git_fails_is_kept(flavour: str, tmp_path: Path) -> No
     _merge(repo, wt)
     gitfile = wt / ".git"
     saved = gitfile.read_text(encoding="utf-8")
-    gitfile.write_text("gitdir: /nonexistent/broken\n", encoding="utf-8")
+    _rewrite(gitfile, "gitdir: /nonexistent/broken\n")
     _session(flavour, "SessionStart", repo, "s2")
     assert wt.is_dir() and (wt / "feature.py").is_file()
-    gitfile.write_text(saved, encoding="utf-8")
+    _rewrite(gitfile, saved)
 
 
 def _handmade(repo: Path, name: str, mode: str, wt: Path, base: str, **extra: str) -> None:
@@ -538,9 +539,29 @@ def _win_session(flavour: str, hooks: Path, project: Path, sid: str) -> None:
     assert proc.stdout == ""
 
 
-def _readonly(folder: Path):
-    folder.chmod(0o555)
-    return folder
+class _readonly:
+    """``folder`` whose worktrees cannot be moved until ``chmod(0o755)``. On
+    Windows that is what the tests are about: a process works in each of them."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.busy = [_idle_process(d) for d in folder.iterdir()
+                     if d.is_dir()] if sys.platform == "win32" else []
+        folder.chmod(0o555)
+
+    def chmod(self, mode: int) -> None:
+        for proc in self.busy:
+            proc.kill()
+            proc.wait()
+        self.folder.chmod(mode)
+
+
+def _rewrite(path: Path, text: str) -> None:
+    """In place: a worktree's ``.git`` is hidden on Windows, where a hidden
+    file cannot be replaced by opening it for writing."""
+    with path.open("r+", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+        fh.truncate()
 
 
 @pytest.mark.parametrize("flavour", FLAVOURS)

@@ -19,7 +19,7 @@ import hashlib
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from vco_lib.codegraph_entities import (
     CodeEntity,
@@ -33,8 +33,8 @@ from vco_lib.codegraph_defs import extract_definitions, note_path
 from vco_lib.codegraph_lang._shared import (
     _extract_balanced_block,
     _extract_external_calls,
-    blank_block_comments_preserving_lines,
     run_pure_extractor,
+    strip_comments,
 )
 
 
@@ -201,8 +201,7 @@ def extract_go_file(
     relative_path = file_path.relative_to(repo_root).as_posix()
 
     # Strip comments
-    content_clean = re.sub(r'//.*$', '', content, flags=re.MULTILINE)
-    content_clean = blank_block_comments_preserving_lines(content_clean)
+    content_clean = strip_comments(content, "go")
 
     # Imports
     single_imports = re.findall(r'import\s+"([^"]+)"', content)
@@ -217,6 +216,8 @@ def extract_go_file(
     # Records: types (name, start_line, end_line, methods, is_struct_or_interface);
     #          funcs (name, args, start_line, end_line).
     defs = extract_definitions("go", content, origin=relative_path)
+    #: The receiver type of a method (names same-named twins).
+    owners: Dict[Tuple[str, int], Optional[str]] = {}
     if defs is not None:
         note_path("go", "tree-sitter")
         types = [
@@ -224,6 +225,7 @@ def extract_go_file(
             for c in defs.classes
         ]
         funcs = [(f.name, f.params, f.start_line, f.end_line) for f in defs.functions]
+        owners = {(f.name, f.start_line): f.container for f in defs.functions}
     else:
         note_path("go", "regex")
         regex_types, funcs = _regex_go_definitions(content_clean, source_lines)
@@ -300,6 +302,7 @@ def extract_go_file(
             name=fname, full_name=full_name,
             body=body, signature=signature, doc="",
             start_line=start_line, end_line=end_line,
+            owner=owners.get((fname, start_line)),
             is_async=False, project=helpers.project_name,
             deferred_embed=(
                 lambda sig=signature, fb=body:

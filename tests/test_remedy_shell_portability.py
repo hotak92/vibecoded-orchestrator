@@ -28,10 +28,11 @@ The three shapes, and why each is a defect and not a style nit:
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
 
 import pytest
@@ -41,6 +42,53 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from vco_lib import remedy_shell  # noqa: E402
+
+
+def test_a_quoted_path_reads_the_same_in_every_windows_shell(on_windows):
+    r"""v0.2.113: ``'C:\\\\VCO'`` kept its quotes in cmd.exe."""
+    assert remedy_shell.quoted(PureWindowsPath(r"C:\VCO\my proj")) == '"C:/VCO/my proj"'
+    assert remedy_shell.quoted("My Project") == '"My Project"'
+    # A folder that arrives as text, not as a Path (the root row of the launcher DB).
+    assert remedy_shell.quoted(r"C:\VCO\my proj") == '"C:/VCO/my proj"'
+    assert remedy_shell.quoted(r"\\srv\share\x") == '"//srv/share/x"'
+
+
+def test_the_printed_migration_command_is_a_windows_one_on_windows(on_windows):
+    from vco_lib.migrate_deferral import migrate_command
+
+    text = migrate_command("My Project", "http://localhost:8081", PureWindowsPath(r"C:\VCO\p"))
+    lines = [ln for ln in text.splitlines() if not ln.startswith("#")]
+    assert len(lines) == 2
+    for line in lines:
+        assert "&&" not in line and "'" not in line and "bin/python" not in line
+        assert '--name "My Project"' in line and '--project-folder "C:/VCO/p"' in line
+
+
+def test_a_command_line_keeps_its_paths_in_git_bash(on_windows):
+    line = remedy_shell.command_line([r"C:\VCO\.venv\python.exe", "-m", "x",
+                                      "--folder", PureWindowsPath(r"C:\my proj\p"), r"a\b"])
+    assert line == 'C:/VCO/.venv/python.exe -m x --folder "C:/my proj/p" a\\b'
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the three shells of Windows")
+@pytest.mark.parametrize("shell", ["cmd", "powershell", "bash"])
+def test_a_printed_command_line_runs_in_each_windows_shell(shell, tmp_path):
+    folder = tmp_path / "my project"
+    folder.mkdir()
+    probe = tmp_path / "probe.py"
+    probe.write_text("import sys\nprint(sys.argv[1])\n", encoding="utf-8")
+    line = remedy_shell.command_line([sys.executable, probe, folder])
+    argv = {"cmd": f"cmd.exe /d /c {line}",
+            "powershell": ["powershell.exe", "-NoProfile", "-Command", line],
+            "bash": ["bash", "-c", line]}[shell]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert Path(done.stdout.strip()) == folder
+
+
+def test_a_quoted_path_keeps_its_form_off_windows(monkeypatch):
+    monkeypatch.setattr(remedy_shell, "is_windows", lambda: False)
+    assert remedy_shell.quoted(PurePosixPath("/a b/c")) == "'/a b/c'"
 
 
 @pytest.fixture
@@ -59,6 +107,8 @@ def on_windows(monkeypatch):
 
 @pytest.fixture
 def on_posix(monkeypatch):
+    if os.name == "nt":
+        pytest.skip("renders POSIX paths, which pathlib cannot spell on Windows")
     monkeypatch.setattr(sys, "platform", "linux")
 
 

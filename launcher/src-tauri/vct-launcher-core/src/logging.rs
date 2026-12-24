@@ -248,9 +248,9 @@ pub fn log_dir() -> PathBuf {
 ///
 /// **The sweep is stem-scoped, and that is load-bearing, not defensive
 /// styling.** `<vct_root>/logs/` is a SHARED directory that predates this
-/// sink: the Python deferral-retry driver already writes
-/// `deferral-retry-<timestamp>.log` there (a live install had 1,600+ of
-/// them), and other VCO tooling has parked one-off `*.log` files there too.
+/// sink: the Python side writes its per-run logs there (pruned by
+/// `vco_lib/log_sweep.py`, never here), and other VCO tooling has parked
+/// one-off `*.log` files there too.
 /// A sweep that deleted "the oldest N files in the directory" would eat
 /// them. `prune_old_logs` only ever deletes `<stem>.<date>.log` files it
 /// wrote itself; `prune_leaves_files_it_does_not_own` pins that.

@@ -414,8 +414,10 @@ def test_chunker_deferral_commands_parse_clean(cli_registry):
     for line in _extract_command_lines(content):
         if "code-graph-analyze" in line:
             argv = shlex.split(line)
-            # argv[0] is the script path; the analyzer parser sees the rest.
-            _, extras = analyzer_parser.parse_known_args(argv[1:])
+            # What follows the script path (on Windows: after powershell.exe's
+            # own options) is what the analyzer parser sees.
+            script = next(i for i, a in enumerate(argv) if "code-graph-analyze" in a)
+            _, extras = analyzer_parser.parse_known_args(argv[script + 1:])
             assert not extras, f"unrecognized arguments {extras} in: {line}"
             checked += 1
         elif "kg-sync" in line:

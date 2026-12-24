@@ -150,7 +150,10 @@ else:
         "session=$SessionId"
     )
     try {
-        $pyCode | & $VenvPy - @pyArgs 2>$null
+        # As a file, never through `python -`: an interpreter still reading its
+        # program from a pipe outlived a killed hook on Windows (v0.2.113).
+        . (Join-Path $ScriptDir "_lib/run-python-program.ps1")
+        Invoke-VcoPythonProgram -Python $VenvPy -Body $pyCode -Arguments $pyArgs 2>$null
     } catch { }
 }
 

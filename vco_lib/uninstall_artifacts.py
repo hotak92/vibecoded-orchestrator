@@ -291,6 +291,13 @@ def _plan_state_files(plan: Plan, vct_root: Path) -> None:
         _add_file(plan, ensure_lock_path(service, vct_root), f"{service} ensure lock", vct_root)
     for basename in LAUNCHER_INSTANCE_FILES:
         _add_file(plan, state / basename, "launcher single-instance lock", vct_root)
+    from vco_lib.container_session_answer import ANSWER_REL
+    from vco_lib.log_sweep import CLAIM_REL
+
+    _add_file(plan, vct_root.joinpath(*CLAIM_REL), "log-sweep claim", vct_root)
+    answer = vct_root.joinpath(*ANSWER_REL)
+    for path in (answer, answer.with_name(answer.name + ".lock")):
+        _add_file(plan, path, "container-runtime answer", vct_root)
     claims = state / "codegraph-walk-claims"
     if claims.is_dir() and _through_real_dirs(claims / "x", vct_root):
         for lock in sorted(claims.glob("*.lock")):

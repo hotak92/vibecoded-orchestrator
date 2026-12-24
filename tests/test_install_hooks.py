@@ -102,7 +102,9 @@ class SettingsMergePreservesUserSettingsTest(unittest.TestCase):
             # A template hook change → update merges (user keys win, but the
             # NEW template hook command must APPEND — the "template hooks append
             # without duplicating" half of the contract the docstring promises).
-            tmpl = root / "templates" / "settings.json.linux.template"
+            tmpl = root / "templates" / (
+                "settings.json.windows.template" if sys.platform == "win32"
+                else "settings.json.linux.template")
             t = json.loads(tmpl.read_text(encoding="utf-8"))
             t.setdefault("hooks", {})["PostToolUse"] = [
                 {"matcher": "*", "hooks": [{"type": "command",
@@ -207,7 +209,7 @@ class DelegatedHooksInstallIntegrationTest(unittest.TestCase):
             # PLAN-v0285 D7: exec bit PRESENT (source mode is now 0o700 via the
             # bundle, not 0o755 — but S_IXUSR is what matters; the v0.2.53
             # mode-664 regression must stay dead).
-            for h in installed_sh:
+            for h in installed_sh if sys.platform != "win32" else ():  # no such bit there
                 self.assertTrue(h.stat().st_mode & 0o100,
                                 f"{h.name} lost the owner-execute bit")
 

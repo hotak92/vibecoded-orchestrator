@@ -414,39 +414,26 @@ def test_stat_signature_none_on_missing_file(tmp_path):
 
 
 def test_online_rpc_short_circuited_when_online_training_disabled(monkeypatch):
-    """Concern-C: when online training is disabled, the monitor does NOT build
-    an RL client for the /rl_update POST (short-circuited) even if a container
-    would otherwise be reachable. Local capture is unaffected — verified by the
-    capture-gating tests above; here we assert the RPC path is skipped."""
+    """Concern-C: with online training disabled, the one sender of citations to
+    the reranker (``learner_feed.send_citation``) builds no RL client, even
+    where reranking is on."""
     import claude_mcp_servers.weaviate_mcp.server as srv
+    from claude_mcp_servers.rl_client import search_pipeline
+    from claude_mcp_servers.rl_client.learner_feed import send_citation
 
-    for k in (
-        "RL_ONLINE_TRAINING_DISABLED_GLOBAL",
-        "RL_LOCAL_LOGGING_DISABLED",
-        "RL_LOCAL_LOGGING_DISABLED_GLOBAL",
-    ):
-        monkeypatch.delenv(k, raising=False)
+    monkeypatch.delenv("RL_ONLINE_TRAINING_DISABLED_GLOBAL", raising=False)
+    monkeypatch.setattr(search_pipeline, "_resolve_rl_enabled", lambda: True)
+    built: list = []
+    monkeypatch.setattr(srv, "_get_rl_client", lambda: built.append(1))
+    ctx = {"nodes": [{"title": "n", "shown_rank": 0}], "query_emb": [0.1]}
+    citation = {"cosine_sims": {"n": 0.5}, "literal_cited": {}}
+
     monkeypatch.setenv("RL_ONLINE_TRAINING_DISABLED", "true")
-
-    # If online training were NOT disabled, the monitor calls
-    # server._get_rl_client() to build the RPC client. Spy it; assert NOT called
-    # when the online-gate short-circuits.
-    called = {"get_client": 0}
-
-    def _spy_get_client():
-        called["get_client"] += 1
-        return None
-
-    # Drive the online-gate branch in isolation: replicate the exact guard the
-    # monitor uses.
-    from claude_mcp_servers.rl_client.telemetry_writer import _online_training_disabled
-    assert _online_training_disabled() is True
-    # The monitor code does: client = None if _online_off else server._get_rl_client()
-    with patch.object(srv, "_get_rl_client", _spy_get_client):
-        online_off = _online_training_disabled()
-        client = None if online_off else srv._get_rl_client()
-    assert client is None
-    assert called["get_client"] == 0, "online-disabled must short-circuit _get_rl_client"
+    assert asyncio.run(send_citation("t", ctx, citation)) == "off"
+    assert built == []
+    monkeypatch.delenv("RL_ONLINE_TRAINING_DISABLED")
+    assert asyncio.run(send_citation("t", ctx, citation)) == "no_container"
+    assert built == [1]
 
 
 def test_monitor_idle_poll_short_circuits_unchanged_transcript(tmp_path, monkeypatch):

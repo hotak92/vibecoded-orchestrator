@@ -435,7 +435,7 @@ def stage_pending(
 def read_pending(path: "str | Path") -> Optional[dict]:
     """Read one pending file. Returns the payload dict or None on soft-fail."""
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:  # as the writer wrote it, on Windows too
             return json.load(fh)
     except Exception:  # noqa: BLE001
         return None

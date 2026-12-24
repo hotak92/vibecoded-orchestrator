@@ -205,6 +205,7 @@ class TestPidProbe(unittest.TestCase):
         # Guard the Windows footgun: os.kill(pid, 0) on Windows KILLS
         # the process. The win32 branch must go through ctypes, never
         # os.kill. We simulate by flipping sys.platform.
+        pid = os.getpid() if sys.platform == "win32" else 1234
         with mock.patch.object(install.sys, "platform", "win32"), \
              mock.patch.object(install.os, "kill",
                                side_effect=AssertionError(
@@ -212,7 +213,7 @@ class TestPidProbe(unittest.TestCase):
             # ctypes.windll doesn't exist on Linux → the except branch
             # returns the conservative True. The assertion is that
             # os.kill was never reached.
-            self.assertTrue(install._pid_is_alive_for_deferral(1234))
+            self.assertTrue(install._pid_is_alive_for_deferral(pid))
 
 
 class TestUnknownConditionsStillPreserved(unittest.TestCase):

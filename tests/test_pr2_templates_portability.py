@@ -39,6 +39,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tests.common.windows_shell import native_path  # noqa: E402
 from vco_lib import project_init  # noqa: E402
 
 
@@ -51,12 +52,12 @@ class AgentSubsTests(unittest.TestCase):
     def test_orchestrator_root_resolves_to_absolute_path(self):
         orch = Path("/opt/vco-clone")
         subs = project_init._agent_subs(orch)
-        self.assertEqual(subs["{{ORCHESTRATOR_ROOT}}"], "/opt/vco-clone")
+        self.assertEqual(subs["{{ORCHESTRATOR_ROOT}}"], str(Path("/opt/vco-clone")))
 
     def test_projects_root_is_orch_parent(self):
         orch = Path("/opt/vco-clone")
         subs = project_init._agent_subs(orch)
-        self.assertEqual(subs["{{PROJECTS_ROOT}}"], "/opt")
+        self.assertEqual(subs["{{PROJECTS_ROOT}}"], str(Path("/opt")))
 
     def test_home_resolves_to_actual_home(self):
         orch = Path("/opt/vco-clone")
@@ -91,7 +92,7 @@ class AgentSubsTests(unittest.TestCase):
         for k, v in subs.items():
             body = body.replace(k, v)
         # A: absolute (for YAML execvp consumers)
-        self.assertIn("/opt/vco-clone/claude_mcp_servers/foo", body)
+        self.assertIn(f"{orch}/claude_mcp_servers/foo", body)
         # B: literal env var (for shell / Python consumers)
         self.assertIn("${VCT_ORCHESTRATOR_ROOT}/claude_mcp_servers/foo", body)
 
@@ -104,9 +105,9 @@ class AgentSubsTests(unittest.TestCase):
         orch = Path("/opt/vco-clone")
         proj = Path("/home/user/MyProject")
         subs = project_init._agent_subs(orch, project_root=proj)
-        self.assertEqual(subs["{{PROJECT_ROOT}}"], "/home/user/MyProject")
+        self.assertEqual(subs["{{PROJECT_ROOT}}"], str(Path("/home/user/MyProject")))
         # Sanity: doesn't shadow {{ORCHESTRATOR_ROOT}}.
-        self.assertEqual(subs["{{ORCHESTRATOR_ROOT}}"], "/opt/vco-clone")
+        self.assertEqual(subs["{{ORCHESTRATOR_ROOT}}"], str(Path("/opt/vco-clone")))
 
     def test_project_root_falls_back_to_orchestrator_when_none(self):
         """Orchestrator self-install: `project_root` is None.
@@ -116,10 +117,10 @@ class AgentSubsTests(unittest.TestCase):
         substitution failing."""
         orch = Path("/opt/vco-clone")
         subs = project_init._agent_subs(orch)
-        self.assertEqual(subs["{{PROJECT_ROOT}}"], "/opt/vco-clone")
+        self.assertEqual(subs["{{PROJECT_ROOT}}"], str(Path("/opt/vco-clone")))
         # And explicit None has the same fallback.
         subs2 = project_init._agent_subs(orch, project_root=None)
-        self.assertEqual(subs2["{{PROJECT_ROOT}}"], "/opt/vco-clone")
+        self.assertEqual(subs2["{{PROJECT_ROOT}}"], str(Path("/opt/vco-clone")))
 
     def test_project_root_substitution_round_trip(self):
         """Apply substitutions to an agent body using all 4 placeholders,
@@ -137,11 +138,11 @@ class AgentSubsTests(unittest.TestCase):
         )
         for k, v in subs.items():
             body = body.replace(k, v)
-        self.assertIn("Orchestrator: /opt/vco-clone", body)
-        self.assertIn("Project: /home/user/MyProject", body)
-        self.assertIn("Projects parent: /opt", body)
+        self.assertIn(f"Orchestrator: {orch}", body)
+        self.assertIn(f"Project: {proj}", body)
+        self.assertIn(f"Projects parent: {orch.parent}", body)
         self.assertIn("Env-var form: ${VCT_ORCHESTRATOR_ROOT}", body)
-        self.assertIn("Project file: /home/user/MyProject/CLAUDE.md", body)
+        self.assertIn(f"Project file: {proj}/CLAUDE.md", body)
 
     def test_project_root_distinct_from_orchestrator_root(self):
         """Most realistic case: project lives next to (not inside) the
@@ -153,11 +154,11 @@ class AgentSubsTests(unittest.TestCase):
         self.assertNotEqual(subs["{{ORCHESTRATOR_ROOT}}"], subs["{{PROJECT_ROOT}}"])
         self.assertEqual(
             subs["{{ORCHESTRATOR_ROOT}}"],
-            "/home/user/code/orch",
+            str(Path("/home/user/code/orch")),
         )
         self.assertEqual(
             subs["{{PROJECT_ROOT}}"],
-            "/home/user/code/proj",
+            str(Path("/home/user/code/proj")),
         )
 
 
@@ -225,7 +226,7 @@ class StaleOrchRootHealTests(unittest.TestCase):
             self.assertIn(str(new_orch), healed)
             # Action should be `overwrite` (heal), not `preserve` (would
             # have skipped) and not `noop` (content actually changed).
-            agent_rel = str(Path(".claude") / "agents" / "example-agent.md")
+            agent_rel = (Path(".claude") / "agents" / "example-agent.md").as_posix()
             self.assertIn(agent_rel, result["actions"]["overwrite"])
             self.assertNotIn(agent_rel, result["actions"]["preserve"])
 
@@ -264,7 +265,7 @@ class StaleOrchRootHealTests(unittest.TestCase):
             result = project_init.install_project_bundle(
                 project, orchestrator_root=new_orch, update_mode=True,
             )
-            agent_rel = str(Path(".claude") / "agents" / "example-agent.md")
+            agent_rel = (Path(".claude") / "agents" / "example-agent.md").as_posix()
             # Adopted (heal did NOT fire — the tampered bytes failed the
             # round-trip), never overwrite/heal.
             self.assertIn(agent_rel, result["actions"]["adopt"])
@@ -566,12 +567,12 @@ class EnsureContainersHookTests(unittest.TestCase):
             out = subprocess.run(
                 ["bash", "-c", f'. "{lib}"; vco_resolve_compose_dir "$1"; printf %s "$COMPOSE_DIR"',
                  "x", str(root)], env=env, capture_output=True, text=True, timeout=30).stdout
-            self.assertEqual(out, str(root / "infrastructure"))
+            self.assertEqual(native_path(out), str(root / "infrastructure"))
             (root / "infrastructure").rmdir()
             out = subprocess.run(
                 ["bash", "-c", f'. "{lib}"; vco_resolve_compose_dir "$1"; printf %s "$COMPOSE_DIR"',
                  "x", str(root)], env=env, capture_output=True, text=True, timeout=30).stdout
-            self.assertEqual(out, str(root / "claude_mcp_servers"))
+            self.assertEqual(native_path(out), str(root / "claude_mcp_servers"))
 
     def test_hook_honors_vct_orchestrator_root_env(self):
         text = self.HOOK_SH.read_text(encoding="utf-8")

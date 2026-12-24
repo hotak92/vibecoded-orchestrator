@@ -207,39 +207,48 @@ class TestParserAndWiring:
         assert args.source_file is None
         assert args.exclude_file is None
 
-    def test_main_threads_flags_into_query_structure(
-            self, qcg: types.ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Behavioural wiring pin: main() must pass the three new values
-        through to query_structure (mutate the call and this goes red)."""
+    @pytest.mark.parametrize("query_type", ["callers", "methods"])
+    def test_main_threads_flags_into_the_lookup(
+            self, qcg: types.ModuleType, monkeypatch: pytest.MonkeyPatch,
+            capsys: pytest.CaptureFixture, query_type: str) -> None:
+        """Behavioural wiring pin: main() must pass the flags through, to
+        hook_callers for ``callers`` and to query_structure for the rest."""
         recorded: dict = {}
 
         class FakeQuerier:
-            def __init__(self, project=None):
+            def __init__(self, project=None, peers=None):
                 pass
 
             def connect(self):
                 return True
 
             def query_structure(self, query_type, target, **kw):
-                recorded["query_type"] = query_type
-                recorded["target"] = target
-                recorded.update(kw)
+                recorded.update(kw, asked=(query_type, target))
+
+            def hook_callers(self, symbols, **kw):
+                recorded.update(kw, asked=("callers", *symbols))
+                return {s: f"CODE: {s}\n" for s in symbols}
 
             def close(self):
                 pass
 
         monkeypatch.setattr(qcg, "CodeGraphQuery", FakeQuerier)
+        monkeypatch.setattr(qcg, "_HOOK_BATCHES", {})
+        monkeypatch.setattr(qcg, "compute_indexed_revision", lambda _root: "abc1234")
+        monkeypatch.setenv("CODE_GRAPH_PROJECT", "P")
         rc = qcg.main([
-            "structure", "callers", "mod.fn", "--hook-format",
+            "structure", query_type, "mod.fn", "--hook-format",
             "--indexed-revision", "--source-file", "src/mod.py",
-            "--exclude-file", "src/mod.py", "--project", "P"])
+            "--exclude-file", "src/own.py", "--project", "P"])
         assert rc == 0
-        assert recorded["query_type"] == "callers"
-        assert recorded["target"] == "mod.fn"
-        assert recorded["hook_format"] is True
-        assert recorded["indexed_revision"] is True
-        assert recorded["source_file"] == "src/mod.py"
-        assert recorded["exclude_file"] == "src/mod.py"
+        assert recorded.pop("asked") == (query_type, "mod.fn")
+        if query_type == "callers":
+            assert recorded == {"source_file": "src/mod.py",
+                                "exclude_file": "src/own.py", "stamp": "abc1234"}
+            assert capsys.readouterr().out == "CODE: mod.fn\n"
+        else:
+            assert recorded == {"source_file": "src/mod.py", "hook_format": True,
+                                "indexed_revision": True}
 
     def test_main_signature_accepts_argv(self, qcg: types.ModuleType) -> None:
         import inspect

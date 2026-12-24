@@ -586,7 +586,7 @@ def test_golden_fixture_coverage(analyzer_mod: types.ModuleType, defs_backend: s
     # v0.2.92 WP-5b — the comment above used to be a PROMISE the code did not
     # keep: `class_info` was a dict keyed by name, so the reopening at
     # `ledger.rb:29` OVERWROTE the definition at :14 and only ONE row existed.
-    account_rows = [c for c in classes if c["full_name"] == "ledger.Account"]
+    account_rows = [c for c in classes if c["full_name"] in ("ledger.Account", "ledger.Account#2")]
     assert len(account_rows) == 2, "each `class Account` block must have a row"
     assert sorted((c["start_line"], c["end_line"]) for c in account_rows) == [
         (14, 26), (29, 33),

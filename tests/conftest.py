@@ -134,6 +134,13 @@ for _root in reversed(_CHECKOUT_IMPORT_ROOTS):
         sys.path.remove(_root_str)
     sys.path.insert(0, _root_str)
 
+if sys.platform == "win32":
+    # v0.2.113: a test that asks for `bash` gets Git's, never WSL's; a `#!`
+    # fake can be started. Product calls are not touched (see the module).
+    from tests.common import windows_shell as _windows_shell
+
+    _windows_shell.install()
+
 def _evict_modules_imported_outside(package: str, root: Path, modules=None) -> list[str]:
     """Drop cached ``package[.sub]`` modules whose file lives outside *root*.
 
@@ -678,6 +685,11 @@ _PINNED_LOCALHOST_KEYS: tuple[tuple[str, str], ...] = (
     ("VCT_HUB_BASE_URL", _fixture_guard.UNROUTABLE_SENTINEL_URL),
 )
 
+if sys.platform == "win32":
+    from tests.common.ports import hold_closed as _hold_closed
+
+    _SENTINEL_PORT_HELD = _hold_closed(_UNROUTABLE_PORT)
+
 if not _ALLOW_REAL_STATE:
     for _key, _value in _PINNED_LOCALHOST_KEYS:
         os.environ[_key] = _value
@@ -932,7 +944,7 @@ import json, os, sys
 with open(os.environ["VCO_FAKE_CLAUDE_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1:] == ["--version"]:
-    print("2.0.0 (Claude Code)")
+    print("2.1.312 (Claude Code)")
     sys.exit(0)
 sys.stderr.write("fake claude (VCO conftest fake_claude_cli): only --version "
                  "is faked; give this test its own fake for %r\\n" % sys.argv[1:])
@@ -1017,6 +1029,10 @@ def _block_real_model_cli(request):
                 os.environ["PATH"] = prev_path
         hits, _model_cli_hits_seen[0] = _read_model_cli_hits(
             _model_cli_hits_seen[0])
+        if sys.platform == "win32":
+            # A bundle update asks the CLI's version there (and only there);
+            # that is no model call, and the refusal reads as "unknown".
+            hits = [h for h in hits if not h.rstrip().endswith("\tclaude --version")]
         if hits:
             raise AssertionError(
                 f"{len(hits)} spawn(s) of a model CLI reached the W-MODEL-CLI "

@@ -57,6 +57,8 @@ EXPECTED_SCORES = {
     # cited benchmark evidence (Code 7 -> 8, Tools 7 -> 8) — see the comment
     # above the row in model_selection.toml.
     "kimi-k3.1-pro": ["8", "8", "9", "7*", "4", "8", "8", "8", "8", "8", "4"],
+    # v0.2.113 (owner 2026-12-23): beside K3.1 Pro; all public results at max.
+    "kimi-k3.2-flash": ["8", "6*", "6*", "6*", "7*", "8", "6*", "7*", "7*", "8", "8"],
     # 2026-12-19: 1214 replaces 1017; scores are the research lane's proposal
     # from DEEPSEEK-NEW-MODEL-RESEARCH-2026-12-19.md, all public results max.
     "deepseek-v4.1-flash": ["8", "6", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "10"],
@@ -78,6 +80,7 @@ EXPECTED_SCORES = {
 #: a low-effort agent test now exist. GLM-5.4 has none: no results at all.
 EXPECTED_DAGGERS = {
     "deepseek-v4.1-flash", "qwen4-max", "glm-5.3-flash", "qwen3.8-flash",
+    "kimi-k3.2-flash",
 }
 
 EXPECTED_COLUMNS = ["Code", "Debug", "Review", "Plan", "Bulk", "Tools",
@@ -185,6 +188,8 @@ EXPECTED_NOTES = [
      "the brief. Its efforts are low / high / max (`medium` maps to "
      "high, thinking cannot be switched off), and the 1M window needs a "
      "higher Kimi Code plan (the Plus plan caps it at 256K)."),
+    ('kimi-k3.2-flash',
+     '**Kimi K3.2 Flash** — a small, cheap Kimi (1M context, image input; released 2026-12-21) for bounded coding, surveys and reading images; K3.1 Pro stays the Kimi for hard work and reviews. At max effort, the only level with published results, version 5.1 of the independent index puts it above DeepSeek V4.1 Flash 1214 (43 vs 38; DeepSeek\'s 41 was on the version before; Terminal-Bench 57.1% vs 53.0%) at a higher cost per task ($1.54 vs $0.97); its speed is not measured yet. The vendor names three weaknesses: it over-explains, overthinks at max, and may look at files outside the task — ask for a short answer and name the folders it may touch. Run it at `medium` like every other lane: Kimi serves that as high, its own recommendation for everyday tasks. Thinking cannot be switched off. No shipped agent pins it: pick `claude-gw/kimi/k3.2-flash[1m]` by name.'),
     ('glm-5.3-flash',
      "**GLM-5.3-Flash** suits bulk / first-pass work behind a verifier —"
      " tests, a diff review or a stronger second pass; retries help it, "
@@ -276,9 +281,9 @@ class TestProviderFilter:
         assert "GLM-5.4" not in md
         assert "a clear step over Qwen3.8-Max on agentic work" in md
 
-    def test_kimi_key_adds_the_kimi_row_only(self):
+    def test_kimi_key_adds_the_kimi_rows_only(self):
         md = model_selection.render_grid(providers=frozenset({"anthropic", "kimi"}))
-        assert _rows_rendered(md) == set(CLAUDE_ROWS) | {"Kimi K3.1 Pro"}
+        assert _rows_rendered(md) == set(CLAUDE_ROWS) | {"Kimi K3.1 Pro", "Kimi K3.2 Flash †"}
         assert "thinking cannot be switched off" in md
         assert "GLM-5.3" not in md.split("Columns:")[0].split("|---|")[1]
         assert "fragile tool calls" not in md

@@ -300,6 +300,22 @@ EFFORT_POLICIES: Mapping[tuple[str, str], EffortPolicy] = {
             "gateway forwards instead) -> 200 [thinking, text]."
         ),
     ),
+    # k3.2-flash (owner 2026-12-23): the same table and the same refusal.
+    ("kimi", "k3.2-flash"): EffortPolicy(
+        accepted=frozenset({"low", "medium", "high", "xhigh", "max"}),
+        translate={"off": "low", "none": "low", "disabled": "low"},
+        collapses={"medium": "high", "xhigh": "max"},
+        doc_url="https://www.kimi.com/code/docs/en/kimi-code/models.html",
+        thinking_off_effort="low",
+        note=(
+            "Kimi models page (read 2026-12-23): K3.2 Flash has low/high/max, "
+            "default high; medium maps to high and xhigh to max vendor-side; "
+            "'requests with thinking disabled are rejected (HTTP 400)'. LIVE "
+            "2026-12-23 (POST /v1/messages, model k3.2-flash): thinking {type: "
+            "disabled} -> 400 'K3.2 Flash does not support disabled thinking "
+            "mode'; no thinking param + effort low -> 200 [thinking, text]."
+        ),
+    ),
 }
 
 

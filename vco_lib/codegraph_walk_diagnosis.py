@@ -146,8 +146,9 @@ def empty_walk_verdict(
                 lines.append(f"{TAG}   {census.root}: excluded by {_rules(census.excluded)}")
         lines.append(
             f"{TAG} these directory names are skipped anywhere below the project "
-            "root (dependency, build and tool folders); move first-party source "
-            "out of them, or analyze the folder that holds it."
+            "root (dependency, build and tool folders); bring first-party source "
+            "back with a line such as '!bin/' in a .vcoignore file at the project "
+            "root, or analyze the folder that holds it."
         )
         return EmptyWalkVerdict(EXIT_NOTHING_INDEXED, tuple(lines))
     return EmptyWalkVerdict(0, (

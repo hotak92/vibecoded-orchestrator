@@ -27,6 +27,7 @@
 
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import { projects as projectsStore } from '$lib/stores/projects';
   import LegacyCollectionsModal from '$lib/components/LegacyCollectionsModal.svelte';
@@ -55,6 +56,7 @@
 
   let identity = $state<ProjectIdentity | null>(null);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   let saving = $state(false);
   let redetecting = $state(false);
 
@@ -258,6 +260,7 @@
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
       identity = await invoke<ProjectIdentity>('get_project_identity', { projectId });
       loadedKg = identity.kg_collection;
@@ -265,7 +268,7 @@
       editKg = loadedKg;
       editCg = loadedCg;
     } catch (e) {
-      toast.error(e);
+      loadError = e;
     } finally {
       loading = false;
     }
@@ -384,6 +387,8 @@
 <section class="ps-tab">
   {#if loading}
     <p class="ps-loading">Loading…</p>
+  {:else if loadError !== null}
+    <LoadError what="this project's identity" message={loadError} onRetry={() => void load()} />
   {:else if !identity}
     <p class="ps-loading">Identity unavailable.</p>
   {:else}

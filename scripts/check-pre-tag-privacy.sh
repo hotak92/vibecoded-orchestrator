@@ -73,6 +73,10 @@ check_pattern() {
     fi
 }
 
+# A non-ASCII path is printed as it is, not quoted and octal-escaped (a quoted
+# name matches no file and no pattern, so it left the scan without a word).
+git() { command git -c core.quotepath=off "$@"; }
+
 echo "[Gate 21] Pre-tag privacy check…"
 
 # ─────────────────────────────────────────────────────────────────────

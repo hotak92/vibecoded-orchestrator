@@ -167,8 +167,8 @@
         <!-- Current tier -->
         <div class="tier-card" class:tier-card-paid={hasLicense}>
           <div class="tier-row">
-            <span class="tier-label">Current tier</span>
-            <span class="tier-value">{tier}</span>
+            <span class="tier-label">License</span>
+            <span class="tier-value">{hasLicense ? (tier === 'admin' ? 'admin' : 'active') : 'none'}</span>
           </div>
           {#if cache}
             <div class="tier-row">
@@ -196,7 +196,8 @@
 
         {#if !hasLicense}
           <p class="modal-desc">
-            Enter your activation code to unlock Pro features.
+            The orchestrator is free and needs no license. Enter a license code only for an
+            optional paid module, or for a commercial license.
           </p>
           <div class="activate-form">
             <input
@@ -289,16 +290,14 @@
 
         <!-- v0.2.32 §D1: Per-module licenses section.
              Always rendered (with empty state) so users understand the
-             distinction between orchestrator-tier coverage vs per-module
-             overrides. Empty state copy ships even when no modules are
+             list. Empty state copy ships even when no modules are
              active so a first-time user has the explanation handy. -->
         <section class="per-module-licenses">
           <h3>Per-module licenses</h3>
           {#if moduleLicenses.length === 0}
             <p class="empty">
-              No per-module licenses active yet. Modules with Pro/MAO/Enterprise
-              tier are unlocked by your orchestrator tier; this list shows
-              individual module overrides.
+              No module licenses yet. Each optional paid module you activate is
+              listed here.
             </p>
           {:else}
             <ul class="module-rows">
@@ -306,7 +305,7 @@
                 <li class="module-row">
                   <div class="module-row-main">
                     <strong class="module-name">{row.display_name}</strong>
-                    <span class="tier-badge">{row.tier}</span>
+                    <span class="tier-badge">active</span>
                   </div>
                   {#if row.activated_at}
                     <span class="activated-at mono">

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from vco_lib import remedy_shell
+
 __all__ = ["emit_skipped_existing_deferral"]
 
 
@@ -66,13 +68,13 @@ def emit_skipped_existing_deferral(
         f"# backup of your current bytes under\n"
         f"# .claude/backups/bundle-adoptions/<timestamp>/ :\n"
         f"python -m vco_lib.project_init install-bundle "
-        f"--folder {str(folder)!r} --orchestrator-root "
+        f"--folder {remedy_shell.quoted(folder)} --orchestrator-root "
         f"\"$VCT_ORCHESTRATOR_ROOT\" --update --json\n"
         f"#\n"
         f"# Same thing WITHOUT a backup (your current bytes are discarded --\n"
         f"# only use this if you are certain you want none of them):\n"
         f"python -m vco_lib.project_init install-bundle "
-        f"--folder {str(folder)!r} --orchestrator-root "
+        f"--folder {remedy_shell.quoted(folder)} --orchestrator-root "
         f"\"$VCT_ORCHESTRATOR_ROOT\" --update --force --json"
     )
     entry = DeferralEntry(

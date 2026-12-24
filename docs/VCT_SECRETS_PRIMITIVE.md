@@ -298,13 +298,17 @@ vct set (--project NAME | --shared) --key KEY  (reads value from stdin)
 
 vct get --key KEY [--project NAME] [--trusted]
     Print a secret to stdout. Requires --trusted in a TTY (tripwire
-    against accidental shell-history capture). Use sparingly; prefer exec.
+    against accidental shell-history capture) and inside Claude Code
+    (CLAUDECODE set), where stdout is the chat. Use sparingly; prefer exec.
     Omit --project to resolve from the shared scope (v0.2.54).
 
 vct exec [--project NAME] [--secret KEY[=VAR]]... [--preserve-env] -- <cmd>
     Inject + exec. Primary workflow. Never taints parent shell.
     Without --preserve-env, runs with a minimal scrubbed env.
     Omit --project to resolve from the shared scope (v0.2.54).
+
+vct readme                                                    (v0.2.113)
+    Print shared/_README.md, the doc that says what each key is for.
 
 vct can-read --key KEY [--project NAME]                       (v0.2.54)
     Exit 0 if KEY resolves (project scope first, then shared), 1 if
@@ -551,13 +555,15 @@ Or, if you control the launcher config, point it directly at
 Use the `git-credential-vct` helper shipped in this repo:
 
 ```bash
-git config --global credential.https://github.com.helper '/path/to/git-credential-vct'
+git config --global credential.https://github.com.helper "!'/path/to/vco-checkout/tools/vct-secrets/git-credential-vct'"
 ```
 
 It walks up from `$PWD` looking for a `.vct-project` marker, falls back
 to matching against `$VCT_PROJECT_ROOT_PATTERN` (default
 `$HOME/dev`), and reads the per-project or shared
-`github_pat`. No PAT in `~/.git-credentials`.
+`github_pat`; when the file store has none it asks the launcher's
+keychain through `vct_secrets_resolve.sh`. It says on stderr which
+store answered, never the value. No PAT in `~/.git-credentials`.
 
 ### For CI / deploy scripts
 
@@ -672,8 +678,8 @@ Windows and macOS keychain access is unchanged.
      `projects/shared/.no-shared-fallback` would otherwise disable every
      shared read on the machine; that pseudo-name is excluded.
    * `git push` is unaffected either way: `git-credential-vct` reads
-     `~/.vct-secrets/shared/github_pat` directly rather than through
-     these resolvers.
+     `~/.vct-secrets/shared/github_pat` directly, and asks the resolver
+     only when no file holds the token.
 
    The launcher writes and removes the marker from the per-project
    "Disable shared secrets for this project" toggle
@@ -687,9 +693,38 @@ Windows and macOS keychain access is unchanged.
 2. **Cross-project copy requires confirmation.** `vct copy`
    prompts unless `--yes`. Prevents accidental token leaks.
 3. **`vct get --trusted` is required in a TTY** (interactive
-   shell, where scrollback / history capture are the risk). In scripts
-   the choice is already explicit.
-4. **Audit log is unbounded.** Hundreds of bytes per call, years before
+   shell, where scrollback / history capture are the risk) and whenever
+   `CLAUDECODE` is set, where the output would land in the chat. In
+   other scripts the choice is already explicit.
+4. **An agent's command may not print a stored secret.** The
+   `pre-tool-use` hook (`bash_security.py`, rule
+   `secret_value_to_stdout`, decided by `vco_lib/secret_read_guard.py`)
+   refuses the bare resolver, `vct get`, a file of the store given to
+   `cat` / `head` / `grep` / `Get-Content` / …, a dump of the hub's
+   `/env`, the answer of `git credential fill` or of the credential
+   helper run by hand, and python that prints `agent_secrets.get(…)`, in
+   Bash and PowerShell. Whatever receives the names of the store's files
+   (a loop, `find -exec`, `xargs`, `mapfile`, `gci | gc`) counts as
+   reading them, and so does printing a copy the same command made. A
+   program that prints its environment is refused under `vct exec`, and
+   `env | grep -v …` unless it leaves out the names with KEY, TOKEN,
+   SECRET and PASS. A command nested too deeply to follow is refused when
+   the unread part could read a secret. It follows the value: capturing
+   it in a variable, piping it into a program that does not echo it, or
+   sending it to a file or `/dev/null` passes; echoing the captured
+   variable does not, nor does printing the environment (`env`,
+   `export -p`, `gci env:`, `/proc/self/environ`) once the same command
+   exported it. Printing the whole environment is refused too (rule
+   `env_dump`: `env`, `set`, `gci env:`, `/proc/self/environ`,
+   `print(os.environ)`, `console.log(process.env)` and the like): it
+   holds the keys the user's shell exported. This stops the ordinary
+   ways, by accident; it is no sandbox. The
+   message names what to use: the names alone (`env | cut -d= -f1`,
+   `(gci env:).Name`), one variable (`printenv NAME`), or the key given
+   to the program that needs it. `env | grep PATH` passes. The
+   settings templates also deny the Read tool `~/.vct-secrets/**`; print
+   the key-purpose doc with `vct readme`.
+5. **Audit log is unbounded.** Hundreds of bytes per call, years before
    rotation matters.
 
 The on-disk layout (`~/.vct-secrets/`) and CLI contract are stable, so

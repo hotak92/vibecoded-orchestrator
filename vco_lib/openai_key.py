@@ -48,7 +48,6 @@ from __future__ import annotations
 import hmac
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -343,7 +342,8 @@ def env_var_no_longer_read() -> str:
     Deliberately does NOT go through :func:`resolve_openai_api_key`: that
     answers once per project per process, and a cached miss from earlier in
     the same run would make this decision stale. It probes the SHARED slot
-    only (``agent_secrets.get`` in shared-only mode) without the cache: the
+    only (``agent_secrets.check_present`` in shared-only mode, so the value is
+    never fetched) without the cache: the
     entry is the INSTALL's, machine-level with no project identity, and the
     shared slot is the one a ``--openai-key``-era or env-var-era machine was
     configured through.
@@ -377,9 +377,9 @@ def env_var_no_longer_read() -> str:
     from vco_lib import agent_secrets
 
     try:
-        present = agent_secrets.get(OPENAI_SECRET_NAME, shared_only=True).strip()
+        present = agent_secrets.check_present(OPENAI_SECRET_NAME, shared_only=True)
     except agent_secrets.SecretNotFound:
-        present = ""
+        present = False
     except (agent_secrets.ResolverError, OSError, ValueError):
         return ""
     if present:
@@ -502,7 +502,9 @@ _VCT_CLI = Path(__file__).resolve().parents[1] / "tools" / "vct-secrets" / "vct"
 
 
 def _vct_cli() -> Optional[list[str]]:
-    bash = shutil.which("bash")
+    from vco_lib.windows_bash import find_bash
+
+    bash = find_bash()
     return [bash, str(_VCT_CLI)] if bash and _VCT_CLI.is_file() else None
 
 
@@ -513,7 +515,7 @@ def _store_in_file_store(value: str) -> None:
     if argv is None:
         raise StoreFailed(
             f"the hub did not answer and the file-store CLI ({_VCT_CLI}) "
-            f"cannot run here (it needs bash)"
+            f"cannot run here (it needs bash; on Windows, install Git for Windows)"
         )
     done = subprocess.run(
         [*argv, "set", "--shared", "--key", OPENAI_SECRET_NAME],
@@ -906,6 +908,9 @@ def _main(argv: Optional[list[str]] = None) -> int:
 
 
 if __name__ == "__main__":  # pragma: no cover — exercised as a real child below
+    from vco_lib.console_text import harden_stdio
+
+    harden_stdio()
     import sys
 
     sys.exit(_main())

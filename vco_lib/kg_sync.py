@@ -76,7 +76,7 @@ def batch_query_content_hashes(
     sync required". Soft-fail throughout; never raises.
 
     Args:
-        weaviate_url: Base URL (e.g. ``http://localhost:8081``).
+        weaviate_url: Base URL (e.g. ``http://127.0.0.1:8081``).
         collection_name: Weaviate class name (e.g.
             ``VCODev_KnowledgeGraph`` or ``VCODev_Development``).
         on_warn: Optional callback called for non-fatal anomalies:

@@ -17,6 +17,7 @@
    */
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { pickDirectory } from '$lib/dialog';
   import { toast } from '$lib/stores/toast';
   import { storageRoleLabel } from '$lib/volume-roles';
@@ -77,6 +78,7 @@
   ];
 
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   let saving = $state(false);
   let view = $state<StorageConfigView | null>(null);
 
@@ -88,6 +90,7 @@
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
       const v = await invoke<StorageConfigView>('get_storage_config');
       view = v;
@@ -96,7 +99,7 @@
       perServicePaths = { ...(v.config.per_service_paths ?? {}) };
       externalAliases = { ...(v.config.external_aliases ?? {}) };
     } catch (err) {
-      toast.error(`Failed to load storage config: ${err}`);
+      loadError = err;
     } finally {
       loading = false;
     }
@@ -258,6 +261,8 @@
 
   {#if loading}
     <p class="muted">Loading…</p>
+  {:else if loadError !== null}
+    <LoadError what="the storage settings" message={loadError} onRetry={() => void load()} />
   {:else if view}
     <fieldset class="mode-group">
       <legend>Mode</legend>

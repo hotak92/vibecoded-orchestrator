@@ -91,6 +91,12 @@ EOF
     done
     return 1
 }
+# On Windows a hook's Python children read and write its pipes in the ANSI code
+# page unless told otherwise: an accent in a payload became other characters
+# (v0.2.113; the .ps1 hooks say the same in _lib/hook-stdin.ps1).
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) export PYTHONIOENCODING=utf-8 ;;
+esac
 _FIND_PYTHON_ALIAS_SEEN=""
 _FIND_PYTHON_FOUND=""
 if [ -z "$PY" ]; then

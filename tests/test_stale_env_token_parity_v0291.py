@@ -43,6 +43,7 @@ from unittest import mock
 
 from vco_lib import project_config
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.resolver_library import resolver_library
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -109,10 +110,7 @@ def _bash_library(path: Path) -> str:
     can be sourced without running the CLI (established F-8 pattern)."""
     src = path.read_text(encoding="utf-8")
     lines = [ln for ln in src.splitlines() if ln.strip() != 'main "$@"']
-    fd, tmp = tempfile.mkstemp(prefix="vct-stale-lib-", suffix=".sh")
-    os.close(fd)
-    Path(tmp).write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return tmp
+    return resolver_library("\n".join(lines) + "\n")
 
 
 def _bash_library_truncated(path: Path, marker: str) -> str:
@@ -122,10 +120,7 @@ def _bash_library_truncated(path: Path, marker: str) -> str:
     src = path.read_text(encoding="utf-8")
     idx = src.find(marker)
     body = src[:idx] if idx != -1 else src
-    fd, tmp = tempfile.mkstemp(prefix="vct-stale-lib-", suffix=".sh")
-    os.close(fd)
-    Path(tmp).write_text(body, encoding="utf-8")
-    return tmp
+    return resolver_library(body)
 
 
 def _ps1_library(path: Path) -> str:

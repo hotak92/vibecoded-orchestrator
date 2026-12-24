@@ -7,6 +7,7 @@ No runtime, no systemctl, no compose is ever run: `compose_run` and `run` are
 injected; install.py's helpers are stubs in :class:`Step5Hooks`."""
 from __future__ import annotations
 
+import os
 import argparse
 import contextlib
 import io
@@ -144,11 +145,18 @@ def test_provider_picks_the_overlay_podman_compose_delegate(tmp_path):
     assert str(w.infra / "podman-compose.gpu.yml") in w.compose_calls[0]
 
 
+def _printed(argv) -> str:
+    """``argv`` as VCO prints it for the user's shell (PowerShell on Windows)."""
+    if os.name == "nt":
+        return " ".join(f"'{arg}'" for arg in argv)
+    return shlex.join(argv)
+
+
 def test_failure_prints_the_exact_manual_command_and_a_typed_cause(tmp_path):
     w = World(tmp_path, compose_results=((1, CORPUS["podman_name_conflict_known_container"]),))
     outcome, out = w.go()
     assert outcome == isu.FAIL
-    assert shlex.join(w.compose_calls[0]) in out
+    assert _printed(w.compose_calls[0]) in out
     assert "not running" not in out.lower()
     assert "was not created by this compose" in out
 
@@ -214,7 +222,7 @@ def test_build_flag_rejected_retries_once_and_warns_with_the_full_command(tmp_pa
     assert outcome == isu.OK
     assert "--build" not in w.compose_calls[1]
     assert "NOT rebuilt" in out
-    assert shlex.join(w.compose_calls[0]) in out  # the full argv, WITH --build
+    assert _printed(w.compose_calls[0]) in out  # the full argv, WITH --build
     assert any("--build" in command and command in out and kwargs.get("cwd") == w.infra
                for command, kwargs in formatted)
 

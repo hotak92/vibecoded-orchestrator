@@ -54,14 +54,13 @@ import os
 import shutil
 import stat
 import sys
-import tempfile
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from vco_lib.atomic import atomic_replace_staged, registered_temp, sweep_stale_tmp
+from vco_lib.atomic import atomic_replace_staged, new_temp_in, registered_temp, sweep_stale_tmp
 from vco_lib.hashing import sha256_file
 from vco_lib import subprocess_progress
 from vco_lib.subprocess_progress import ByteTicker
@@ -327,7 +326,7 @@ def _place(step: PlanStep, attempt: Attempt, hf_base_url: str) -> tuple[str, str
         # it through the ONE sweep home (exact shape, regular files only,
         # older than its stale age — never a live run's temp).
         sweep_stale_tmp(target, tmp_prefix=prefix, suffix=_PART_SUFFIX)
-        fd, name = tempfile.mkstemp(dir=target.parent, prefix=prefix, suffix=_PART_SUFFIX)
+        fd, name = new_temp_in(target.parent, prefix=prefix, suffix=_PART_SUFFIX)
         os.close(fd)
     except OSError as exc:
         raise _cannot_obtain(step, attempt, exc) from exc

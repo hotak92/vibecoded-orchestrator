@@ -930,7 +930,10 @@ def test_real_suspended_launch_puts_the_job_and_its_first_child_in_the_job_objec
         f"sys.exit(child.returncode or (0 if limit == {cap} else 3))\n"
     )
     plan = heavy_run.plan_job(cap, 32 * GIB)
-    assert heavy_run.run_windows([sys.executable, "-c", parent], plan) == 0
+    # The base interpreter: a venv's python.exe puts its child in a job of its own.
+    python = getattr(sys, "_base_executable", sys.executable)
+    parent = parent.replace("sys.executable", repr(python))
+    assert heavy_run.run_windows([python, "-c", parent], plan) == 0
 
 
 @WINDOWS_ONLY

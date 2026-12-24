@@ -3,8 +3,8 @@
 """v0.2.103 — the summary ladder's cloud tiers, the local-tier VRAM guard,
 and the CLI isolation-flag probe (owner fixes 8b / 8c / 8g, 2026-10-14).
 
-8b — cloud providers before local (order: claude CLI → z.ai GLM → QwenCloud
-→ local Ollama). A cloud tier is used only when that vendor's key resolves
+8b — cloud providers before local (order since 2026-12-23: claude CLI → the KG
+reviewer's rungs → local). A cloud tier is used only when that vendor's key resolves
 through the model gateway's OWN registry + resolver; no key → the tier is
 skipped silently, never an error. A model REFUSAL stays FINAL (no tier
 descent); only tier-level failures demote via the existing breaker.
@@ -91,16 +91,18 @@ def sb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
     # Keep the REAL local-tier probe reachable: the VRAM tests exercise it
     # while every tier probe is pinned off (see _pin_tiers).
     setattr(mod, "real_ollama_available", mod.ollama_available)
+    setattr(mod, "real_vendor_available", mod._vendor_available)
     # Every probe pinned by default: a test that wants a tier enables it.
     _pin_tiers(monkeypatch, mod)
     return mod
 
 
 def _pin_tiers(monkeypatch: pytest.MonkeyPatch, mod, *, cli=False, zai=False,
-               qwen=False, ollama=False, openai=False, api=False) -> None:
+               qwen=False, ollama=False, openai=False, api=False,
+               kimi=False) -> None:
     monkeypatch.setattr(mod, "cli_available", lambda: cli)
-    monkeypatch.setattr(mod, "zai_available", lambda: zai)
-    monkeypatch.setattr(mod, "qwen_available", lambda: qwen)
+    monkeypatch.setattr(mod, "_vendor_available",
+                        lambda v: {"kimi": kimi, "zai": zai, "qwen": qwen}[v])
     monkeypatch.setattr(mod, "ollama_available", lambda: ollama)
     monkeypatch.setattr(mod, "openai_available", lambda: openai)
     monkeypatch.setattr(mod, "api_available", lambda: api)
@@ -110,6 +112,7 @@ def _pin_tiers(monkeypatch: pytest.MonkeyPatch, mod, *, cli=False, zai=False,
 
 @pytest.mark.parametrize("tiers,expected", [
     ({"cli": True, "zai": True, "qwen": True, "ollama": True}, "cli"),
+    ({"kimi": True, "zai": True, "qwen": True, "ollama": True}, "kimi"),
     ({"cli": False, "zai": True, "qwen": True, "ollama": True}, "zai"),
     ({"cli": False, "zai": False, "qwen": True, "ollama": True}, "qwen"),
     ({"cli": False, "zai": False, "qwen": False, "ollama": True}, "ollama"),
@@ -118,13 +121,15 @@ def _pin_tiers(monkeypatch: pytest.MonkeyPatch, mod, *, cli=False, zai=False,
 ])
 def test_cloud_tiers_sit_between_cli_and_local(sb, monkeypatch, tiers,
                                                expected):
-    """Owner order 2026-10-14: cli → z.ai → QwenCloud → Ollama → (unchanged)."""
+    """Owner order 2026-10-14: cloud before local; owner order 2026-12-23: the reviewer's rungs."""
     _pin_tiers(monkeypatch, sb, **tiers)
     assert sb.select_backend() == expected, tiers
 
 
 def test_valid_backends_accept_the_new_tier_names(sb, monkeypatch):
-    assert {"zai", "qwen"} <= sb.VALID_BACKENDS
+    for name in ("cli", "kimi", "zai", "qwen", "ollama", "openai", "api", "skip"):
+        assert sb.is_valid_backend(name), name
+    assert not sb.is_valid_backend("bogus") and not sb.is_valid_backend("")
     monkeypatch.setenv("KG_SUMMARY_BACKEND", "qwen")
     assert sb.select_backend() == "qwen"
 
@@ -144,12 +149,6 @@ class _Row:
         self._key = key
 
 
-class _Rung:
-    def __init__(self, to_vendor_id, to_model_id):
-        self.to_vendor_id = to_vendor_id
-        self.to_model_id = to_model_id
-
-
 class _Resolver:
     def __init__(self, key):
         self._key = key
@@ -163,59 +162,29 @@ class _Resolver:
 
 
 def _fake_registry(monkeypatch, sb, *, zai_key="", qwen_key=""):
-    """A synthetic gateway registry: zai + qwen rows, the gateway's own
-    fallback-ladder models, per-vendor keys."""
+    """A synthetic gateway registry: zai + qwen rows, per-vendor keys."""
     rows = {
         "zai": _Row("zai", short_name="GLM", key=zai_key),
         "qwen": _Row("qwen", upstream="https://q.example/anthropic",
                      short_name="Qwen", key=qwen_key),
     }
-    ladder = (_Rung("zai", "glm-5.3-flash"), _Rung("qwen", "qwen3.8-flash"))
 
     class _Dispatch:
         def resolve(self, vendor):
             return _Resolver(vendor._key).resolve(vendor)
 
     def _load():
-        return rows, ladder, "2023-06-01", _Dispatch()
+        return rows, "2023-06-01", _Dispatch()
 
     monkeypatch.setattr(sb, "_load_gateway_registry", _load)
+    monkeypatch.setattr(sb, "_vendor_available", sb.real_vendor_available)
 
 
-def test_vendor_state_model_is_the_gateway_cheap_rung(sb, monkeypatch):
-    """The z.ai summary model comes from the gateway's own FALLBACK_LADDER
-    (glm-5.3-flash, the cheap escalation rung); QwenCloud's is the explicit
-    SUMMARY_TIER_MODELS override, DeepSeek V4.1 Flash 1214 (owner
-    2026-11-24: summaries are bulk work, cheap fast models only)."""
+def test_vendor_state_model_is_the_reviewers_rung(sb, monkeypatch):
     _fake_registry(monkeypatch, sb, zai_key="z", qwen_key="q")
-    assert sb._vendor_summary_model("zai") == "glm-5.3-flash"
+    assert sb._vendor_summary_model("zai") == "glm-5.4"
     assert sb._vendor_summary_model("qwen") == "deepseek-v4.1-flash-1214"
     assert sb._vendor_available("zai") and sb._vendor_available("qwen")
-
-
-def test_every_summary_model_override_is_an_id_its_vendor_row_declares():
-    """An override bypasses the FALLBACK_LADDER, whose contract guarantees a
-    routable id — so each override must be an id the gateway's own vendor row
-    declares (static or verified), or the tier would call a model the gateway
-    cannot route. A rename on either side fails here, not on a user machine."""
-    import importlib.util
-    import sys as _sys
-    root = Path(__file__).resolve().parents[1]
-    _sys.path.insert(0, str(root / "claude_mcp_servers"))
-    try:
-        from model_router.vendors import VENDORS
-    finally:
-        _sys.path.remove(str(root / "claude_mcp_servers"))
-    spec = importlib.util.spec_from_file_location(
-        "_sb_overrides", root / "templates" / "scripts" / "summary_backends.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    assert mod.SUMMARY_TIER_MODELS, "no overrides left: drop this test with them"
-    for vendor_id, model in mod.SUMMARY_TIER_MODELS.items():
-        assert vendor_id in mod.CLOUD_VENDOR_TIERS, vendor_id
-        row = VENDORS[vendor_id]
-        declared = set(row.static_ids or ()) | set(row.verified_ids or ())
-        assert model in declared, (vendor_id, model, sorted(declared))
 
 
 def test_no_key_skips_the_tier_silently(sb, monkeypatch):
@@ -234,6 +203,7 @@ def test_gateway_package_absent_skips_the_tiers(sb, monkeypatch):
         raise ImportError("no model_router on this PYTHONPATH")
 
     monkeypatch.setattr(sb, "_load_gateway_registry", _boom)
+    monkeypatch.setattr(sb, "_vendor_available", sb.real_vendor_available)
     assert sb._vendor_available("zai") is False
     assert sb.select_backend() == "skip"          # no error raised
     assert any("model gateway package unavailable" in ln
@@ -242,7 +212,7 @@ def test_gateway_package_absent_skips_the_tiers(sb, monkeypatch):
 
 def test_key_value_never_reaches_a_log_line(sb, monkeypatch):
     _fake_registry(monkeypatch, sb, zai_key="k-SUPER-SECRET-ZAI")
-    sb.zai_available()
+    sb._vendor_available("zai")
     assert not any("k-SUPER-SECRET-ZAI" in ln for ln in sb.log_lines)
 
 
@@ -278,13 +248,13 @@ def test_call_vendor_builds_the_registered_request_shape(sb, monkeypatch):
         ]})
 
     monkeypatch.setattr(sb.urllib.request, "urlopen", _fake_urlopen)
-    out = sb.call_zai("summarise: foo()")
+    out = sb._call_vendor("zai", "summarise: foo()")
     assert out == "Returns the resolved collection name."
     assert seen["url"] == "https://v.example/api/v1/messages"
     headers = {k.lower(): v for k, v in seen["headers"].items()}
     assert headers["authorization"] == "Bearer k-ZAI"
     assert headers["anthropic-version"] == "2023-06-01"
-    assert seen["data"]["model"] == "glm-5.3-flash"
+    assert seen["data"]["model"] == "glm-5.4"
     assert seen["data"]["system"] == sb.SYSTEM_PROMPT
     assert seen["data"]["messages"] == [{"role": "user",
                                          "content": "summarise: foo()"}]
@@ -298,8 +268,8 @@ def test_a_refusal_is_final_no_tier_descent(sb, monkeypatch):
     _pin_tiers(monkeypatch, sb, cli=True, zai=True, ollama=True)
     monkeypatch.setattr(sb, "call_cli", lambda p: "I cannot do that.")
     called: list[str] = []
-    monkeypatch.setattr(sb, "call_zai",
-                        lambda p: called.append("zai") or "x" * 40)
+    monkeypatch.setattr(sb, "_call_vendor",
+                        lambda v, p: called.append(v) or "x" * 40)
     monkeypatch.setattr(sb, "call_ollama",
                         lambda p, **kw: called.append("ollama") or "y" * 40)
     with pytest.raises(sb.NonAnswerResponse):
@@ -312,14 +282,14 @@ def test_tier_failure_demotes_to_the_next_cloud_tier(sb, monkeypatch):
     _pin_tiers(monkeypatch, sb, zai=True, qwen=True)
     sb._BACKEND_CACHE["choice"] = "zai"
 
-    def _boom(prompt):
+    def _vendor(vendor_id, prompt):
+        if vendor_id == "qwen":
+            return "Returns the resolved collection name."
         raise urllib.error.HTTPError(
             "https://v.example/api/v1/messages", 429,
             "Too Many Requests", Message(), None)
 
-    monkeypatch.setattr(sb, "call_zai", _boom)
-    monkeypatch.setattr(sb, "call_qwen",
-                        lambda p: "Returns the resolved collection name.")
+    monkeypatch.setattr(sb, "_call_vendor", _vendor)
     assert sb.call_llm("x") == "Returns the resolved collection name."
     assert sb.breaker_state("zai")["reason"] == "rate_limit"
     assert sb.breaker_state("qwen") is None
@@ -328,8 +298,9 @@ def test_tier_failure_demotes_to_the_next_cloud_tier(sb, monkeypatch):
 def test_qwen_is_served_by_the_shared_dispatch(sb, monkeypatch):
     """The dispatch arm routes the tier id to the vendor call — one ladder,
     no side door (QwenCloud serves ONLY this fallback)."""
-    monkeypatch.setattr(sb, "call_qwen", lambda p: "Returns per-row filters.")
-    assert sb._dispatch("qwen", "p") == "Returns per-row filters."
+    monkeypatch.setattr(sb, "_call_vendor",
+                        lambda v, p: f"{v}: Returns per-row filters.")
+    assert sb._dispatch("qwen", "p") == "qwen: Returns per-row filters."
 
 
 # ─── 8c: the local tier's VRAM / walk guard ────────────────────────────────

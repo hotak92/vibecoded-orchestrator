@@ -282,9 +282,9 @@ class SummaryPendingRealScanTests(unittest.TestCase):
             kdir.mkdir()
             # One hash-frozen fallback row (stale backend, current hash)…
             stale = kdir / "x.md"
-            stale.write_text("# x\nbody", encoding="utf-8")
+            stale.write_text("# x\n" + "body " * 200, encoding="utf-8")
             # …and one node with no summary entry at all.
-            (kdir / "y.md").write_text("# y\nbody", encoding="utf-8")
+            (kdir / "y.md").write_text("# y\n" + "body " * 200, encoding="utf-8")
             (kdir / ".node_formats.json").write_text(
                 json.dumps({
                     "knowledge/x.md": {
@@ -318,7 +318,7 @@ class SummaryPendingRealScanTests(unittest.TestCase):
             kdir = root / "knowledge"
             kdir.mkdir()
             node = kdir / "x.md"
-            node.write_text("# x\nbody", encoding="utf-8")
+            node.write_text("# x\n" + "body " * 200, encoding="utf-8")
             (kdir / ".node_formats.json").write_text(
                 json.dumps({
                     "knowledge/x.md": {

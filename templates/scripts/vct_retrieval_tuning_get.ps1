@@ -1,5 +1,7 @@
 ﻿# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 VibeCoded Tools
+# v0.2.113: the .sh sibling looks for a real python3 and jq under Git Bash
+# (vct_windows_tools.sh); this file parses JSON with PowerShell and needs neither.
 #
 # vct_retrieval_tuning_get.ps1 — PowerShell sibling of
 # vct_retrieval_tuning_get.sh. Reads global retrieval tuning values

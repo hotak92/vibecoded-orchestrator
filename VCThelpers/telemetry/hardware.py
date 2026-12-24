@@ -31,7 +31,7 @@ def _run(cmd: List[str], timeout: float = 2.0) -> Optional[str]:
         res = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=timeout,
             check=False,
         )

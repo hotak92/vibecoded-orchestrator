@@ -11,11 +11,11 @@ The launcher is the operator's cockpit for everything the orchestrator manages o
 - **Modules** — catalog of orchestrator components and add-ons (Knowledge Graph, Code Graph, RL Reranker). Status, version, license tier, install action.
 - **Knowledge Graph dashboard** — node count, recent writes, search, sync state, duplicates audit.
 - **Code Graph dashboard** — modules / classes / functions / APIs / interactions, last analysis run, re-index trigger.
-- **MCP Dashboard** — running state of `weaviate-kg`, `ollama`, `search`, `code-embedding` servers; restart / view logs.
+- **MCP Dashboard** — running state of the bundled `weaviate-kg` and `playwright` servers and your own; restart / view logs.
 - **Audit log** — every command the launcher issues against your machine (compose start/stop, settings rewrite, license change). Exportable.
 - **Settings + Onboarding** — first-run wizard, container runtime selection (podman / docker), shared-volume layout, license activation.
 
-Free tier is fully functional without a key; Pro/Admin tiers gate add-on modules.
+VCO is free and fully functional without a key. Only optional paid modules need a license.
 
 ## Quick start
 

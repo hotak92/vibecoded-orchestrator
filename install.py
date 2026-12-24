@@ -142,6 +142,7 @@ _ct.harden_stdio()
 # insert above, hence the E402 waivers.
 from vco_lib.atomic import atomic_copy_file as _atomic_copy_file, atomic_write_text as _atomic_write_text  # noqa: E402
 from vco_lib.child_process import run_child_logged  # noqa: E402
+from vco_lib.service_probe_http import open_url  # noqa: E402  (stdlib-only)
 from vco_lib import launcher_db_reader as _launcher_db_reader  # noqa: E402
 from vco_lib import launcher_db_writer as _launcher_db_writer  # noqa: E402
 from vco_lib import project_init as _project_init  # noqa: E402
@@ -164,7 +165,7 @@ from vco_lib import uninstall_artifacts as _uninstall_artifacts  # noqa: E402
 from vco_lib import uninstall_containers as _uninstall_containers, uninstall_quiesce as _uninstall_quiesce, uninstall_state as _uninstall_state  # noqa: E402,E501
 from vco_lib import gateway_boot_render as _gateway_boot_render  # noqa: E402
 from vco_lib import containers as _containers  # noqa: E402
-from vco_lib import compose_provider as _compose_provider, compose_prereq as _compose_prereq  # noqa: E402
+from vco_lib import compose_provider as _compose_provider, compose_prereq as _compose_prereq, intel_mac as _intel_mac  # noqa: E402
 from vco_lib import install_services_up as _isu  # noqa: E402
 from vco_lib import update_gate as _update_gate  # noqa: E402
 from vco_lib import runtime_reconcile as _runtime_reconcile  # noqa: E402
@@ -376,17 +377,10 @@ def _windows_powershell_version() -> tuple[int, int] | None:
 
 
 def _windows_has_git_bash() -> bool:
-    """Return True when Git Bash appears to be on PATH.
+    """True when Git Bash can be found (the WSL ``bash.exe`` does not count)."""
+    from vco_lib.windows_bash import find_bash
 
-    We resolve `bash.exe` via `shutil.which` and accept it as Git Bash if
-    its path contains a `Git/` (or `Git\\`) component — that excludes
-    Cygwin / MSYS standalone installs which the audit does not target.
-    """
-    bash = shutil.which("bash") or shutil.which("bash.exe")
-    if not bash:
-        return False
-    norm = bash.replace("\\", "/").lower()
-    return "/git/" in norm or norm.endswith("/git/usr/bin/bash.exe") or "/cmd/" in norm
+    return find_bash() is not None
 
 
 def _check_windows_shell_prereqs() -> None:
@@ -1177,9 +1171,8 @@ def _bootstrap_launcher_dist_subdir() -> Optional[str]:
 
     SSOT for M-P0-2: macOS is `macos-arm64` (NOT `experimental_macOS`).
 
-    v0.2.54 Track C (Intel-Mac fix): arch-aware on macOS. Releases ship
-    arm64 only, but a LOCAL cargo build on an Intel Mac lands in
-    `macos-x64/` — hardcoding arm64 made every dist-path consumer look
+    v0.2.54 Track C (Intel-Mac fix): arch-aware on macOS. An Intel Mac's
+    binaries live in `macos-x64/` — hardcoding arm64 made every dist-path consumer look
     in the wrong slot on x86_64 hosts.
     """
     canonical_os, _ = _bootstrap_detect_os()
@@ -1296,7 +1289,8 @@ def _bootstrap_package_manager_advice(
     if primary == "brew":
         install_python = ["brew install python@3.13"]
         install_node = ["brew install node"]
-        install_podman = ["brew install podman"]
+        # No command works on an Intel Mac; the missing-prereq row says what does.
+        install_podman = [] if _intel_mac.is_intel_mac() else ["brew install podman"]
         install_lean_ctx = ["brew install lean-ctx"]
     elif primary == "apt":
         install_python = ["sudo apt-get update",
@@ -1438,9 +1432,8 @@ def _bootstrap_compute_missing_prereqs(system_block: dict) -> list[dict]:
                 "name": "container_runtime",
                 "human": "Podman or Docker is required",
                 "severity": "blocking",
-                "install_hint": (
-                    "Install Podman (recommended) or Docker. "
-                    "See docs/GETTING_STARTED.md."
+                "install_hint": _intel_mac.PODMAN_HINT if _intel_mac.is_intel_mac() else (
+                    "Install Podman (recommended) or Docker. See docs/GETTING_STARTED.md."
                 ),
             })
     # v0.2.106: a runtime without compose dies at install step 5 (vco_lib.compose_prereq).
@@ -1605,13 +1598,13 @@ def _bootstrap_build_envelope(root: Path) -> dict:
     # llama-server, router mode) on the same port; it lists models at
     # /v1/models and answers liveness at /health (it has no pull endpoint).
     ollama_endpoints = {
-        "base": "http://localhost:11435",
-        "models": "http://localhost:11435/v1/models",
-        "health": "http://localhost:11435/health",
+        "base": "http://127.0.0.1:11435",
+        "models": "http://127.0.0.1:11435/v1/models",
+        "health": "http://127.0.0.1:11435/health",
     }
     code_embed_endpoints = {
-        "base": "http://localhost:11440",
-        "health": "http://localhost:11440/health",
+        "base": "http://127.0.0.1:11440",
+        "health": "http://127.0.0.1:11440/health",
     }
     # R7b F7: DESCRIBE the running hub — `hub.port` first (the hub walks past a
     # taken port and writes the one it bound), then `$VCT_HUB_PORT`, then 7700;
@@ -1722,7 +1715,8 @@ def _bootstrap_install_missing(envelope: dict, *, no_prompt: bool) -> int:
         # Map prereq name to advice key.
         cmds: list[str] = []
         if name == "container_runtime":  # podman, and a compose provider for it
-            cmds = advice.get("install_podman", []) + advice.get("install_compose", [])
+            cmds = advice.get("install_podman", [])
+            cmds = cmds and cmds + advice.get("install_compose", [])
         elif name == "podman_machine":
             cmds = advice.get("install_podman", [])
         elif name == _compose_prereq.PREREQ_NAME:
@@ -2284,20 +2278,24 @@ def update_merge_notification_block(
         if deferral_report is not None:
             emit_symlink_deferral(deferral_report, context_state_path, vco_new)
         vco_new.parent.mkdir(parents=True, exist_ok=True)
-        vco_new.write_text(block)
+        vco_new.write_text(block, encoding="utf-8")
         return True
 
     # v0.2.46 V47-B: use lexists so a dangling symlink isn't treated
     # as "file doesn't exist".
     if not os.path.lexists(os.fspath(context_state_path)):
         context_state_path.parent.mkdir(parents=True, exist_ok=True)
-        context_state_path.write_text(block)
+        context_state_path.write_text(block, encoding="utf-8")
         return True
-    existing = context_state_path.read_text()
+    from vco_lib.merge_note import read_for_note, write_note
+
+    existing = read_for_note(context_state_path)
+    if existing is None:
+        return False
     updated = _replace_or_append_block(existing, block)
     if updated == existing:
         return False
-    context_state_path.write_text(updated)
+    write_note(context_state_path, updated)
     return True
 
 
@@ -2847,9 +2845,9 @@ def _detect_third_party_project(install_path: Path) -> dict | None:
                 "`files`). VCO's normal manifest-driven update flow "
                 "cannot rely on it. Options: (a) restore from backup; "
                 "(b) treat as a 3rd-party project being re-adopted "
-                "(--adopt-project); (c) run --update --force to accept "
-                "VCO's bundled defaults over whatever the manifest "
-                "tracked."
+                "(--adopt-project); (c) run "
+                "--adopt-project-replace-all to accept VCO's bundled "
+                "defaults over whatever the manifest tracked."
             )
 
         # Signal 1: .claude/ exists with at least one file.
@@ -7179,7 +7177,7 @@ def _apply_deferred_entries(
                 print(f"  [try]  {cid}: probing reachability (read-only; "
                       "--apply-deferred also starts the container) ...")
             try:
-                urllib.request.urlopen(
+                open_url(
                     f"{weaviate_url}/v1/.well-known/ready", timeout=5
                 )
                 print(f"  [ok]   {cid}: Weaviate is now reachable. Marking resolved.")
@@ -7244,7 +7242,7 @@ def _apply_deferred_entries(
                     )
                 weaviate_url = _wh.weaviate_url_default()
                 schema_url = f"{weaviate_url}/v1/schema/{collection_name}"
-                with urllib.request.urlopen(schema_url, timeout=10) as resp:
+                with open_url(schema_url, timeout=10) as resp:
                     schema = json.loads(resp.read())
                 vector_configs = schema.get("vectorConfig") or {}
                 if slot_name in vector_configs:
@@ -7286,7 +7284,7 @@ def _apply_deferred_entries(
                         f"VibeCodedOrchestrator_Development"
                     )
                     try:
-                        with urllib.request.urlopen(schema_url, timeout=5) as resp:
+                        with open_url(schema_url, timeout=5) as resp:
                             resp.read()  # exists
                     except urllib.error.HTTPError as e:
                         if e.code == 404:
@@ -7314,7 +7312,7 @@ def _apply_deferred_entries(
                         continue
                     # Confirmed empty + still exists. Safe to drop.
                     del_req = urllib.request.Request(schema_url, method="DELETE")
-                    urllib.request.urlopen(del_req, timeout=10)
+                    open_url(del_req, timeout=10)
                     from vco_lib.weaviate_case_history import record_deleted  # v0.2.106
                     record_deleted("VibeCodedOrchestrator_Development", weaviate_url)
                     print(f"  [ok]   {cid}: collection dropped. Marking resolved.")
@@ -8917,8 +8915,7 @@ def _prompt_install_container_runtime(args: argparse.Namespace) -> bool:
         # machine start` (Podman runs in a VM on macOS). Don't try to
         # automate that — surface the canonical instructions.
         print("    Install one of (we recommend Podman):")
-        print("      brew install podman                                     # if Homebrew is installed")
-        print("      Then: podman machine init && podman machine start")
+        _intel_mac.print_podman_install_hint()
         print("    Or download:")
         print("      Podman:        https://podman.io/getting-started/installation")
         print("      Docker Desktop: https://www.docker.com/products/docker-desktop")
@@ -10409,10 +10406,9 @@ def _pip_subprocess_env() -> dict[str, str]:
         with install of pre-release?"). Defends against pip hangs in
         CI when stdin is /dev/null but pip thinks it has a terminal.
 
-    pip retry/timeout/prefer-binary flags are passed at the argv level
-    by callers that need them (e.g. _install_requirements) rather than
-    set via env, because pip's env-var equivalents
-    (PIP_DEFAULT_TIMEOUT etc) are per-version inconsistent.
+    pip retry/timeout/prefer-binary flags are passed at the argv level by the
+    callers that need them (e.g. _install_requirements), because pip's env-var
+    equivalents (PIP_DEFAULT_TIMEOUT etc) are per-version inconsistent.
 
     Audit finding 2026-06-03 (venv-runtime-adversarial S6) +
     docs/INSTALL_ARCHITECTURE_v2.md per-track table M-P1-3.
@@ -10421,6 +10417,7 @@ def _pip_subprocess_env() -> dict[str, str]:
     env["PYTHONPATH"] = ""
     env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
     env["PIP_NO_INPUT"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"  # what we decode; Windows would write ANSI
     return env
 
 
@@ -10985,14 +10982,14 @@ def _detect_existing_services(weaviate_port: int = DEFAULT_WEAVIATE_PORT,
     code_embed."""
     return {
         "weaviate_url": _probe_http(
-            f"http://localhost:{weaviate_port}/v1/.well-known/ready"
+            f"http://127.0.0.1:{weaviate_port}/v1/.well-known/ready"
         ),
         # v0.2.111: the local model server's listing (an Ollama answers it too).
         "ollama_url": _probe_http(
-            f"http://localhost:{ollama_port}/v1/models"
+            f"http://127.0.0.1:{ollama_port}/v1/models"
         ),
         "code_embed_url": _probe_http(
-            f"http://localhost:{code_embed_port}/health"
+            f"http://127.0.0.1:{code_embed_port}/health"
         ),
     }
 
@@ -11859,10 +11856,10 @@ def _probe_dual_ollama_instances(
     def _port_responds(port: int) -> bool:
         try:
             req = urllib.request.Request(
-                f"http://localhost:{port}/api/tags",
+                f"http://127.0.0.1:{port}/api/tags",
                 method="GET",
             )
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with open_url(req, timeout=timeout_s) as resp:
                 # Drain a few bytes so the socket closes cleanly. We
                 # don't care about the body — any 2xx response means
                 # there's a live Ollama on this port.
@@ -11909,6 +11906,8 @@ def _emit_dual_ollama_deferral(
     Before v0.2.111 an adopted Ollama on 11434 was the one VCO used, not a
     second daemon; since v0.2.111 a foreign Ollama is never adopted.
     """
+    from vco_lib import remedy_shell
+
     try:
         if canonical_port is None:
             canonical_port = int(_service_endpoint_urls()["ollama_port"])
@@ -11946,8 +11945,8 @@ def _emit_dual_ollama_deferral(
             f"(:{alt} + :{canon})"
         ),
         detected=(
-            f"Both `http://localhost:{alt}` (default Ollama "
-            f"port) and `http://localhost:{canon}` "
+            f"Both `http://127.0.0.1:{alt}` (default Ollama "
+            f"port) and `http://127.0.0.1:{canon}` "
             f"(launcher-managed Ollama container) responded to "
             f"`/api/tags`.  These are two independent daemons "
             f"with separate model caches — a model pulled into "
@@ -11978,7 +11977,7 @@ def _emit_dual_ollama_deferral(
             f"# the dismissal holds until the (:{alt}, :{canon}) port pair\n"
             f"# itself changes:\n"
             f"python -m vco_lib.project_init dismiss-deferral "
-            f"--folder {str(folder) if folder is not None else '<project>'!r} "
+            f"--folder {remedy_shell.quoted(folder if folder is not None else '<project>')} "
             f"--condition-id dual_ollama_detected"
         ),
         severity="info",
@@ -14507,7 +14506,7 @@ def _emit_lowercase_codegraph_cleanup_deferrals(
 
     # Read live schema (soft-fail on transport errors).
     try:
-        resp = urllib.request.urlopen(
+        resp = open_url(
             f"{weaviate_url}/v1/schema", timeout=8,
         )
         schema = json.loads(resp.read())
@@ -14639,7 +14638,7 @@ def _emit_orchestrator_root_schema_deferrals(
 
     # Fetch current schema to probe both conditions.
     try:
-        resp = urllib.request.urlopen(  # noqa: S310 (localhost only)
+        resp = open_url(  # noqa: S310 (localhost only)
             f"{weaviate_url}/v1/schema", timeout=5,
         )
         schema = json.loads(resp.read())
@@ -15108,7 +15107,7 @@ def _self_heal_kg_bindings_on_update(
     # rather than touching the DB blindly.
     weaviate_url = _wh.weaviate_url_default()
     try:
-        resp = urllib.request.urlopen(  # noqa: S310 (localhost only)
+        resp = open_url(  # noqa: S310 (localhost only)
             f"{weaviate_url}/v1/schema", timeout=5,
         )
         schema = json.loads(resp.read())
@@ -16495,11 +16494,10 @@ def _launcher_binary_relative_path() -> tuple[str, str]:
     same wrong dir). Audit Bug #1 (cross-OS audit, 2026-05-17).
 
     v0.2.54 Track C (Intel-Mac fix): the macOS branch is arch-aware.
-    Intel Macs (x86_64) are intentionally not shipped (release.yml
-    builds arm64 only) so the tier-2 GitHub download will 404 on
-    `macos-x64` and fall through to the tier-3 cargo rebuild — whose
-    LOCAL build artifact lands in `macos-x64/`, which the previous
-    arm64 hardcode could then never find.
+    The Intel slot `macos-x64/` is never committed: its binaries come from
+    the best-effort `-macos-x64.zip` of the release (tier 2, v0.2.113) or,
+    when a release has none, from the tier-3 cargo rebuild — whose LOCAL
+    build artifact lands in `macos-x64/` too.
     """
     system = platform.system().lower()
     if system.startswith("win"):
@@ -16591,21 +16589,12 @@ def _download_release_binary(
     # Pattern: vibecoded-orchestrator-<version>-<os>-<arch>.zip
     # Confirmed from v0.2.11 release assets (gh release view v0.2.11):
     #   linux-x64.zip, macos-arm64.zip, windows-x64.zip
-    # Intel Macs (x86_64) are intentionally NOT shipped (see
-    # .github/workflows/release.yml line 31). macos-x64 download will
-    # 404 — those users fall through to tier 3 (cargo rebuild).
-    # Release artifact name token. Since v0.2.14 the dist subdir
-    # matches the release-artifact token directly (post-Bug-1 fix —
-    # `experimental_macOS → macos-arm64` rename); this mapping is now
-    # a pass-through and could be removed entirely, kept as a hook for
-    # future os-arch additions that might need a name-shift.
-    os_arch_token = {
-        "linux-x64": "linux-x64",
-        "windows-x64": "windows-x64",
-        "macos-arm64": "macos-arm64",
-    }.get(subdir, subdir)
-    artifact = f"vibecoded-orchestrator-{version}-{os_arch_token}.zip"
-    inner_root = f"vibecoded-orchestrator-{version}-{os_arch_token}"
+    # macos-x64.zip (Intel) is best effort since v0.2.113: a release whose
+    # Intel build failed has none, the download 404s and tier 3 (cargo
+    # rebuild) takes over.
+    # The dist subdir IS the artifact's os-arch token (v0.2.14).
+    artifact = f"vibecoded-orchestrator-{version}-{subdir}.zip"
+    inner_root = f"vibecoded-orchestrator-{version}-{subdir}"
 
     is_win = platform.system().lower().startswith("win")
     # The zip is the whole tagged tree with the binaries at
@@ -17475,6 +17464,14 @@ def _refresh_dist_binary_after_rebuild(
             "--no-binary-swap set; skipping post-rebuild dist refresh",
         )
         return None
+
+    # v0.2.113: git never delivers launcher/dist/macos-x64/, so an Intel Mac
+    # takes a missing or outdated slot from the release zip here, before the
+    # tiers below settle for the old binary (vco_lib.intel_mac_launcher).
+    from vco_lib import intel_mac_launcher as _intel_mac_launcher
+    _intel_mac_launcher.install_step(
+        install_root, _read_launcher_version(install_root), _launcher_binary_relative_path()[0],
+        query_version=_query_launcher_version, log_event=_log_install_event)
 
     # v0.2.17 (plan 0.0): the git-pull case detection path.
     #
@@ -18593,7 +18590,7 @@ def _deploy_and_start_vct_hub(
     # (8c') remains the real success signal; the error-log path already
     # guards with `(proc.stdout or "")`, so None is safe there.
     from vco_lib.native_lifecycle_timing import HUB_STOP_CLI_TIMEOUT_S
-    run_kwargs: dict = {"timeout": 15 + HUB_STOP_CLI_TIMEOUT_S, "text": True}
+    run_kwargs: dict = {"timeout": 15 + HUB_STOP_CLI_TIMEOUT_S, **_ct.subprocess_text_kwargs()}
     if os.name == "nt":
         run_kwargs.update(
             stdin=subprocess.DEVNULL,
@@ -21416,7 +21413,7 @@ def _run_uninstall(args: argparse.Namespace) -> int:
         try:
             removed_keys = _uninstall_scrub_mcp_names(PROJECT_ROOT, claude_json)
             if removed_keys:
-                data = json.loads(claude_json.read_text())
+                data = json.loads(claude_json.read_text(encoding="utf-8"))
                 mcp = data.get("mcpServers", {})
                 for key in removed_keys:
                     mcp.pop(key, None)

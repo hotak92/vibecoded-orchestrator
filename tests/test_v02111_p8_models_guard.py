@@ -176,7 +176,7 @@ def test_a_symlink_followed_by_dotdot_is_resolved_in_the_kernels_order(tmp_path)
 
 @pytest.mark.parametrize("platform, expected", [
     ("darwin", pw.OVERLAP_INSIDE), ("win32", pw.OVERLAP_INSIDE), ("linux", ""),
-])
+][1 if sys.platform == "win32" else 0:])  # macOS never sees a drive letter
 def test_case_insensitive_hosts_fold_a_missing_tail(tmp_path, platform, expected):
     """Review R2-L2: on Windows and macOS ``LOCAL-MODELS/x`` IS inside
     ``local-models`` even when neither exists yet."""
@@ -222,7 +222,10 @@ def test_the_env_writer_still_projects_an_unrelated_bind(fresh, tmp_path):
     source = tmp_path / "data" / "weaviate"
     compose_env.write_service_keys(fresh, {"weaviate": _weaviate_row(str(source))},
                                    runtime="podman")
-    assert f"VCT_WEAVIATE_DATA_SOURCE={source}" in (fresh / ".env").read_text(encoding="utf-8")
+    from vco_lib.envfile import parse_env_line
+
+    pairs = map(parse_env_line, (fresh / ".env").read_text(encoding="utf-8").splitlines())
+    assert ("VCT_WEAVIATE_DATA_SOURCE", str(source)) in list(pairs)
 
 
 # ── install.py's storage step (R2-H1 order, R2-L5 refusal) ──────────────────

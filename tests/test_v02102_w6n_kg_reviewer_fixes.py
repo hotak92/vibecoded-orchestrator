@@ -525,7 +525,15 @@ def _install_chain(repo: Path, env: dict) -> None:
     env["VCT_ORCHESTRATOR_ROOT"] = str(REPO_ROOT)
 
 
-@pytest.mark.parametrize("sibling", ["sh", "ps1"])
+SIBLINGS = [
+    pytest.param("sh", marks=pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")),
+    "ps1",
+]
+
+
+@pytest.mark.parametrize("sibling", SIBLINGS)
 def test_f3_root_commit_is_reviewed_with_its_diff(tmp_path, sibling):
     """RED on HEAD: a single-commit repo produced an EMPTY diff."""
     repo, env = _scratch_repo(tmp_path, commits=1)
@@ -536,7 +544,7 @@ def test_f3_root_commit_is_reviewed_with_its_diff(tmp_path, sibling):
     assert "+root-commit-marker-line" in everything
 
 
-@pytest.mark.parametrize("sibling", ["sh", "ps1"])
+@pytest.mark.parametrize("sibling", SIBLINGS)
 def test_f3_later_commit_still_diffs_against_its_parent(tmp_path, sibling):
     repo, env = _scratch_repo(tmp_path, commits=2)
     _install_chain(repo, env)
@@ -552,7 +560,7 @@ def test_f3_later_commit_still_diffs_against_its_parent(tmp_path, sibling):
 # (tests/test_v02102_w6r_kg_reviewer_broken_install.py).
 
 
-@pytest.mark.parametrize("sibling", ["sh", "ps1"])
+@pytest.mark.parametrize("sibling", SIBLINGS)
 @pytest.mark.parametrize("raw, expected", [(None, "30"), ("44", "44"),
                                            ("zero", "30"), ("0", "30")])
 def test_f4_hook_chain_branch_uses_the_chain_knobs(tmp_path, sibling, raw,

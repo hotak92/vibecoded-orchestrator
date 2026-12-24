@@ -23,7 +23,7 @@ if [ -f "$__vct_update_lockfile" ]; then
     __still_fresh=$(python3 -c "
 import json, datetime, sys
 try:
-    with open('$__vct_update_lockfile') as f:
+    with open(sys.argv[1], encoding='utf-8') as f:
         d = json.load(f)
     deadline = d.get('expected_completion_by', '')
     if deadline.endswith('Z'):
@@ -33,7 +33,7 @@ try:
     print('1' if now < dt else '0')
 except Exception:
     print('0')
-" 2>/dev/null)
+" "$__vct_update_lockfile" 2>/dev/null)
     if [ "$__still_fresh" = "1" ]; then
         echo "[ensure-containers] orchestrator update in progress; skipping container startup until update completes" >&2
         exit 0
@@ -71,7 +71,8 @@ unset __vct_root_dir __vct_update_lockfile __still_fresh
 #   the runc delete cleanup; the container exists in podman's DB but its
 #   PID does not exist in /proc. `podman restart` then fails with
 #   "container with given ID already exists: OCI runtime error".
-#   We probe State.Pid against /proc/<pid>; if the PID is dead, run
+#   We probe State.Pid against /proc/<pid> - only where the engine runs on
+#   this very host (_lib/container-pid.sh) -; if the PID is dead, run
 #   `runc delete --force` against the user's runc root (or the system
 #   one). A VCO-managed container is then removed and re-created by
 #   `python -m vco_lib.service_lifecycle up --recreate` — ONLY after the
@@ -118,6 +119,8 @@ if [ -z "$ORCH_ROOT" ]; then
     fi
 fi
 WRAPPER_SCRIPT=""
+# The .ps1 sibling runs the .ps1 wrapper here, never this one through a `bash`
+# that is WSL's on Windows (v0.2.113).
 if [ -n "$ORCH_ROOT" ] && [ -f "$ORCH_ROOT/scripts/launch-claude-mcp-stack.sh" ]; then
     WRAPPER_SCRIPT="$ORCH_ROOT/scripts/launch-claude-mcp-stack.sh"
 fi
@@ -127,7 +130,7 @@ fi
 # podman/docker + compose-form detection inline (as did two sibling hooks,
 # install.py and the launcher), and the four copies had drifted in their
 # compose preference order. Class A of the A>B>C rule: one Python
-# implementation, called via a ~50 ms subprocess on this session-start path.
+# implementation; `--shared` lets the three session-start hooks share one answer.
 # Loud-fail: if the resolver cannot run at all (no interpreter, broken
 # install), say so on stderr and skip — never fall back to an inline copy.
 # shellcheck source=_lib/find-python.sh disable=SC1091
@@ -175,7 +178,7 @@ if [ -z "${VCO_SESSION_LOCK_HELD:-}" ]; then
         -- bash "${BASH_SOURCE[0]}" "$@"
 fi
 __vco_rt_err="${TMPDIR:-${XDG_RUNTIME_DIR:-/tmp}}/vco-containers-resolve.$$"
-__vco_rt_out="$("$RUN_PY" -m vco_lib.containers resolve --shell 2>"$__vco_rt_err")" ; __vco_rt_rc=$?
+__vco_rt_out="$("$RUN_PY" -m vco_lib.containers resolve --shell --shared 2>"$__vco_rt_err")" ; __vco_rt_rc=$?
 case "$__vco_rt_rc" in
     0|3|4) eval "$__vco_rt_out" ;;
     *)
@@ -310,23 +313,10 @@ rm -f "$__vco_lc_err"
 eval "$__vco_lc_out"
 unset __vco_lc_err __vco_lc_out __vco_lc_rc
 
-# ---------------------------------------------------------------------------
-# pid_alive :: 0 if PID is a live process, 1 otherwise.
-# Linux: check /proc/<pid>. macOS / non-Linux: fallback to `kill -0`.
-# Soft-fails to "alive" only on errors talking to /proc to avoid false zombies.
-# ---------------------------------------------------------------------------
-pid_alive() {
-    local pid="$1"
-    [ -z "$pid" ] && return 1
-    [ "$pid" = "0" ] && return 1
-    if [ -d /proc ]; then
-        [ -d "/proc/$pid" ]
-        return $?
-    fi
-    # Non-Linux fallback. `kill -0` returns 0 if the process exists and we
-    # can signal it; non-zero otherwise.
-    kill -0 "$pid" 2>/dev/null
-}
+# May this host call a "running" container dead? ONE home, shared with
+# verify-container-ports: `vco_container_pid_alive RUNTIME PID CONTAINER`.
+# shellcheck source=_lib/container-pid.sh disable=SC1091
+. "$SCRIPT_DIR/_lib/container-pid.sh"
 
 # ---------------------------------------------------------------------------
 # detect_runc_root :: print the runc root dir most likely to contain orphan
@@ -477,12 +467,10 @@ handle_zombie() {
     # v0.2.50 audit F6 (2026-06-08): the zombie-state-DB-desync failure
     # mode is Podman-specific (rootless conmon vanishes without writing
     # the exit event). On Docker the centralised daemon manages State.*
-    # honestly; the PID-alive /proc check at the caller can fire
-    # spuriously (Docker PIDs live in a VM on macOS/Windows; even on
-    # Linux Docker the host-side State.Pid is semantically different
-    # from podman's). Running runc delete + `docker rm --force` on a
+    # honestly. Running runc delete + `docker rm --force` on a
     # healthy Docker container produces noisy unnecessary recreate
-    # cycles. Mirror the guard in verify-container-ports.sh:130.
+    # cycles. The caller's check (_lib/container-pid.sh) already never
+    # reports a Docker container dead; this is the second gate.
     if [ "${RUNTIME:-podman}" != "podman" ]; then
         return 0
     fi
@@ -530,15 +518,6 @@ zombie_recreated=()
 # are missing: an unconditional `--build` on a session-start hook would
 # rebuild (CUDA: 6 GB base) every time any container went away.
 needs_code_embed_build=false
-# v0.2.50 audit F6 (2026-06-08): zombie detection (running status with
-# dead PID per /proc) is Podman-specific. On Docker the State.Pid value
-# carries different host-side semantics (containerd PID, VM PID on
-# macOS/Windows), and `/proc/$pid` is unreliable. Skip the PID-alive
-# cross-check for non-podman runtimes; trust Docker's State.Status.
-ZOMBIE_DETECTION_ENABLED=true
-if [ "${RUNTIME:-podman}" != "podman" ]; then
-    ZOMBIE_DETECTION_ENABLED=false
-fi
 for i in "${!VCO_LC_CONTAINER[@]}"; do
     container="${VCO_LC_CONTAINER[$i]}"
     service="${VCO_LC_SERVICE[$i]}"
@@ -551,16 +530,12 @@ for i in "${!VCO_LC_CONTAINER[@]}"; do
     fi
     status=$($RUNTIME inspect "$container" --format '{{.State.Status}}' 2>/dev/null || echo "missing")
     if [ "$status" = "running" ] || [ "$status" = "stopping" ]; then
-        if [ "$ZOMBIE_DETECTION_ENABLED" = "false" ]; then
-            # Docker / rootful runtime: trust State.Status; let the runtime
-            # finish its own teardown of a `stopping` container.
-            continue
-        fi
         # Liveness probe — guard against zombie state where podman thinks
         # the container is up (or stopping) but the PID is dead (post-OOM,
-        # conmon-killed). A live `stopping` container is left to finish.
-        pid=$($RUNTIME inspect "$container" --format '{{.State.Pid}}' 2>/dev/null || echo "0")
-        if pid_alive "$pid"; then
+        # conmon-killed). A live `stopping` container is left to finish, and
+        # so is any container whose PID this host cannot judge.
+        pid=$($RUNTIME inspect "$container" --format '{{.State.Pid}}' 2>/dev/null)
+        if vco_container_pid_alive "$RUNTIME" "$pid" "$container"; then
             continue
         fi
         log_recovery "$container" "detected" "$status status with dead pid=$pid"

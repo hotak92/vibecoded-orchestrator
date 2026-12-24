@@ -13,6 +13,9 @@ Projects are the launcher's primary unit. Each one has a stable UUID, a slug for
 ### Project Creation
 `create_project_v2` in `commands/projects_v2.rs` creates a folder (`mkdir -p` if absent), generates a UUID v4 id, derives a URL slug, inserts a DB row, writes per-project env files to three surfaces, and records an audit event — all in one command.
 
+### Add Several Projects at Once
+`scan_projects_under_root` in `commands/project_scan.rs` finds the project folders under a parent folder. It is read-only and bounded (three levels, 5,000 folders, 200 projects), follows no links, and leaves out registered folders, VCO clones and `*.vco-lanes`. `BulkImportProjectsModal.svelte` adds the ticked folders one after the other through the same queue as **+ Add Project** (`projectSetup.enqueueAdd` → `create_project_v2`), waiting for each project's setup to end before the next. The run logic is in `src/lib/bulk-import.ts`. User guide: [Add several projects at once](../GETTING_STARTED.md#add-several-projects-at-once).
+
 ### Project Host Assignment
 Each project is assigned one host at creation: `"base"` (VCO) or `"mao"`. Enforced at the DB level (`CHECK (host IN ('base','mao'))`); cannot be changed without `switch_project_host_v2`.
 
@@ -82,7 +85,7 @@ A unit test (`onboarding_finish_inserts_project_row`) verifies that completing t
 The Catalog is where projects pick up new capabilities. Module manifests are the unit of distribution — bundled core manifests ship with the launcher; user-added or paid modules live under `~/.vct/modules/`. The installer engine refuses to run shell metacharacters inside post-install commands, so a malicious manifest cannot inject `&&` or `$(..)` even if a user trusts the wrong source.
 
 ### Module Catalog Browser (`/modules`)
-`ModuleCatalog.svelte` lists modules from `list_module_catalog` (scans bundled manifests + `~/.vct/modules`). Cross-references `list_installed_modules(project_id)` for install state. Filter pills: All / Free / Pro / Installed. Full-text search on name + description.
+`ModuleCatalog.svelte` lists modules from `list_module_catalog` (scans bundled manifests + `~/.vct/modules`). Cross-references `list_installed_modules(project_id)` for install state. Filter pills: All / Free / Paid / Installed. Full-text search on name + description.
 
 ### Module Kinds
 Catalog entries carry a `kind` field controlling how the card renders: `bundled` (always installed, cannot be uninstalled), `available` (installable), `installed` (has Reconfigure / Uninstall), `subcomponent` (ships with a parent module), `coming_soon` (announced, no Install button).
@@ -110,7 +113,7 @@ Manifests contain metadata, settings and install instructions. The components th
 Modules with `visibility: "private"` or `"test"` are hidden from non-admin users. The `isAdminUser` derived store gates this filter on `tier === 'admin'`.
 
 ### License-Gated Install
-Modules with `license_required: true` and `is_licensed: false` show "Upgrade to Pro" instead of Install. The license check reads from the `tier_cache` table (offline-safe, 3-day grace). → See [06-license-and-commercial.md](06-license-and-commercial.md#tier-cache-launcher) for the full tier cache spec.
+Modules with `license_required: true` and `is_licensed: false` show "Activate license" instead of Install. The license check reads from the `tier_cache` table (offline-safe, 3-day grace). → See [06-license-and-commercial.md](06-license-and-commercial.md#tier-cache-launcher) for the full tier cache spec.
 
 ### Module Enable/Disable Toggle
 Installed modules have an `enabled` column in `module_installs`. Toggle without uninstalling; the Hub API and MCP registration respect `enabled=false` to skip starting the module.
@@ -294,9 +297,8 @@ The launcher edits `~/.claude.json` and the project's `.claude/settings.json` to
 
 ### Dashboard Tauri commands (`commands/dashboard.rs`)
 These commands back the orchestrator-config and MCP-management surfaces in the launcher dashboard:
-- `get_feature_flags(user_apps)` — derives enabled feature flags from the user's purchased apps + tier.
-- `get_orchestrator_config()` — read `~/.vct/orchestrator.json` (free/pro orchestrator settings). Writes go through the per-field commands below (`update_orchestrator_setting`, `toggle_mcp_server`, `add_custom_mcp_server`, `remove_mcp_server`); the whole-config `save_orchestrator_config` was retired in v0.2.100 because it bypassed their guards.
-- `update_orchestrator_setting(key, value, user_apps)` — patch a single setting and return the updated config.
+- `get_orchestrator_config()` — read `~/.vct/orchestrator.json` (the launcher's orchestrator settings). Writes go through the per-field commands below (`update_orchestrator_setting`, `toggle_mcp_server`, `add_custom_mcp_server`, `remove_mcp_server`); the whole-config `save_orchestrator_config` was retired in v0.2.100 because it bypassed their guards.
+- `update_orchestrator_setting(key, value)` — patch a single setting and return the updated config. The dashboard's update-check and telemetry switches do not go through it: they use the same commands as Preferences (`set_auto_check_enabled`, `telemetry_set_master`, `telemetry_set_consent`). A telemetry switch saved as OFF by an older launcher in `orchestrator.json` turns the real master switch off once at start-up; one saved as ON changes nothing.
 - `get_mcp_servers()` — list MCP servers known to the launcher (built-in + custom) with enabled state.
 - `toggle_mcp_server(mcp_id, enabled, user_apps)` — flip the enabled flag for one server.
 - `update_mcp_setting(...)` — change a per-server setting (e.g. backend, model).
@@ -468,7 +470,7 @@ Sets the access level (`read` / `none`) between two projects. Audits the grant.
 
 ## Coordination Commands (`commands/coordination.rs`)
 
-Five Tauri commands manage the Coordination tab in the launcher (Supabase-backed team coordination, Pro feature). The launcher writes config to `~/.vct/orchestrator.json` and tests connectivity; the actual coordination MCP runs separately and is not bundled in OSS.
+Five Tauri commands manage the Coordination tab in the launcher (Supabase-backed team coordination, an optional module: the tab says "coming soon" until the module is present). The launcher writes config to `~/.vct/orchestrator.json` and tests connectivity; the actual coordination MCP runs separately and is not bundled in OSS.
 
 ### `coordination_get_config()`
 Reads current Supabase URL + service-role key reference from launcher config.
@@ -839,7 +841,7 @@ Before v0.2.91 the handler matched `TrayIconEvent::Click { .. }`, i.e. *every* b
 The tray icon reports what the launcher is doing: a dot at its bottom-right (red = a failure not looked at yet, blue = work running or queued, amber = an orchestrator update is waiting), a one-line tooltip (`VCT: 1 running, 3 queued - Code graph MyProject 1,120/3,310`), and a small frameless panel listing Running / Queued / Recent (last hour). All three read the activity registry (`vct_launcher_core::activity`), the one place long-running operations report into. How to wire an operation: [`launcher/docs/ACTIVITY.md`](../../launcher/docs/ACTIVITY.md).
 
 ### Live Service Status Pill
-The "Running services" line is polled every 5s and updated in-place (`MenuItem::set_text` rather than full menu rebuild — avoids flicker and OS-level menu re-grab). States: `Services: N/M running`, `No services running`, `managed externally`. The probe reads the endpoints from the `service_endpoints` rows (same resolution as install.py); foreign services on those endpoints are counted as "running" for the headline count, with the externally-managed case surfaced when a service's row is `adopted_*`.
+The "Running services" line is refreshed by one background loop (one read of the service rows and one set of long-lived HTTP clients per pass): every 5 s on Linux, where the desktop does not report the pointer reaching the icon; every 30 s on Windows and macOS, plus at once when the pointer reaches the icon, so the menu opens with a fresh status. It is updated in-place (`MenuItem::set_text` rather than full menu rebuild — avoids flicker and OS-level menu re-grab). States: `Services: N/M running`, `No services running`, `managed externally`. The probe reads the endpoints from the `service_endpoints` rows (same resolution as install.py); foreign services on those endpoints are counted as "running" for the headline count, with the externally-managed case surfaced when a service's row is `adopted_*`.
 
 ### Hidden idle launcher self-relaunch on a stale binary (v0.2.102)
 A standalone background loop (its own task, deliberately not tied to the system tray so it keeps running when the tray failed to build — e.g. a session with no StatusNotifier host) runs a periodic check (default every 10 minutes, `VCT_LAUNCHER_STALE_IDLE_CHECK_SECS` to tune): when a `launcher_binary_stale` deferral record exists AND this process was started `--start-hidden` AND no launcher window is visible AND no update pipeline/apply is running (the update-gate lockfile) AND no modal-pending file exists (an unconsumed update-handoff outcome), the launcher relaunches itself into the dist binary through the restart modal's own guarded path (`commands/restart.rs`), passing `--start-hidden` so a tray-only launcher never flashes a window. This is what heals the tray-only launcher the session-start hook starts with `--start-hidden`, which previously kept running yesterday's binary until reboot because the `binary_stale` restart modal is only ever seen when a window opens; the hook itself never kills GUI processes. Any guard failing leaves the running launcher alone (a visible-mode launcher the user merely hid to the tray keeps the modal path), and the `launcher_binary_stale` record itself clears through its existing boot probe once the relaunched process sees a fresh binary. Two race hardenings: the guards are RE-VALIDATED immediately before the process exit (a window that opened while the child was spawning aborts the exit — the spawned child then gives up its bounded wait and exits cleanly), and every relaunch child (modal Continue and idle tick alike) is started with `--vct-relaunch-parent=<pid>`, under which it waits — bounded, `VCT_LAUNCHER_RELAUNCH_LOCK_WAIT_SECS` (default 30 s) — for the exiting parent to release the single-instance lock instead of handing its argv to a process about to exit. A normal second launch keeps the immediate hand-off.

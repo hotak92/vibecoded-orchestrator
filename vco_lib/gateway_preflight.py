@@ -17,6 +17,8 @@ reason when the gateway says the model cannot be served:
 
 * the vendor's key definitely does not resolve (``usable: false`` on the
   vendor route), or
+* the vendor just refused the model because its plan has ended or does not
+  include it (``state: not_in_plan``, v0.2.113), or
 * the gateway's router refuses the id itself (``route: refused`` — the exact
   400 the lane's first request would get).
 
@@ -44,13 +46,15 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from vco_lib.console_text import read_stdin_utf8
+
 #: The gateway route. MUST MATCH ``create_app`` in
 #: ``claude_mcp_servers/model_router/server.py``.
 ROUTE = "/vendor-keys"
 
-#: Seconds to wait for the gateway. Above the route's own 6 s wait would
-#: exceed the hook's 10 s budget together with the KG leg, so the client gives
-#: up first and the launch goes through (unknown is never a refusal).
+#: Seconds to wait for the gateway: under the route's own 6 s wait, so the
+#: client gives up first and the launch goes through (unknown is never a
+#: refusal) well inside the hook's 30 s timeout.
 DEFAULT_TIMEOUT_S = 4.0
 
 ENV_KILL_SWITCH = "VCO_GATEWAY_PREFLIGHT"
@@ -189,6 +193,11 @@ def decide(agent: str, gateway_model: str, answer: dict) -> Optional[str]:
     if route != "vendor" or body.get("usable") is not False:
         return None
     vendor = body.get("vendor") or "?"
+    if body.get("state") == "not_in_plan":
+        return (
+            f"Not launched: agent '{agent}' runs on '{gateway_model}', and the "
+            f"vendor just refused that model. Gateway said: {problem}"
+        )
     hint = ""
     if any(m in problem for m in _HUB_DOWN_MARKERS):
         hint = (
@@ -242,7 +251,7 @@ def run(
 
 def main(argv: Optional[list[str]] = None) -> int:
     del argv
-    raw = sys.stdin.read()
+    raw = read_stdin_utf8()
     try:
         payload = json.loads(raw) if raw.strip() else {}
     except ValueError:

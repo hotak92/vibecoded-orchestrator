@@ -120,6 +120,8 @@ __all__ = [
     "SecretStoreUnavailable",
     "exec_with_secrets",
     "get",
+    "check_present",
+    "is_present",
 ]
 
 
@@ -310,6 +312,45 @@ def _shared_fallback_disabled(root: Path, name: Optional[str]) -> bool:
     return (root / "projects" / name / NO_SHARED_FALLBACK_MARKER).exists()
 
 
+def _file_store_candidates(
+    key: str, project: Optional[str], *, shared_only: bool = False,
+) -> list[Path]:
+    """The tier-2 files that may hold ``key``, in resolution order — the ONE
+    order :func:`_file_store_get` reads and :func:`_file_store_present`
+    checks (see :func:`_file_store_get` for the rules)."""
+    root = _secrets_root()
+    candidates: list[Path] = []
+    name = _detect_file_project_name(project)
+    if name and not shared_only:
+        candidates.append(root / "projects" / name / key)
+    if not _shared_fallback_disabled(root, name):
+        candidates.append(root / "shared" / key)
+    return candidates
+
+
+def _file_store_present(
+    key: str, project: Optional[str], *, shared_only: bool = False,
+) -> Optional[bool]:
+    """Whether tier 2 holds a usable ``key`` — ``None`` when it has no such
+    file. Never loads the value: it reads up to the first non-blank byte of
+    the file, which also skips an unreadable file exactly as
+    :func:`_file_store_get` does. ``False`` = the file is there but blank."""
+    for path in _file_store_candidates(key, project, shared_only=shared_only):
+        if not path.is_file():
+            continue
+        try:
+            with open(path, "rb", buffering=0) as handle:
+                while True:
+                    byte = handle.read(1)
+                    if not byte:
+                        return False
+                    if not byte.isspace():
+                        return True
+        except OSError:
+            continue
+    return None
+
+
 def _file_store_get(
     key: str, project: Optional[str], *, shared_only: bool = False,
 ) -> Optional[str]:
@@ -328,14 +369,7 @@ def _file_store_get(
     "Disable shared secrets" gate: without it the toggle silenced tier 1
     while tier 2 kept serving the very values the user opted out of.
     """
-    root = _secrets_root()
-    candidates: list[Path] = []
-    name = _detect_file_project_name(project)
-    if name and not shared_only:
-        candidates.append(root / "projects" / name / key)
-    if not _shared_fallback_disabled(root, name):
-        candidates.append(root / "shared" / key)
-    for path in candidates:
+    for path in _file_store_candidates(key, project, shared_only=shared_only):
         if path.is_file():
             try:
                 raw = path.read_text(encoding="utf-8")
@@ -426,6 +460,17 @@ def _retry_wait_seconds(retry_after: Optional[str]) -> float:
     return max(0.0, min(wait, HUB_RETRY_AFTER_CAP_SECONDS))
 
 
+#: What the presence form of the hub read answers instead of a value.
+_PRESENT = "present"
+
+
+def _hub_present(key: str, project: Optional[str]) -> str:
+    """:func:`_hub_get` at NAME level: same project lookup, same one retry,
+    same exceptions — but the hub answers "is there a value", so no value
+    crosses the wire. Returns :data:`_PRESENT` on a hit."""
+    return _hub_read(key, project, presence=True)
+
+
 def _hub_get(key: str, project: Optional[str]) -> str:
     """Resolve ``key`` via vct-hub. Raises on every failure mode.
 
@@ -438,24 +483,44 @@ def _hub_get(key: str, project: Optional[str]) -> str:
     connection (no hub) and every definite answer (200, 404 codes, 401, 403,
     ``keychain_locked``/``keychain_error``) are never retried.
     """
+    return _hub_read(key, project, presence=False)
+
+
+def _hub_read(key: str, project: Optional[str], *, presence: bool) -> str:
+    """:func:`_hub_get` / :func:`_hub_present`: one attempt plus the retry."""
     try:
-        return _hub_get_attempt(key, project)
+        return _hub_get_attempt(key, project, presence=presence)
     except KeychainUnavailable as exc:
         _sleep(_retry_wait_seconds(exc.retry_after))
     except HubNotResponding:
         pass
-    return _hub_get_attempt(key, project)
+    return _hub_get_attempt(key, project, presence=presence)
 
 
-def _hub_get_attempt(key: str, project: Optional[str]) -> str:
-    """One resolution attempt against the hub (see :func:`_hub_get`)."""
-    project_arg = project if project else str(Path.cwd())
-    # raises ProjectNotFound / HubUnreachable / HubNotResponding
-    pid = _resolve_project_id(project_arg, read_timeout=SECRET_READ_TIMEOUT_SECONDS)
+def _presence_route_missing(resp) -> bool:
+    """Whether this answer to ``/env/presence`` means the running hub does not
+    have the route (it is older than v0.2.113 — an update replaces the files
+    first and restarts the hub later). Such a hub answers a 404 without the
+    ``{error: {code}}`` envelope, or its auth layer refuses the project-scoped
+    token on a path it does not know (401 / 403)."""
+    if resp.status_code in (401, 403):
+        return True
+    if resp.status_code != 404:
+        return False
+    try:
+        body = resp.json()
+    except ValueError:
+        return True
+    error = body.get("error") if isinstance(body, dict) else None
+    return not (isinstance(error, dict) and error.get("code"))
 
-    resp = _get_with_401_retry(
+
+def _hub_env_request(key: str, pid: str, *, presence: bool):
+    """The one ``/env`` (or ``/env/presence``) GET for ``key``."""
+    route = "env/presence" if presence else "env"
+    return _get_with_401_retry(
         lambda port, _token: (
-            f"http://127.0.0.1:{port}/api/v1/projects/{pid}/env"
+            f"http://127.0.0.1:{port}/api/v1/projects/{pid}/{route}"
         ),
         params={"key": key},
         # v0.2.76 Part 4 — /env is a per-project route; prefer the scoped
@@ -466,6 +531,25 @@ def _hub_get_attempt(key: str, project: Optional[str]) -> str:
         # well over the config routes' 5 s — see SECRET_READ_TIMEOUT_SECONDS.
         read_timeout=SECRET_READ_TIMEOUT_SECONDS,
     )
+
+
+def _hub_get_attempt(key: str, project: Optional[str], *, presence: bool = False) -> str:
+    """One resolution attempt against the hub (see :func:`_hub_get`).
+
+    ``presence`` asks the name-level route instead and returns
+    :data:`_PRESENT`. A hub too old to have it is asked the ordinary way, as
+    every presence check did before v0.2.113; the value is dropped here."""
+    project_arg = project if project else str(Path.cwd())
+    # raises ProjectNotFound / HubUnreachable / HubNotResponding
+    pid = _resolve_project_id(project_arg, read_timeout=SECRET_READ_TIMEOUT_SECONDS)
+
+    if presence:
+        resp = _hub_env_request(key, pid, presence=True)
+        if _presence_route_missing(resp):
+            _hub_get_attempt(key, pid)
+            return _PRESENT
+    else:
+        resp = _hub_env_request(key, pid, presence=False)
     if resp.status_code == 200:
         try:
             body = resp.json()
@@ -473,6 +557,10 @@ def _hub_get_attempt(key: str, project: Optional[str]) -> str:
             raise HubUnreachable(
                 "hub /env returned 200 but body is not JSON"
             ) from exc
+        if presence:
+            if isinstance(body, dict) and body.get("present") is True:
+                return _PRESENT
+            raise SecretNotFound(f"hub holds no value for {key!r} (project={pid})")
         value = body.get(key) if isinstance(body, dict) else None
         if not isinstance(value, str) or not value:
             raise SecretNotFound(
@@ -668,6 +756,77 @@ def get(
             miss ALSO happens, and its message names both the locked-keychain
             state and the file-store miss.
     """
+    return _resolve_chain(
+        key, project, allow_file_fallback=allow_file_fallback,
+        shared_only=shared_only, allow_dotenv=allow_dotenv, presence=False,
+    )
+
+
+def check_present(
+    key: str,
+    *,
+    project: Optional[str] = None,
+    allow_file_fallback: bool = True,
+    shared_only: bool = False,
+    allow_dotenv: bool = True,
+) -> bool:
+    """:func:`get` at NAME level (v0.2.113): same chain, same scope rules,
+    same exceptions on a miss, but no value is fetched — the hub answers by
+    name (``/env/presence``) and the file store is checked in place. ``True``
+    = stored; ``False`` = stored but blank.
+
+    For a caller that must tell an absent key from a refused one
+    (:class:`AccessDenied`); a plain yes/no is :func:`is_present`."""
+    return bool(_resolve_chain(
+        key, project, allow_file_fallback=allow_file_fallback,
+        shared_only=shared_only, allow_dotenv=allow_dotenv, presence=True,
+    ))
+
+
+def is_present(
+    key: str,
+    *,
+    project: Optional[str] = None,
+    allow_file_fallback: bool = True,
+    shared_only: bool = False,
+    allow_dotenv: bool = True,
+) -> bool:
+    """Whether :func:`get` with the same arguments would return a usable
+    (non-blank) value, WITHOUT fetching it — :func:`check_present` as a
+    yes/no (v0.2.113).
+
+    ``False`` is a definite answer: no store holds it, or the launcher does
+    not serve it to this project (not granted, or paused). "We could not look"
+    is never ``False`` — it raises what :func:`get` raises for it:
+    :class:`SecretStoreUnavailable`, :class:`KeychainLocked`, a
+    :class:`SecretNotFound` marked ``hub_unreachable`` when no hub is running,
+    and, with ``allow_file_fallback=False``, the hub's own error.
+    """
+    try:
+        return check_present(
+            key, project=project, allow_file_fallback=allow_file_fallback,
+            shared_only=shared_only, allow_dotenv=allow_dotenv,
+        )
+    except AccessDenied:
+        return False
+    except SecretNotFound as miss:
+        if getattr(miss, "hub_unreachable", False):
+            raise
+        return False
+
+
+def _resolve_chain(
+    key: str,
+    project: Optional[str],
+    *,
+    allow_file_fallback: bool,
+    shared_only: bool,
+    allow_dotenv: bool,
+    presence: bool,
+) -> str:
+    """The three-tier chain behind :func:`get` and :func:`check_present`. With
+    ``presence`` every tier answers at name level: :data:`_PRESENT`, or ``""``
+    for a key that is stored but blank."""
     if not key or not key.strip():
         raise SecretNotFound("empty key")
     key = key.strip()
@@ -690,7 +849,7 @@ def get(
 
     hub_error: Optional[ResolverError] = None
     try:
-        return _hub_get(key, project)
+        return _hub_present(key, project) if presence else _hub_get(key, project)
     except (
         HubUnreachable,
         ProjectNotFound,
@@ -731,7 +890,11 @@ def get(
         hub_error = exc
 
     if allow_file_fallback:
-        value = _file_store_get(key, project, shared_only=shared_only)
+        if presence:
+            stored = _file_store_present(key, project, shared_only=shared_only)
+            value = None if stored is None else (_PRESENT if stored else "")
+        else:
+            value = _file_store_get(key, project, shared_only=shared_only)
         if value is not None:
             return value
         # Tier 3: the project's own .env — read-only, lowest priority.
@@ -747,6 +910,8 @@ def get(
         if not shared_only and allow_dotenv:
             value = _project_dotenv_get(key, project)
             if value is not None:
+                if presence:
+                    return _PRESENT if value.strip() else ""
                 return value
 
     if isinstance(hub_error, AccessDenied):
@@ -969,12 +1134,14 @@ def exec_with_secrets(
 
 if __name__ == "__main__":  # pragma: no cover — tiny manual probe
     # `python -m vco_lib.agent_secrets KEY [PROJECT]` — prints whether the
-    # key resolves and FROM WHERE. Never prints the value.
+    # key resolves. Name-level: the value is never fetched.
     _key = sys.argv[1] if len(sys.argv) > 1 else "github_pat"
     _proj = sys.argv[2] if len(sys.argv) > 2 else None
     try:
-        _v = get(_key, project=_proj)
-        print(f"resolved {_key!r}: {len(_v)} chars (value not shown)")
+        if not is_present(_key, project=_proj):
+            print(f"unresolved {_key!r}: no store serves it to this project")
+            sys.exit(1)
+        print(f"present: {_key!r} (value not fetched)")
     except ResolverError as e:
         print(f"unresolved {_key!r}: {type(e).__name__}: {e}")
         sys.exit(1)

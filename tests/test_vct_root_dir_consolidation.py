@@ -296,15 +296,6 @@ def test_no_inline_reconstructions_outside_paths_module():
         # — an intentional architectural duplication for MCP isolation,
         # not drift.
         repo_root / "claude_mcp_servers" / "_lib" / "update_gate.py",
-        # v0.2.53: defensive fallback exception. trainability_check.py's
-        # primary path uses vco_lib.paths.launcher_db_path() (the canonical
-        # resolver). The Path.home() / ".vct" reconstruction is INSIDE the
-        # `except ImportError` defensive fallback for the partial-install
-        # case (vco_lib not importable). The fallback exactly mirrors
-        # launcher_db_reader._discover_db_path, which is intentional —
-        # this is a diagnostic operator script that must work even on a
-        # half-broken install. Documented exception.
-        repo_root / "scripts" / "trainability_check.py",
         # ── v0.2.92 (review m20): pre-existing occurrences the widened
         # patterns now reach. Each is allowlisted with its reason; none of
         # these source files is edited here (they belong to other lanes).
@@ -319,13 +310,11 @@ def test_no_inline_reconstructions_outside_paths_module():
         # allowlisted mirror above) cannot be imported at all.
         repo_root / "claude_mcp_servers" / "weaviate_mcp" / "query_logger.py",
         # Claude Code's OWN transcript dir (`~/.claude/projects/<slug>`), not
-        # a VCO state root. Documented mirror of
-        # `vco_lib.project_config.claude_session_dir_for`, inlined for the
-        # `_HAS_PROJECT_CONFIG=False` branch (MCP without vco_lib).
+        # a VCO state root: `_rl_find_all_transcripts` only asks whether that
+        # folder exists at all.
         repo_root / "claude_mcp_servers" / "weaviate_mcp" / "rl_enrichment.py",
         # `claude_session_dir_for` is the CANONICAL resolver for that same
-        # Claude-Code-owned transcript dir — the thing the mirror above
-        # mirrors. Same standing as `vco_lib/paths.py` for `~/.vct`.
+        # Claude-Code-owned transcript dir. Same standing as `vco_lib/paths.py` for `~/.vct`.
         repo_root / "vco_lib" / "project_config.py",
         # Shipped script, `$VCT_CLAUDE_DIR`-steered: the env key is parsed
         # inline (not imported from `vco_lib.paths.claude_user_dir`) because

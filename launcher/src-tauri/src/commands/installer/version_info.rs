@@ -262,9 +262,9 @@ pub(crate) fn launcher_dist_subdir() -> &'static str {
         "windows-x64"
     }
     // v0.2.54 Track C (Intel-Mac fix): Apple Silicon and Intel Macs use
-    // different dist slots. Releases only ship `macos-arm64` (release.yml
-    // builds arm64 only), but a LOCAL cargo build on an Intel Mac lands
-    // in `macos-x64/` — hardcoding arm64 made the launcher read/write
+    // different dist slots. Git carries `macos-arm64` only; an Intel Mac's
+    // binaries come from the release's -macos-x64.zip or a local build and
+    // live in `macos-x64/` — hardcoding arm64 made the launcher read/write
     // the wrong slot on x86_64 hosts. Compile-time arch is correct here:
     // the binary executes on the arch it was built for (Rosetta-translated
     // x86_64 builds correctly resolve macos-x64, matching where their own

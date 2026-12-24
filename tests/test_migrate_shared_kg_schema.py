@@ -381,6 +381,33 @@ class BashScriptTests(unittest.TestCase):
         finally:
             server.shutdown()
 
+    def test_a_jq_that_writes_crlf_loses_no_node(self):
+        """Windows' jq does: every path but the last ended in a CR, was not
+        found in the clone, and the migration was refused."""
+        real = shutil.which("jq")
+        if not real:
+            self.skipTest("jq not available")
+        nodes = ["knowledge/concepts/a.md", "knowledge/tools/b.md", "knowledge/tools/c.md"]
+        port, server = _start_mock(objects=nodes, classes=[{
+            "class": "FooProj_Shared", "invertedIndexConfig": {"indexNullState": False}, "properties": []}])
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                script = self._isolated_clone(Path(tmp), with_kg_sync=True, knowledge_files=nodes)
+                jq = Path(tmp) / "bin" / "jq"
+                jq.parent.mkdir()
+                jq.write_text(f"#!/usr/bin/env bash\n'{Path(real).as_posix()}' \"$@\" | sed 's/\\r*$/\\r/'\n")
+                jq.chmod(0o755)
+                env = os.environ.copy()
+                env.update(WEAVIATE_URL=f"http://127.0.0.1:{port}", SHARED_KG_COLLECTION="FooProj_Shared",
+                           PATH=f"{jq.parent}{os.pathsep}{env['PATH']}")
+                env.pop("VCO_SHARED_KG_MIGRATE_CONSENT", None)
+                result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True,
+                                        timeout=60, cwd=tmp)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(_MockHandler.delete_log, ["FooProj_Shared"])
+        finally:
+            server.shutdown()
+
     def test_probe_failure_refused_without_consent(self):
         # GraphQL probe failing (HTTP 500) → cannot verify → exit 3,
         # NO drop. Conservative-by-design.

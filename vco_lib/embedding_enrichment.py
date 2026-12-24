@@ -115,7 +115,6 @@ import logging
 import os
 import sys
 import urllib.error
-import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -130,6 +129,7 @@ if str(_VCO_LIB_PARENT) not in sys.path:
     sys.path.insert(0, str(_VCO_LIB_PARENT))
 
 from vco_lib.child_process import last_json_object  # noqa: E402
+from vco_lib.service_probe_http import open_url  # noqa: E402
 from vco_lib.embedding_service import (  # noqa: E402
     EmbeddingService,
     NoEmbeddingBackendError,
@@ -361,7 +361,7 @@ def _http_get_schema(collection: str, base_url: str) -> Optional[dict]:
     """
     url = f"{base_url}/v1/schema/{collection}"
     try:
-        with urllib.request.urlopen(url, timeout=10.0) as resp:
+        with open_url(url, timeout=10.0) as resp:
             if resp.status == 200:
                 return json.loads(resp.read().decode("utf-8"))
             return None
@@ -387,6 +387,9 @@ def _connect_weaviate(base_url: str) -> Any:
     """
     import weaviate  # type: ignore[import-untyped]
 
+    from vco_lib.loopback_address import connect_host
+    from vco_lib.weaviate_helpers import direct_grpc_config
+
     host = base_url.replace("http://", "").replace("https://", "").split(":")[0]
     try:
         port = int(base_url.rsplit(":", 1)[-1].split("/")[0])
@@ -396,10 +399,11 @@ def _connect_weaviate(base_url: str) -> Any:
         http_host=host,
         http_port=port,
         http_secure=base_url.startswith("https://"),
-        grpc_host=host,
+        grpc_host=connect_host(host, port),
         grpc_port=_grpc_port(),
         grpc_secure=False,
         skip_init_checks=True,
+        additional_config=direct_grpc_config(host),
     )
 
 
@@ -1551,7 +1555,7 @@ def _cli_slot_counts(args: argparse.Namespace) -> int:
     # the report then simply omits `target_slot`.
     if getattr(args, "for_profile", None):
         result["target_slot"] = _profile_to_active_slot(args.for_profile)
-    sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(result) + "\n")
     sys.stdout.flush()
     return 0
 
@@ -1571,8 +1575,7 @@ def _cli_enrich(args: argparse.Namespace) -> int:
         if not args.stream_progress:
             return
         line = json.dumps(
-            {"progress": pct, "message": message},
-            ensure_ascii=False,
+            {"progress": pct, "message": message}
         )
         sys.stdout.write(line + "\n")
         sys.stdout.flush()
@@ -1598,7 +1601,7 @@ def _cli_enrich(args: argparse.Namespace) -> int:
             "error": type(exc).__name__,
             "message": str(exc),
         }
-        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(payload) + "\n")
         sys.stdout.flush()
         return 1
     except Exception as exc:  # noqa: BLE001
@@ -1609,11 +1612,11 @@ def _cli_enrich(args: argparse.Namespace) -> int:
             "message": str(exc),
             "unexpected": True,
         }
-        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(payload) + "\n")
         sys.stdout.flush()
         return 2
 
-    sys.stdout.write(json.dumps(asdict(report), ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(asdict(report)) + "\n")
     sys.stdout.flush()
     return 0
 
@@ -1643,8 +1646,7 @@ def _cli_backfill(args: argparse.Namespace) -> int:
         )
     except Exception as exc:  # noqa: BLE001 — pre-flight, reported as JSON
         sys.stdout.write(json.dumps(
-            {"error": type(exc).__name__, "message": str(exc)},
-            ensure_ascii=False) + "\n")
+            {"error": type(exc).__name__, "message": str(exc)}) + "\n")
         sys.stdout.flush()
         return 1
 
@@ -1664,7 +1666,7 @@ def _cli_backfill(args: argparse.Namespace) -> int:
                     "own model's vectors: select that model first (launcher -> "
                     "Preferences -> Embedding profile), then re-run backfill."
                 ),
-            }, ensure_ascii=False) + "\n")
+            }) + "\n")
             sys.stdout.flush()
             return 1
         report = enrich_collection_vectors(
@@ -1682,14 +1684,12 @@ def _cli_backfill(args: argparse.Namespace) -> int:
         NoEmbeddingBackendError,
     ) as exc:
         sys.stdout.write(json.dumps(
-            {"error": type(exc).__name__, "message": str(exc)},
-            ensure_ascii=False) + "\n")
+            {"error": type(exc).__name__, "message": str(exc)}) + "\n")
         sys.stdout.flush()
         return 1
     except Exception as exc:  # noqa: BLE001 — unexpected, surfaced cleanly
         sys.stdout.write(json.dumps(
-            {"error": type(exc).__name__, "message": str(exc), "unexpected": True},
-            ensure_ascii=False) + "\n")
+            {"error": type(exc).__name__, "message": str(exc), "unexpected": True}) + "\n")
         sys.stdout.flush()
         return 2
     finally:
@@ -1701,7 +1701,7 @@ def _cli_backfill(args: argparse.Namespace) -> int:
     payload = asdict(report)
     payload["slot"] = requested
     payload["kind"] = kind
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(payload) + "\n")
     sys.stdout.flush()
     return 0
 
@@ -1720,4 +1720,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 if __name__ == "__main__":  # pragma: no cover
+    from vco_lib.console_text import harden_stdio
+
+    harden_stdio()
     sys.exit(main())

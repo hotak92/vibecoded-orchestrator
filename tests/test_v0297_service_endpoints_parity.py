@@ -404,7 +404,7 @@ def test_cli_plan_shell_names_only_vco_managed_services(db: Path, capsys) -> Non
     assert lines["VCO_WEAVIATE_GRPC_PORT"] == "50051"
     assert lines["VCO_LOCAL_MODELS_CONTAINER"] == "''"
     assert lines["VCO_CODE_EMBED_CONTAINER"] == "vco_code_embed"
-    assert lines["VCO_CODE_EMBED_URL"] == "http://localhost:21440"
+    assert lines["VCO_CODE_EMBED_URL"] == "http://127.0.0.1:21440"
 
 
 def test_cli_plan_shell_separates_native_services(db: Path, capsys) -> None:
@@ -460,9 +460,9 @@ def _env(db: Path, root: Path, **kw) -> dict:
 
 def test_projection_without_rows_is_the_compiled_default(project_db) -> None:
     env = _env(*project_db)
-    assert (env["WEAVIATE_URL"], env["WEAVIATE_PORT"]) == ("http://localhost:8081", "8081")
-    assert (env["LOCAL_MODELS_URL"], env["LOCAL_MODELS_PORT"]) == ("http://localhost:11435", "11435")
-    assert env["CODE_EMBED_SERVICE_URL"] == env["CODE_EMBED_URL"] == "http://localhost:11440"
+    assert (env["WEAVIATE_URL"], env["WEAVIATE_PORT"]) == ("http://127.0.0.1:8081", "8081")
+    assert (env["LOCAL_MODELS_URL"], env["LOCAL_MODELS_PORT"]) == ("http://127.0.0.1:11435", "11435")
+    assert env["CODE_EMBED_SERVICE_URL"] == env["CODE_EMBED_URL"] == "http://127.0.0.1:11440"
 
 
 def test_projection_emits_code_embed_service_url_from_the_row(project_db) -> None:
@@ -490,17 +490,17 @@ def test_projection_ignores_retired_inputs(project_db, monkeypatch) -> None:
     set_app_state(db, "weaviate.port_override", "18081")
     monkeypatch.setenv("VCT_WEAVIATE_URL", "http://statement.invalid:1")
     (root / "launcher" / "dist" / "vct-config.toml").write_text('weaviate_url = "http://file.invalid:7"\n')
-    assert _env(db, root)["WEAVIATE_URL"] == "http://localhost:8081"
+    assert _env(db, root)["WEAVIATE_URL"] == "http://127.0.0.1:8081"
 
 
 def test_a_pinned_port_replaces_only_the_absent_rows_default(project_db) -> None:
     db, root = project_db
-    assert _env(db, root, weaviate_port_default=18081)["WEAVIATE_URL"] == "http://localhost:18081"
+    assert _env(db, root, weaviate_port_default=18081)["WEAVIATE_URL"] == "http://127.0.0.1:18081"
     se.write_rows([se.EndpointRow(service="weaviate", mode="adopted_external", host="weaviate.lan",
                                   port=8090, grpc_port=50051, source="user_cli")], db_path=db)
     env = _env(db, root, weaviate_port_default=18081, ollama_port_default=21435)
     assert (env["WEAVIATE_URL"], env["WEAVIATE_PORT"]) == ("http://weaviate.lan:8090", "8090")
-    assert (env["LOCAL_MODELS_URL"], env["LOCAL_MODELS_PORT"]) == ("http://localhost:21435", "21435")
+    assert (env["LOCAL_MODELS_URL"], env["LOCAL_MODELS_PORT"]) == ("http://127.0.0.1:21435", "21435")
 
 
 def test_a_pinned_url_is_used_as_given(project_db) -> None:
@@ -532,7 +532,7 @@ def test_standalone_env_uses_the_machine_resolver(tmp_path: Path, monkeypatch) -
     assert env["WEAVIATE_URL"] == "http://weaviate.lan:8090"
     assert env["WEAVIATE_PORT"] == "8090"
     assert env["LOCAL_MODELS_URL"] == "http://localhost:11434"
-    assert env["CODE_EMBED_URL"] == env["CODE_EMBED_SERVICE_URL"] == "http://localhost:21440"
+    assert env["CODE_EMBED_URL"] == env["CODE_EMBED_SERVICE_URL"] == "http://127.0.0.1:21440"
     assert env["CODE_EMBED_PORT"] == "21440"
 
 

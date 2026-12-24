@@ -5,7 +5,7 @@
 VCO downloads exactly ONE local text-generation model for the local model server
 (:mod:`vco_lib.embedding_pull_plan` — ``qwen3.5:0.8b`` on a small host, up
 to ``qwen3.5:9b`` ≈ 6 GB) as the fallback tier of the KG-summary ladder
-(``templates/scripts/summary_backends.py``: claude CLI → z.ai → QwenCloud →
+(``templates/scripts/summary_backends.py``: claude CLI → cloud vendors →
 **the local model server** → OpenAI → Anthropic API). A machine with little free disk
 may not want it. This module is the ONE home of that choice:
 

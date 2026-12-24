@@ -35,6 +35,12 @@ if ($env:CLAUDE_CODE_DISABLE_AUTO_MEMORY) { exit 0 }
 # tool scope, the post-run validator that reverts forbidden edits, the
 # isolated `kg-sync: <hash> <subject>` commit of the reviewer's own files,
 # and the recursion guard (a `kg-sync:` commit is never reviewed).
+#
+# Which commit was made, and in which repository (the project's own or one
+# inside its folder), is that script's `commits` answer too
+# (vco_lib.kg_reviewer_commit, debounce included): this hook never reads HEAD
+# of the project folder, which says nothing about a commit made elsewhere.
+# MUST MATCH the .sh sibling.
 
 . "$PSScriptRoot/_lib/stderr-cap.ps1"
 # $PsExe + the ONE guarded detached-spawn home (Start-VcoDetachedProcess).
@@ -70,6 +76,7 @@ if (-not $ProjectRoot) { $ProjectRoot = (Get-Location).Path }
 $LogDir = Join-Path $ProjectRoot ".claude/logs"
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Force | Out-Null }
 $logFile = Join-Path $LogDir "kg-commit-review.log"
+$HookCwd = (Get-Location).Path
 
 $HookStdin = ""
 try { $HookStdin = Read-VcoHookStdin } catch { }
@@ -102,19 +109,6 @@ if ($HookStdin -and $PY) {
 
 Push-Location $ProjectRoot
 try {
-    $CommitHash = (& git rev-parse --short HEAD 2>$null | Out-String).Trim()
-    if (-not $CommitHash) { $CommitHash = "unknown" }
-    $CommitMsg = (& git log -1 --format=%s 2>$null | Out-String).Trim()
-    if (-not $CommitMsg) { $CommitMsg = "unknown" }
-
-    $LastReviewedFile = Join-Path $LogDir ".last_reviewed_commit"
-    $LastReviewed = ""
-    if (Test-Path $LastReviewedFile) {
-        try { $LastReviewed = (Get-Content $LastReviewedFile -Raw -ErrorAction Stop).Trim() } catch { }
-    }
-    if ($CommitHash -eq $LastReviewed) { exit 0 }
-    Set-Content -Path $LastReviewedFile -Value $CommitHash -Encoding ascii
-
     $ReviewerChain = Join-Path $ProjectRoot ".claude/scripts/kg_reviewer_backend.py"
     # Loud-fail rule - must match the .sh sibling: a missing python or a
     # missing shipped reviewer script is a BROKEN install, named on stderr, in
@@ -132,6 +126,37 @@ try {
     if (-not (Test-Path $ReviewerChain)) { $BrokenParts += "$ReviewerChain is missing" }
     $BrokenInstall = $BrokenParts -join "; "
 
+    $CommitRepo = ""; $CommitSha = ""; $CommitHash = ""; $CommitMsg = ""
+    if (-not $BrokenInstall) {
+        # One line, fields separated by 0x1f: repo, full sha, short sha, subject.
+        $commitLine = ""
+        $commitRc = 1
+        $commitErr = "$logFile.commits.err"
+        try {
+            # No `Select-Object -First`: it ends the pipeline before the exit
+            # code is known.
+            $commitOut = @($HookStdin | & $PY $ReviewerChain commits --project-root $ProjectRoot --log $logFile --cwd $HookCwd 2>$commitErr)
+            $commitRc = $LASTEXITCODE
+            if ($commitOut.Count -gt 0) { $commitLine = $commitOut[0] }
+        } catch { }
+        if ($commitRc -ne 0) {
+            try { Add-Content -Path $logFile -Value (Get-Content $commitErr -Raw -ErrorAction Stop) -ErrorAction Stop } catch { }
+        }
+        Remove-Item $commitErr -Force -ErrorAction SilentlyContinue
+        if ($commitRc -ne 0) {
+            $BrokenInstall = "$ReviewerChain could not say which commit was made (exit $commitRc; its error is in $logFile)"
+        } elseif (-not $commitLine) {
+            exit 0  # already reviewed, or not reviewable (said so in the log)
+        } else {
+            $CommitRepo, $CommitSha, $CommitHash, $CommitMsg = ([string]$commitLine).Split([char]0x1f, 4)
+        }
+    }
+    if ($BrokenInstall) {
+        # Nothing can say which commit it was: name the project's own HEAD.
+        $CommitHash = (& git rev-parse --verify --short HEAD 2>$null | Out-String).Trim()
+        $CommitMsg = (& git log -1 --format=%s 2>$null | Out-String).Trim()
+    }
+
     $proc = $null
     if ($BrokenInstall) {
         $brokenLine = "post-git-commit-kg-sync: broken install: $BrokenInstall - the KG reviewer did NOT review this commit (its guarded run needs both); repair it with the project's bundle update (launcher: project Settings -> Update bundle)"
@@ -147,7 +172,8 @@ try {
         # on every edition). No --max-turns / --model here: each is ONE knob
         # owned by the chain (VCO_KG_REVIEW_MAX_TURNS; VCO_KG_REVIEW_MODEL /
         # launcher Preferences).
-        $reviewArgs = @($ReviewerChain, 'run', '--project-root', $ProjectRoot, '--commit', $CommitHash, '--log', $logFile)
+        $reviewArgs = @($ReviewerChain, 'run', '--project-root', $ProjectRoot, '--commit', $CommitSha, '--log', $logFile)
+        if ($CommitRepo) { $reviewArgs += @('--repo', $CommitRepo) }
         if ($SessionId) { $reviewArgs += @('--session-id', $SessionId) }
         $proc = Start-VcoDetachedProcess -FilePath $PY `
             -ArgumentList $reviewArgs `
@@ -155,6 +181,8 @@ try {
             -WorkingDirectory $ProjectRoot -PassThru
     }
 
+    # A commit that could not be named gets no row.
+    if (-not $CommitHash) { exit 0 }
     $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     # One row from an ordered set of fields: same keys, same order as the
     # .sh sibling; every string value is escaped by ConvertTo-VcoJsonLine.
@@ -163,6 +191,7 @@ try {
         commit    = $CommitHash
         message   = $CommitMsg
     }
+    if ($CommitRepo) { $row.repo = $CommitRepo }
     # A failed (or skipped) spawn leaves $proc null: record a JSON null
     # rather than the malformed `"pid":}`.
     $row.pid = if ($proc) { $proc.Id } else { $null }

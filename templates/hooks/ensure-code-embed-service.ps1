@@ -8,8 +8,8 @@ foreach ($v in 'SUPABASE_KEY','SUPABASE_URL','GITHUB_TOKEN','GH_TOKEN','OPENAI_A
 if ($env:VCT_DISABLE_HOOKS) { exit 0 }
 # ensure-code-embed-service.ps1
 # Ensure the code embedding service container is running.
-# Mirror of ensure-code-embed-service.sh. No flock on Windows; we use a
-# best-effort lockfile (sentinel) instead.
+# Mirror of ensure-code-embed-service.sh; the lock is an exclusively opened
+# file (_lib/session-lock.ps1), released when this hook exits.
 #
 # Optional service: whether compose may create the code_embed container is
 # decided by the launcher.db `service_endpoints` plan (v0.2.97) - the
@@ -38,11 +38,12 @@ $VcoComposeDir = Resolve-VcoComposeDir -RepoRoot ((Resolve-Path (Join-Path $Scri
 $ComposeDir = $VcoComposeDir.Dir
 $ComposeDirRefusal = $VcoComposeDir.Refusal
 
-# Cross-OS port probe via System.Net.Sockets.TcpClient.
+# Cross-OS port probe via System.Net.Sockets.TcpClient. 127.0.0.1, not localhost:
+# Windows tries ::1 first and takes 2 s to refuse it, the whole timeout.
 function Test-PortOpen([int]$port, [int]$timeoutSec = 2) {
     $client = New-Object System.Net.Sockets.TcpClient
     try {
-        $iar = $client.BeginConnect("localhost", $port, $null, $null)
+        $iar = $client.BeginConnect("127.0.0.1", $port, $null, $null)
         $ok = $iar.AsyncWaitHandle.WaitOne([TimeSpan]::FromSeconds($timeoutSec))
         if ($ok -and $client.Connected) { return $true }
         return $false
@@ -55,7 +56,7 @@ function Test-PortOpen([int]$port, [int]$timeoutSec = 2) {
 # podman/docker + compose-form detection inline (as did two sibling hooks,
 # install.py and the launcher), and the four copies had drifted in their
 # compose preference order. Class A of the A>B>C rule: one Python
-# implementation, called via a ~50 ms subprocess on this session-start path.
+# implementation; `--shared` lets the three session-start hooks share one answer.
 # Loud-fail: if the resolver cannot run at all (no interpreter, broken
 # install), say so on stderr and skip - never fall back to an inline copy.
 $LibDir = Join-Path $PSScriptRoot "_lib"
@@ -114,7 +115,7 @@ $VcoRtRc = $null
 # printed the stderr tail.
 $VcoRtErr = Join-Path ([System.IO.Path]::GetTempPath()) "vco-containers-resolve.$PID.err"
 try {
-    $VcoRtJson = & $RunPy -m vco_lib.containers resolve --json 2>$VcoRtErr
+    $VcoRtJson = & $RunPy -m vco_lib.containers resolve --json --shared 2>$VcoRtErr
     $VcoRtRc = $LASTEXITCODE
     if ($VcoRtRc -in 0, 3, 4) { $VcoRt = ($VcoRtJson | Out-String) | ConvertFrom-Json }
 } catch { $VcoRt = $null }
@@ -141,15 +142,15 @@ if ($VcoRt.state -ne "resolved") {
 $Runtime = $VcoRt.runtime
 $ComposeCmd = if ($env:VCT_COMPOSE_CMD) { $env:VCT_COMPOSE_CMD } elseif ($VcoRt.compose) { ($VcoRt.compose -join " ") } else { "" }
 
-# Best-effort lock: if another session set the file in last 30s, bail.
-if (Test-Path $LockFile) {
-    $age = ((Get-Date) - (Get-Item $LockFile).LastWriteTime).TotalSeconds
-    if ($age -lt 30) {
-        Write-Output "[code_embed] Another session is starting the service, skipping"
-        exit 0
-    }
+# Serialize startup attempts across concurrent sessions (parity with the .sh
+# sibling). A real lock: the file's age said "another session" to every session
+# opened within 30 s of the last one, and nothing once a start took longer.
+. "$PSScriptRoot/_lib/session-lock.ps1"
+$CodeEmbedLock = Enter-VcoSessionLock -RunPy $RunPy -WaitSeconds 0 -Path $LockFile
+if (-not $CodeEmbedLock.Held) {
+    Write-Output "[code_embed] Another session is starting the service, skipping"
+    exit 0
 }
-New-Item -ItemType File -Path $LockFile -Force | Out-Null
 
 # v0.2.92 BLOCKER-1 (parity with report_code_embed_staleness in the .sh sibling):
 # this service is the ONLY one whose image is BUILT from the checkout, and
@@ -238,7 +239,6 @@ try {
         }
     }
 } finally {
-    # Touch the lock file mtime so it expires naturally.
-    try { (Get-Item $LockFile).LastWriteTime = Get-Date } catch { }
+    if ($CodeEmbedLock.Stream) { $CodeEmbedLock.Stream.Dispose() }
 }
 exit 0

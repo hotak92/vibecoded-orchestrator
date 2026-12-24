@@ -320,6 +320,9 @@ pub(crate) struct GitOpOutcome {
     pub branch: String,
     /// `ResetHard` only: what was saved before the reset.
     pub reset_backup: Option<ResetBackup>,
+    /// Local changes the update set aside and could not put back: what is
+    /// kept and where (v0.2.113).
+    pub local_changes_note: Option<String>,
 }
 
 /// A failed git operation. `restored` = the failing leg already reverted the
@@ -621,6 +624,7 @@ async fn drive_phases<O: UpdateOps + Send>(
             dist_binary_stale: false,
             branch,
             reset_backup: None,
+            local_changes_note: None,
         }
     } else {
         match ops.git_op(&root, kind, &renames, head_before.clone()).await {
@@ -672,7 +676,8 @@ async fn drive_phases<O: UpdateOps + Send>(
             ledger.skip(Phase::Relaunch, "the running launcher is current");
             (false, None)
         };
-        let message = compose_message("Already up to date.", None, note.as_deref());
+        let head_line = with_note("Already up to date.", git.local_changes_note.as_deref());
+        let message = compose_message(&head_line, None, note.as_deref());
         if !restarted {
             ops.progress("done", &message, 100.0);
         }
@@ -826,6 +831,7 @@ async fn drive_phases<O: UpdateOps + Send>(
         Some(b) => format!("{} {}", head_line, b.describe()),
         None => head_line.to_string(),
     };
+    let head_line = with_note(&head_line, git.local_changes_note.as_deref());
     let message = compose_message(&head_line, binary_note.as_deref(), relaunch_note.as_deref());
     // The modal's completion signal when this process keeps running (a
     // relaunch exits it, and the new launcher is the signal).
@@ -924,6 +930,14 @@ async fn relaunch_phase<O: UpdateOps + Send>(
             ledger.skip(Phase::Relaunch, e.to_string());
             (false, Some(note))
         }
+    }
+}
+
+/// `head`, followed by what the user must know about their local changes.
+fn with_note(head: &str, note: Option<&str>) -> String {
+    match note {
+        Some(n) => format!("{} {}", head, n),
+        None => head.to_string(),
     }
 }
 
@@ -1542,6 +1556,7 @@ async fn pull_ff_git_op<R: Runtime>(
                 dist_binary_stale: pulled.dist_binary_stale,
                 branch: pulled.pull_branch,
                 reset_backup: None,
+                local_changes_note: pulled.local_changes_note,
             })
         }
         Err(err) => {
@@ -1562,7 +1577,7 @@ async fn recovery_git_op(
     kind: UpdateKind,
     window: Option<&Window>,
 ) -> Result<crate::commands::update_pipeline::RecoveryGitOp, RecoveryFailure> {
-    use crate::commands::update_pipeline::{self as pipeline, RecoveryGitOp, ResumeVerdict};
+    use crate::commands::update_pipeline::{self as pipeline, ResumeVerdict};
     match kind {
         UpdateKind::Merge => pipeline::merge_upstream(root, SURFACE, window)
             .await
@@ -1572,20 +1587,8 @@ async fn recovery_git_op(
             .map_err(RecoveryFailure::Pipeline),
         _ => match pipeline::classify_resume(root).await {
             // The resume consumes its record either way.
-            ResumeVerdict::Proceed { branch } => {
-                pipeline::clear_prior_resume_state(root);
-                Ok(RecoveryGitOp {
-                    already_up_to_date: false,
-                    branch,
-                })
-            }
-            ResumeVerdict::NothingPending { branch } => {
-                pipeline::clear_prior_resume_state(root);
-                Ok(RecoveryGitOp {
-                    already_up_to_date: true,
-                    branch,
-                })
-            }
+            ResumeVerdict::Proceed { branch } => consume_resume(root, branch, false).await,
+            ResumeVerdict::NothingPending { branch } => consume_resume(root, branch, true).await,
             // Preflight refused these; the tree moved in between.
             ResumeVerdict::Refuse { code, message, .. } => {
                 Err(RecoveryFailure::Surface(UpdateSurfaceError::Refused {
@@ -1595,6 +1598,25 @@ async fn recovery_git_op(
             }
         },
     }
+}
+
+/// Consume the resume record, after checking that the changes the stopped
+/// operation had set aside came back.
+async fn consume_resume(
+    root: &Path,
+    branch: String,
+    already_up_to_date: bool,
+) -> Result<crate::commands::update_pipeline::RecoveryGitOp, RecoveryFailure> {
+    let local_changes_note =
+        crate::commands::update_autostash::settle_resume(root, SURFACE, &branch)
+            .await
+            .map_err(RecoveryFailure::Pipeline)?;
+    crate::commands::update_pipeline::clear_prior_resume_state(root);
+    Ok(crate::commands::update_pipeline::RecoveryGitOp {
+        already_up_to_date,
+        branch,
+        local_changes_note,
+    })
 }
 
 /// Why a recovery git operation stopped.
@@ -1627,6 +1649,7 @@ async fn finish_recovery_git_op<R: Runtime>(
                 dist_binary_stale: heal.is_stale(),
                 branch: done.branch,
                 reset_backup: None,
+                local_changes_note: done.local_changes_note,
             })
         }
         Ok(done) => Ok(GitOpOutcome {
@@ -1634,6 +1657,7 @@ async fn finish_recovery_git_op<R: Runtime>(
             dist_binary_stale: false,
             branch: done.branch,
             reset_backup: None,
+            local_changes_note: done.local_changes_note,
         }),
         Err(RecoveryFailure::Surface(error)) => Err(GitOpFailure {
             error,
@@ -1672,6 +1696,13 @@ async fn resume_refusal(root: &Path) -> Option<UpdateSurfaceError> {
         } => {
             if stale_sentinel {
                 clear_prior_resume_state(root);
+            }
+            if code == "resume_conflict_markers_remain" {
+                if let Some(e) =
+                    crate::commands::update_autostash::unresolved_pop(root, SURFACE).await
+                {
+                    return Some(update_failure::from_pipeline_error(e).0);
+                }
             }
             Some(UpdateSurfaceError::Refused {
                 code,
@@ -2155,6 +2186,11 @@ where
         })?;
     tracing::info!("[vct] {}: reset backup: {}", SURFACE, backup.describe());
 
+    // What a stopped merge/rebase set aside is in no file, so not in the
+    // backup above either; the abort would put it into the tree this reset
+    // discards. Read it now, keep it in the stash below (v0.2.113).
+    let set_aside = crate::commands::update_autostash::set_aside(root).await;
+
     // Only now — with the work saved — conclude an in-progress merge/rebase.
     // A reset over one leaves the clone wedged (`reset --hard` does not clear
     // `.git/rebase-merge`), so an abort that fails, or that leaves the state
@@ -2189,6 +2225,23 @@ where
                 backup.describe()
             ),
         }));
+    }
+
+    if let Some(sha) = set_aside.as_deref() {
+        if let Err(e) = crate::commands::update_autostash::keep_over_reset(root, sha).await {
+            return Err(fail(UpdateSurfaceError::Refused {
+                code: "reset_backup_failed",
+                reason: format!(
+                    "Refusing `git reset --hard`: the uncommitted changes the {} had set aside \
+                     could not be kept in the git stash ({}). Nothing was reset; they are commit \
+                     {}. {}",
+                    in_progress.unwrap_or("merge/rebase"),
+                    e,
+                    sha,
+                    backup.describe()
+                ),
+            }));
+        }
     }
 
     crate::commands::update_pipeline::clear_prior_resume_state(root);
@@ -2234,11 +2287,16 @@ where
             target
         );
     }
+    let local_changes_note = match set_aside {
+        Some(_) => crate::commands::update_autostash::report(root).await,
+        None => None,
+    };
     Ok(GitOpOutcome {
         already_up_to_date: false,
         dist_binary_stale: false,
         branch,
         reset_backup: Some(backup),
+        local_changes_note,
     })
 }
 
@@ -2478,6 +2536,7 @@ pub(crate) mod tests {
                     dist_binary_stale: false,
                     branch: "main".into(),
                     reset_backup: None,
+                    local_changes_note: None,
                 }),
                 head: Ok(()),
                 install: Ok(ok_run()),
@@ -2597,6 +2656,7 @@ pub(crate) mod tests {
                         dist_binary_stale: false,
                         branch: done.branch,
                         reset_backup: None,
+                        local_changes_note: done.local_changes_note,
                     }),
                     Err(RecoveryFailure::Surface(error)) => Err(GitOpFailure {
                         error,
@@ -2951,6 +3011,7 @@ pub(crate) mod tests {
             dist_binary_stale: false,
             branch: "main".into(),
             reset_backup: None,
+            local_changes_note: None,
         });
         let _ = run(&mut ops, UpdateKind::PullFf).await;
         assert!(!ops.called("refill_binaries"));
@@ -2980,10 +3041,16 @@ pub(crate) mod tests {
                 dist_binary_stale: stale,
                 branch: "main".into(),
                 reset_backup: None,
+                local_changes_note: Some("Kept in the stash.".into()),
             });
             let (r, ledger) = run(&mut ops, UpdateKind::PullFf).await;
             let out = r.expect("up to date is success");
             assert!(!out.install_py_ran && !ops.called("run_install_py"));
+            assert!(
+                out.message.contains("Kept in the stash."),
+                "the user is told: {}",
+                out.message
+            );
             assert!(ops.called("drop_gate"));
             assert_eq!(ops.called("relaunch"), stale);
             assert_eq!(ledger.entries.len(), 13, "every phase is accounted for");
@@ -3652,6 +3719,57 @@ pub(crate) mod tests {
                 "upstream merged"
             );
             assert!(local.join("LOCAL.md").is_file() && local.join("UP.md").is_file());
+        }
+
+        /// v0.2.113: the merge was concluded in a terminal and the user's
+        /// set-aside changes are not all in the files. The user may have wanted
+        /// that (resolved in favour of the update, entry dropped or not yet), so
+        /// the resume finishes the update, touches neither files nor stash, and
+        /// its final message says what is kept and how to get it (review E1).
+        #[tokio::test]
+        async fn resume_never_undoes_what_the_user_decided_in_a_terminal() {
+            if git_missing() {
+                return;
+            }
+            for dropped in [false, true] {
+                let (tmp, local) = diverged();
+                let before = head(&local);
+                std::fs::write(local.join("README.md"), "# base\nmy edit\nLine B\n").unwrap();
+                let kept = out(&local, &["stash", "create", "autostash"]);
+                run_git(&local, &["checkout", "-q", "--", "README.md"]);
+                crate::commands::installer::write_update_resume_sentinel_for(
+                    &local,
+                    "merge",
+                    "main",
+                    &before,
+                    Some(kept.clone()),
+                );
+                push_upstream_change(
+                    &tmp.path().join("seed"),
+                    &local,
+                    "README.md",
+                    "# base\nupstream\nLine B\n",
+                );
+                run_git(&local, &["merge", "-q", "--no-edit", "vco_upstream/main"]);
+                if !dropped {
+                    run_git(&local, &["stash", "store", "-m", "autostash", &kept]);
+                }
+                let mut ops = FakeOps::happy();
+                ops.real_repo = Some(local.clone());
+                let (r, _) = run(&mut ops, UpdateKind::Resume).await;
+                let done = r.unwrap_or_else(|e| panic!("{}", e.message()));
+                assert!(ops.called("run_install_py"));
+                let stash = out(&local, &["stash", "list", "--format=%H"]);
+                assert_eq!(stash, if dropped { "" } else { kept.as_str() });
+                assert_eq!(
+                    out(&local, &["status", "--porcelain", "--", "README.md"]),
+                    "",
+                    "the user's resolution stands"
+                );
+                for part in ["README.md", " restore ", &kept] {
+                    assert!(done.message.contains(part), "{part}: {}", done.message);
+                }
+            }
         }
 
         /// Rebase through the driver: local commits replayed on upstream.

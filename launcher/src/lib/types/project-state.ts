@@ -130,20 +130,6 @@ export interface PackInfo {
   installed: boolean;
 }
 
-// ─── Access scoping (UI-side aggregate, mapped to backend kg/codegraph access) ──
-
-export interface AccessMode {
-  /**
-   * UI-level access mode.
-   * - shared: visible to every project (kg: 'write' for all + sharedVCT marker)
-   * - projects: only listed project IDs (kg: 'read' rows for each)
-   * - private: only owner project (kg: no rows except owner's 'write')
-   */
-  mode: 'shared' | 'projects' | 'private';
-  project_ids: string[];
-  owner_project_id: string | null;
-}
-
 // ─── KG dashboard ────────────────────────────────────────────────────────
 
 export interface KgCollectionAccess {
@@ -156,6 +142,13 @@ export interface KgCollectionAccess {
   counted_at: number | null;
   access: 'read' | 'write' | 'none' | string;
   is_shared: boolean;
+  /** The registered project this collection belongs to; null when no project
+   *  claims it. The shared collection carries the orchestrator root's id when
+   *  it is also the root's own notes (test `kind` to recognise it). */
+  owner_project_id?: string | null;
+  /** What the collection holds: a project's notes, its docs, its diagrams,
+   *  the notes shared by every project, or something VCO cannot place. */
+  kind?: 'knowledge' | 'docs' | 'diagrams' | 'shared' | 'other';
 }
 
 export interface KgNode {

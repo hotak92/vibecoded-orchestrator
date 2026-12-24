@@ -76,9 +76,9 @@ if [ -f "${BASH_SOURCE[0]%/*}/_lib/command-prefilter.sh" ]; then
     vco_command_prefilter pre-bash-context-inject "Bash PowerShell" "$HOOK_STDIN" || exit 0
 fi
 # v0.2.110: name this hook in <metrics dir>/hook_timing.jsonl when it runs
-# slow or the harness kills it (_lib/hook-timing.sh; 10 = this hook's
+# slow or the harness kills it (_lib/hook-timing.sh; 30 = this hook's
 # registered timeout in seconds -- MUST MATCH both settings templates).
-{ . "${BASH_SOURCE[0]%/*}/_lib/hook-timing.sh" && vco_hook_timing_begin pre-bash-context-inject 10; } 2>/dev/null || true
+{ . "${BASH_SOURCE[0]%/*}/_lib/hook-timing.sh" && vco_hook_timing_begin pre-bash-context-inject 30; } 2>/dev/null || true
 
 # VCO-CENTRALIZED-KG: read-side delegator (PR #171 / 0.1.7). v0.2.101: the
 #   delegate is claude_mcp_servers/scripts/hook_context_router.py (KG +

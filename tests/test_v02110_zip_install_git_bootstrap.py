@@ -182,9 +182,10 @@ def _extract_archive(upstream: Path, dest: Path, target: str = "linux-x64") -> N
     than from the function under test.
     """
     dest.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(suffix=".tar") as tf:
-        _git(upstream, "archive", "--format=tar", "-o", tf.name, TAG)
-        with tarfile.open(tf.name) as tar:
+    with tempfile.TemporaryDirectory() as td:  # git cannot write a file Windows has open
+        archive = str(Path(td) / "tree.tar")
+        _git(upstream, "archive", "--format=tar", "-o", archive, TAG)
+        with tarfile.open(archive) as tar:
             _safe_extractall(tar, dest)
     for rel in git_bootstrap.staging_excluded_roots(target):
         shutil.rmtree(dest / rel, ignore_errors=True)

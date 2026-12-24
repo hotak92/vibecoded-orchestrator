@@ -76,7 +76,7 @@ def _git(repo_root: Path, *args: str) -> str:
     proc = subprocess.run(
         ["git", "-C", str(repo_root), *args],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         check=False,
     )
     if proc.returncode != 0:
@@ -109,7 +109,7 @@ def _history_blob_index(repo_root: Path) -> dict[str, dict[str, set]]:
     index: dict[str, dict[str, set]] = {"templates": {}, "legacy": {}}
     for commit in commits:
         listing = _git(
-            repo_root, "ls-tree", "-r", commit,
+            repo_root, "-c", "core.quotepath=off", "ls-tree", "-r", commit,
             "--", "templates/knowledge", "knowledge",
         )
         for line in listing.splitlines():
