@@ -8,12 +8,16 @@
 import type { ViewIcon } from '$lib/layout/view-icons';
 import type { KgCollectionAccess, KgNode } from '$lib/types/project-state';
 
-/** The collection the page opens on: the project's own (writable, not the
- *  shared one), else the first readable one, else null. */
-export function defaultCollection(cols: readonly KgCollectionAccess[]): string | null {
-  const own = cols.find((c) => c.access === 'write' && !c.is_shared);
-  if (own) return own.name;
-  return cols.find((c) => c.access !== 'none')?.name ?? null;
+/** The collection the page opens on: the project's own notes (not its docs),
+ *  by the owner and kind the backend reports; the orchestrator root's own
+ *  notes are the shared ones. Else the first readable one, else null. */
+export function defaultCollection(
+  cols: readonly KgCollectionAccess[],
+  projectId: string,
+): string | null {
+  const own = cols.filter((c) => c.owner_project_id === projectId);
+  const notes = own.find((c) => c.kind === 'knowledge') ?? own.find((c) => c.kind === 'shared');
+  return (notes ?? cols.find((c) => c.access !== 'none'))?.name ?? null;
 }
 
 /** The collection the KG page is browsing, and the project it was picked in. */

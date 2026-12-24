@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
-import type { KgNode } from '$lib/types/project-state';
+import type { KgCollectionAccess, KgNode } from '$lib/types/project-state';
 import {
   EMPTY_KG_FILTERS,
   NO_DATE,
@@ -121,12 +121,19 @@ describe('dates', () => {
 });
 
 describe('defaultCollection', () => {
-  const col = (name: string, access: string, is_shared = false) => ({ name, access, is_shared, node_count: 1, counted_at: null });
-  it('prefers the writable non-shared collection, then any readable one', () => {
-    expect(defaultCollection([col('S', 'write', true), col('Own', 'write'), col('R', 'read')])).toBe('Own');
-    expect(defaultCollection([col('N', 'none'), col('R', 'read')])).toBe('R');
-    expect(defaultCollection([col('N', 'none')])).toBeNull();
-    expect(defaultCollection([])).toBeNull();
+  const col = (name: string, access: string, owner_project_id: string | null, kind: KgCollectionAccess['kind']) => ({
+    name, access, is_shared: kind === 'shared', node_count: 1, counted_at: null, owner_project_id, kind,
+  });
+  const shared = col('S', 'write', 'root', 'shared');
+  it("opens the project's notes, not its docs, which come first by name", () => {
+    const own = [col('Own_Development', 'write', 'p1', 'docs'), col('Own_KnowledgeGraph', 'write', 'p1', 'knowledge')];
+    expect(defaultCollection([shared, ...own], 'p1')).toBe('Own_KnowledgeGraph');
+    expect(defaultCollection([shared, ...own], 'root')).toBe('S');
+  });
+  it('without own notes takes the first readable one', () => {
+    expect(defaultCollection([col('N', 'none', 'p2', 'knowledge'), shared], 'p1')).toBe('S');
+    expect(defaultCollection([col('N', 'none', 'p2', 'knowledge')], 'p1')).toBeNull();
+    expect(defaultCollection([], 'p1')).toBeNull();
   });
 });
 

@@ -20,6 +20,9 @@ export interface CodegraphProjectSummary {
   /** Epoch-ms moment the newest count was measured. */
   counted_at: number | null;
   access: 'read' | 'write' | 'none';
+  /** The registered project this code graph belongs to; `project_name` is
+   *  then its real name. Null when no project claims the prefix. */
+  owner_project_id?: string | null;
 }
 
 export type CodegraphViewId = 'cards' | 'list' | 'table';
