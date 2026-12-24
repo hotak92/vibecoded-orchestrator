@@ -23,6 +23,7 @@ import { walk, isIdent, registeredCommands } from './test-support/wiring-ast';
 // flakes (the vitest-timeouts-under-load report). Give them headroom.
 vi.setConfig({ testTimeout: 20000 });
 import { loadRustFile } from './test-support/source-census';
+import { PARSERS_INSTALL_ACTIVITY_ID } from './codegraph-parsers';
 
 type Node = Record<string, unknown>;
 
@@ -97,6 +98,39 @@ describe('CodegraphParsersModal', () => {
       return t?.type === 'MemberExpression' && isIdent(t.property, 'error');
     });
     expect(onError, 'no {#if state.error} block').toBe(true);
+  });
+});
+
+describe('live install progress (two lines from the activity registry)', () => {
+  const src = readFileSync(resolve(here, 'components/CodegraphParsersModal.svelte'), 'utf8');
+  const RUST_PARSERS = readFileSync(
+    resolve(here, '../../src-tauri/src/commands/codegraph_parsers.rs'),
+    'utf8',
+  );
+
+  it('the modal renders <ProgressLines> while installing, with no counter', () => {
+    const found = [...walk(MODAL.fragment)].find(
+      (n) => n.type === 'Component' && n.name === 'ProgressLines',
+    );
+    expect(found, 'no <ProgressLines> in the modal').toBeDefined();
+    const attrs = ((found as Node).attributes as Node[]).map((a) => a.name);
+    expect(attrs).toEqual(expect.arrayContaining(['line1', 'line2', 'startedAtMs']));
+    // One pip run for every parser: there is no real total, so no bar.
+    expect(attrs).not.toContain('total');
+    expect(attrs).not.toContain('done');
+    // The old static sentence is gone.
+    expect(src).not.toContain('checking each parser loads…');
+  });
+
+  it('the id the modal looks up is the id the Rust command registers', () => {
+    const rust = RUST_PARSERS;
+    expect(rust).toContain(`INSTALL_ACTIVITY_ID: &str = "${PARSERS_INSTALL_ACTIVITY_ID}"`);
+    expect(src).toContain('a.id === PARSERS_INSTALL_ACTIVITY_ID');
+  });
+
+  it('the install command asks the helper for progress', () => {
+    const rust = RUST_PARSERS;
+    expect(rust).toContain('args.push("--progress".to_string())');
   });
 });
 

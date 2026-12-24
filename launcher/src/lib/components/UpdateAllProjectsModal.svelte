@@ -12,6 +12,19 @@
   // can't interrupt mid-list cleanly because the per-project work
   // (bundle install + schema bootstrap) is non-trivial to roll back.
   // Best we offer is "close this dialog after it finishes".
+  //
+  // The dialog does not hold the user while the run goes: "Run in
+  // background" (and Escape, and a click outside) put it away. The run keeps
+  // going, stays listed in the tray's activity panel and as a chip in the
+  // main window, and a click on either brings this dialog back with its live
+  // rows or its report (`$lib/activity/minimized-runs`). Putting it away is
+  // NOT closing it: `open` stays true, so nothing is reset and no second run
+  // can be started from here.
+  //
+  // When an Update all is ALREADY running as the dialog opens (the page that
+  // started it was left and its dialog went with it), the dialog ATTACHES to
+  // that run instead of offering a second one: it shows the run's lines from
+  // the activity registry and how it ended.
 
   import { invoke, listen } from '$lib/tauri';
   import { projects } from '$lib/stores/projects';
@@ -34,9 +47,21 @@
     progressTotal as computeProgressTotal,
     progressIcon,
     updateAllModalDismissable,
+    overallProgress,
+    UPDATE_ALL_ACTIVITY_ID,
   } from './update-all-progress';
   import { onDestroy } from 'svelte';
   import DialogRoot from '$lib/components/DialogRoot.svelte';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import { activity } from '$lib/stores/activity';
+  import { get } from 'svelte/store';
+  import {
+    attachedOutcome,
+    registerRun,
+    runIsLive,
+    setMinimized,
+  } from '$lib/activity/minimized-runs';
+  import { codeGraphActivityId } from './codegraph-build-banner-logic';
   import RegenerateOrDeferModal, {
     type StaleDerivedArtifact,
   } from '$lib/components/RegenerateOrDeferModal.svelte';
@@ -46,6 +71,14 @@
   } from '$lib/types/launcher';
 
   import type { UpdateAllOutcome } from '$lib/bundle-staleness';
+  import {
+    REPORT_FILTERS,
+    defaultFilter,
+    detailCount,
+    filterCounts,
+    matchesFilter,
+    type ReportFilter,
+  } from './update-all-report-filter';
 
   // `onFinished` fires exactly once per run, when the modal reaches its
   // `done` phase — on success, on a partial run, and when the run itself
@@ -66,11 +99,16 @@
     onFinished,
     projectIds,
     autoStart = false,
+    attach = false,
   }: {
     open: boolean;
     onFinished?: (outcome: UpdateAllOutcome) => void;
     projectIds?: string[];
     autoStart?: boolean;
+    /** Never offer or start a run: follow the one that is (or was) running.
+     *  Set by the layout's host when the dialog is reopened from the
+     *  activity panel after the page that started the run was left. */
+    attach?: boolean;
   } = $props();
 
   // v0.2.71 Track T-C-modal / Gap A: a model-switch (or any schema change with
@@ -99,8 +137,73 @@
   //               each project starts/finishes instead of a static spinner.
   //   "done"    — report received. Per-project rows rendered.
   let phase = $state<'confirm' | 'running' | 'done'>('confirm');
+  /** The dialog is put away; its run (or its report) is still held here. */
+  let minimized = $state(false);
+  /** The dialog follows a run it did not start. */
+  let attached = $state(false);
+  /** How that run ended, for the done phase (it has no per-project report). */
+  let attachedNote = $state<string | null>(null);
+  let unregisterRun: (() => void) | null = null;
+
+  function minimize() {
+    minimized = true;
+    setMinimized(UPDATE_ALL_ACTIVITY_ID, { label: 'Update all', running: phase === 'running' });
+  }
+
+  /** Escape, a click outside, or DialogRoot's own close. */
+  function onDismiss() {
+    if (updateAllModalDismissable(phase)) close();
+    else minimize();
+  }
+
+  // The chip follows the run: it says "finished" once the run is over.
+  $effect(() => {
+    if (minimized) {
+      setMinimized(UPDATE_ALL_ACTIVITY_ID, { label: 'Update all', running: phase === 'running' });
+    }
+  });
+
+  // An attached dialog learns the outcome from the activity registry.
+  $effect(() => {
+    if (!attached || phase !== 'running') return;
+    const outcome = attachedOutcome(UPDATE_ALL_ACTIVITY_ID, $activity);
+    if (!outcome) return;
+    finishAttachedRun(
+      outcome.status === 'failed',
+      outcome.note ?? (outcome.status === 'failed' ? 'Update all failed.' : 'Update all finished.'),
+    );
+  });
+
+  /** The end of a run this dialog FOLLOWED (it did not start it): the done
+   *  phase shows what the activity registry recorded. Through `finishRun`,
+   *  like every other way into `done`, so the host is told. */
+  function finishAttachedRun(failed: boolean, note: string) {
+    if (failed) runError = note;
+    else attachedNote = note;
+    finishRun(failed ? 'errored' : 'completed');
+  }
   let stopOnError = $state(true);
   let report = $state<UpdateAllReport | null>(null);
+  // Done-phase list: one line per project plus a filter; a project's lines
+  // open on demand (update-all-report-filter.ts). `reportFilter` null = the
+  // default for this report (the problems when there are any, else all).
+  let reportFilter = $state<ReportFilter | null>(null);
+  let expandedRows = $state<Set<string>>(new Set());
+  const counts = $derived(
+    filterCounts(report?.updated ?? [], (id) => staleFor(id).length),
+  );
+  const activeFilter = $derived(reportFilter ?? defaultFilter(counts));
+  const shownRows = $derived(
+    (report?.updated ?? []).filter((r) =>
+      matchesFilter(r, activeFilter, staleFor(r.project_id).length),
+    ),
+  );
+  function toggleRow(projectId: string) {
+    const next = new Set(expandedRows);
+    if (next.has(projectId)) next.delete(projectId);
+    else next.add(projectId);
+    expandedRows = next;
+  }
   let runError = $state<string | null>(null);
 
   const projectCount = $derived(projectIds ? projectIds.length : $projects.projects.length);
@@ -116,10 +219,25 @@
   // `commands/projects_v2.rs` is the source of truth.
   let progress = $state<ProgressState>(emptyProgressState());
   const progressRows = $derived(progress.rows);
-  const currentProject = $derived(progress.current);
+  // The code-graph build of a project, as the activity registry reports it
+  // (line 1 = files n / N, line 2 = the file being read, a real bar).
+  function codeGraphJob(projectId: string) {
+    return $activity.running.find((a) => a.id === codeGraphActivityId(projectId));
+  }
   // Total count carried by the events (falls back to the confirm-phase count
   // before the first event arrives).
   const progressTotal = $derived(computeProgressTotal(progress, projectCount));
+  // The run as a whole: "Updating projects - k / N" with a real bar, and the
+  // project and step in progress. The backend reports the run as ONE activity
+  // (the tray panel shows the same lines); until it is there the block is
+  // derived from this modal's own event rows.
+  const overall = $derived(
+    overallProgress(
+      progress,
+      projectCount,
+      $activity.running.find((a) => a.id === UPDATE_ALL_ACTIVITY_ID),
+    ),
+  );
 
   // Background-activity footer (v0.2.89 review MAJOR-2): kg-sync / codegraph
   // work is spawned fire-and-forget by the backend and mostly runs AFTER a
@@ -176,6 +294,7 @@
   onDestroy(() => {
     destroyed = true;
     teardownAllListeners();
+    unregisterRun?.();
   });
 
   // Reset state every time the modal opens. Without this, a second
@@ -194,12 +313,39 @@
       probing = false;
       progress = emptyProgressState();
       background = emptyBackgroundActivity();
+      minimized = false;
+      attachedNote = null;
       teardownAllListeners();
-      // Outside the effect's tracking context: the run reads and writes
-      // state this effect must not subscribe to.
-      if (autoStart) queueMicrotask(() => void runUpdateAll());
+      unregisterRun?.();
+      unregisterRun = registerRun(UPDATE_ALL_ACTIVITY_ID, () => {
+        minimized = false;
+      });
+      // A run that is already going is followed, never doubled (`get`: read
+      // once, outside this effect's tracking).
+      const live = runIsLive(UPDATE_ALL_ACTIVITY_ID, get(activity));
+      attached = attach || live;
+      if (attached) {
+        phase = 'running';
+        if (!live && !attachedOutcome(UPDATE_ALL_ACTIVITY_ID, get(activity))) {
+          // Neither running nor in the last hour's results. (A microtask:
+          // the host's callback must not run inside this effect.)
+          queueMicrotask(() =>
+            finishAttachedRun(
+              false,
+              'This run is no longer listed. Its result was shown when it finished.',
+            ),
+          );
+        }
+      } else if (autoStart) {
+        // Outside the effect's tracking context: the run reads and writes
+        // state this effect must not subscribe to.
+        queueMicrotask(() => void runUpdateAll());
+      }
     } else {
       teardownAllListeners();
+      unregisterRun?.();
+      unregisterRun = null;
+      minimized = false;
     }
   });
 
@@ -242,7 +388,7 @@
     try {
       const un = await listen<KgSyncProgress>('kg-sync-progress', (e) => {
         const label = kgSyncSubLabel(e.payload);
-        progress = applySubProgress(progress, e.payload.project_id, label);
+        progress = applySubProgress(progress, e.payload.project_id, label, 'kg_sync');
         background = applyBackgroundActivity(
           background,
           e.payload.project_id,
@@ -264,7 +410,7 @@
         'code-graph-build-progress',
         (e) => {
           const label = codeGraphSubLabel(e.payload);
-          progress = applySubProgress(progress, e.payload.project_id, label);
+          progress = applySubProgress(progress, e.payload.project_id, label, 'code_graph');
           background = applyBackgroundActivity(
             background,
             e.payload.project_id,
@@ -289,6 +435,8 @@
           : { stop_on_error: stopOnError },
       );
       report = r;
+      reportFilter = null;
+      expandedRows = new Set();
       finishRun('completed');
       // MAJOR-2: only the BOUNDARY listener is done (no more started/finished
       // events will come). The two sub-event listeners stay ALIVE — kg-sync /
@@ -430,20 +578,19 @@
   }
 </script>
 
-<!-- v0.2.91 decision #26: close-gating. Escape / backdrop are blocked ONLY
-     while the run is in flight — the header's own claim ("can't interrupt
-     mid-list cleanly") was previously contradicted by DialogRoot's defaults,
-     and reopening mid-run was the ordinary way to start a second concurrent
-     run over the same project folders. Terminal states (`done`, whether the
-     run succeeded or errored) stay dismissable: an undismissable modal is
-     the dead end this cycle is removing, not adding. `onClose` is NOT a gate
-     (it is a notification) — see `updateAllModalDismissable`'s doc comment
-     and `OnboardingWizard.svelte:1107` for the reference shape. -->
+<!-- v0.2.91 decision #26: a dismissal (Escape / backdrop) never CLOSES the
+     dialog while the run is in flight — closing and reopening mid-run was
+     the ordinary way to start a second concurrent run over the same project
+     folders. `updateAllModalDismissable` is that decision. Since 2026-12 a
+     dismissal mid-run is not ignored either: it PUTS THE DIALOG AWAY
+     (`onDismiss` → `minimize`). `open` stays true, so nothing is reset and
+     this dialog cannot start a second run; the run stays reachable from the
+     tray's activity panel and the main window's chip. Terminal states
+     (`done`, succeeded or errored) and `confirm` close as before. -->
 <DialogRoot
-  bind:open
+  open={open && !minimized}
   width="640px"
-  closeOnBackdrop={updateAllModalDismissable(phase)}
-  closeOnEscape={updateAllModalDismissable(phase)}
+  onClose={onDismiss}
 >
   {#snippet header()}
     <h3 class="ua-title">
@@ -478,19 +625,18 @@
 
     {#if phase === 'running'}
       <div class="ua-running">
-        <div class="ua-spinner" aria-label="Loading"></div>
-        {#if currentProject}
-          <p class="ua-running-current">
-            Updating <strong>{currentProject.name}</strong>
-            ({currentProject.index}/{progressTotal})…
-          </p>
-        {:else if progressRows.length > 0}
-          <p class="ua-running-current">
-            Finishing up ({progressRows.length}/{progressTotal})…
-          </p>
-        {:else}
-          <p>Running bundle update for {progressTotal} project{progressTotal === 1 ? '' : 's'}…</p>
-        {/if}
+        <!-- The run as a whole: finished projects of chosen projects (a real
+             bar), and the project and step in progress. -->
+        <div class="ua-overall" data-testid="update-all-overall">
+          <ProgressLines
+            line1={overall.line1}
+            line2={overall.line2}
+            done={overall.done}
+            total={overall.total}
+            startedAtMs={overall.startedAtMs}
+            fallback={`Updating ${progressTotal} project${progressTotal === 1 ? '' : 's'}`}
+          />
+        </div>
         <p class="ua-hint">
           This may take several minutes. Each project runs in sequence; the list
           below fills in as each one completes.
@@ -514,8 +660,22 @@
                   <!-- Live intra-project sub-detail (v0.2.89): show the KG-sync
                        / codegraph sub-label while it's in flight so a slow
                        project doesn't look frozen; fall back to the generic
-                       "updating…" during quiet phases (never a stale count). -->
-                  {#if p.sub}{p.sub}{:else}updating…{/if}
+                       "updating…" during quiet phases (never a stale count).
+                       While the row's latest sub-event is the code graph's and
+                       its build is in the activity registry, the row shows the
+                       build's two lines (files n / N + the file being read). -->
+                  {@const cg = p.subKind === 'code_graph' ? codeGraphJob(p.project_id) : undefined}
+                  {#if cg}
+                    <ProgressLines
+                      line1={cg.line1}
+                      line2={cg.line2}
+                      done={cg.done}
+                      total={cg.total}
+                      startedAtMs={cg.started_at_ms}
+                      fallback={p.sub ?? 'building code graph…'}
+                      spinning={false}
+                    />
+                  {:else if p.sub}{p.sub}{:else}updating…{/if}
                 {:else}{p.status}{/if}
               </span>
             </li>
@@ -542,76 +702,123 @@
           <strong>Update-all failed:</strong>
           <pre>{runError}</pre>
         </div>
+      {:else if attachedNote}
+        <p class="ua-summary" data-testid="update-all-attached-note">{attachedNote}</p>
+        <p class="ua-hint">
+          This dialog was reopened for a run it did not start, so it has no
+          per-project report. Each project's result is in the tray's Activity
+          panel (Recent) and on its own page.
+        </p>
       {:else if report}
         <p class="ua-summary">
           <strong>{report.total_succeeded}</strong> updated,
           <strong>{report.total_failed}</strong> failed,
           <strong>{report.total_skipped}</strong> skipped.
         </p>
-        <ul class="ua-rows">
-          {#each report.updated as r (r.project_id)}
-            {@const stale = staleFor(r.project_id)}
-            <li class="ua-row ua-row-{r.status}">
-              <span class="ua-row-icon">{statusIcon(r.status)}</span>
-              <span class="ua-row-name">{r.project_name}</span>
-              <span class="ua-row-status">{statusLabel(r.status)}</span>
-              {#if r.skip_reason}
-                <span class="ua-row-skip-reason">{r.skip_reason}</span>
-              {/if}
-              {#if r.error}
-                <details class="ua-row-error-details">
-                  <summary class="ua-row-error-summary">
-                    <span class="ua-disclosure-caret" aria-hidden="true">▸</span>
-                    Failed — show error
-                  </summary>
-                  <pre class="ua-row-error-body">{r.error}</pre>
-                </details>
-              {/if}
-              {#if r.warnings.length > 0}
-                <details class="ua-row-warnings-details">
-                  <summary class="ua-row-warnings-summary">
-                    <span class="ua-disclosure-caret" aria-hidden="true">▸</span>
-                    {r.warnings.length} warning{r.warnings.length === 1 ? '' : 's'}
-                    — show details
-                  </summary>
-                  <ul class="ua-warnings-list">
-                    {#each r.warnings as w, i (i)}
-                      <li
-                        class="ua-warning-item"
-                        class:ua-warning-error={isErrorWarning(w)}
-                        class:ua-warning-info={!isErrorWarning(w)}
-                      >
-                        {w}
-                      </li>
-                    {/each}
-                  </ul>
-                </details>
-              {/if}
-              {#each r.notices ?? [] as n, i (i)}
-                <!-- v0.2.103 (plan item 17): informational notice, e.g. the
-                     one-time "Created a local git repository". -->
-                <div class="ua-row-notice">{n}</div>
-              {/each}
-              {#if stale.length > 0}
-                <!-- Gap A: a derived collection is stale with no data-preserving
-                     migration. Surface the REAL interactive resolve, not a toast. -->
-                <div class="ua-row-resync">
-                  <span class="ua-resync-text">
-                    ⚠ {stale.length} collection{stale.length === 1 ? '' : 's'}
-                    need{stale.length === 1 ? 's' : ''} re-sync
-                  </span>
-                  <button
-                    class="ua-resync-btn"
-                    onclick={() => openResolve(r.project_id, r.project_name)}
-                    title="Open the Regenerate / Keep-previous / Defer choice for this project"
-                  >
-                    Resolve
-                  </button>
-                </div>
-              {/if}
-            </li>
+        <div class="ua-filters" role="group" aria-label="Show projects">
+          {#each REPORT_FILTERS as f (f.id)}
+            <button
+              type="button"
+              class="ua-chip ua-chip-{f.id}"
+              class:ua-chip-on={activeFilter === f.id}
+              aria-pressed={activeFilter === f.id}
+              onclick={() => (reportFilter = f.id)}
+            >
+              {f.label}<span class="ua-chip-n">{counts[f.id]}</span>
+            </button>
           {/each}
-        </ul>
+        </div>
+        {#if shownRows.length === 0}
+          <p class="ua-rows ua-rows-empty">No project in this filter.</p>
+        {:else}
+          <ul class="ua-rows">
+            {#each shownRows as r (r.project_id)}
+              {@const stale = staleFor(r.project_id)}
+              {@const details = detailCount(r)}
+              {@const isOpen = expandedRows.has(r.project_id)}
+              <li
+                class="ua-row ua-row-{r.status}"
+                class:ua-row-warned={r.status === 'succeeded' && r.warnings.length > 0}
+              >
+                <span class="ua-row-icon">
+                  {r.status === 'succeeded' && r.warnings.length > 0 ? '!' : statusIcon(r.status)}
+                </span>
+                {#if details > 0}
+                  <button
+                    type="button"
+                    class="ua-row-toggle"
+                    aria-expanded={isOpen}
+                    onclick={() => toggleRow(r.project_id)}
+                  >
+                    <span class="ua-disclosure-caret" class:ua-caret-open={isOpen} aria-hidden="true">▸</span>
+                    <span class="ua-row-name">{r.project_name}</span>
+                  </button>
+                {:else}
+                  <span class="ua-row-name">{r.project_name}</span>
+                {/if}
+                <span class="ua-row-meta">
+                  {#if r.warnings.length > 0}
+                    <span class="ua-badge ua-badge-warn">
+                      {r.warnings.length} warning{r.warnings.length === 1 ? '' : 's'}
+                    </span>
+                  {/if}
+                  {#if (r.notices?.length ?? 0) > 0}
+                    <span class="ua-badge ua-badge-note">
+                      {r.notices?.length} note{r.notices?.length === 1 ? '' : 's'}
+                    </span>
+                  {/if}
+                  <span class="ua-row-status">{statusLabel(r.status)}</span>
+                </span>
+                {#if isOpen}
+                  <div class="ua-row-details">
+                    {#if r.skip_reason}
+                      <span class="ua-row-skip-reason">{r.skip_reason}</span>
+                    {/if}
+                    {#if r.error}
+                      <pre class="ua-row-error-body">{r.error}</pre>
+                    {/if}
+                    {#if r.warnings.length > 0}
+                      <ul class="ua-warnings-list">
+                        {#each r.warnings as w, i (i)}
+                          <li
+                            class="ua-warning-item"
+                            class:ua-warning-error={isErrorWarning(w)}
+                            class:ua-warning-info={!isErrorWarning(w)}
+                          >
+                            {w}
+                          </li>
+                        {/each}
+                      </ul>
+                    {/if}
+                    {#each r.notices ?? [] as n, i (i)}
+                      <!-- v0.2.103 (plan item 17): informational notice, e.g. the
+                           one-time "Created a local git repository". -->
+                      <div class="ua-row-notice">{n}</div>
+                    {/each}
+                  </div>
+                {/if}
+                {#if stale.length > 0}
+                  <!-- Gap A: a derived collection is stale with no data-preserving
+                       migration. Surface the REAL interactive resolve, not a toast.
+                       Always visible: it is an action, not a detail. -->
+                  <div class="ua-row-resync">
+                    <span class="ua-resync-text">
+                      ⚠ {stale.length} collection{stale.length === 1 ? '' : 's'}
+                      need{stale.length === 1 ? 's' : ''} re-sync
+                    </span>
+                    <button
+                      class="ua-resync-btn"
+                      onclick={() => openResolve(r.project_id, r.project_name)}
+                      title="Open the Regenerate / Keep-previous / Defer choice for this project"
+                    >
+                      Resolve
+                    </button>
+                  </div>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
         {#if probing}
           <p class="ua-hint ua-probing">Checking projects for collections that need re-syncing…</p>
         {/if}
@@ -654,6 +861,14 @@
       </button>
     {:else if phase === 'running'}
       <button class="btn-ghost" disabled>Updating…</button>
+      <button
+        class="btn-primary"
+        onclick={minimize}
+        data-testid="update-all-minimize"
+        title="Hide this dialog. The update keeps running; it stays in the tray's Activity panel, and its chip in this window brings the dialog back."
+      >
+        Run in background
+      </button>
     {:else}
       <button class="btn-primary" onclick={close}>Close</button>
     {/if}
@@ -721,13 +936,10 @@
     margin: 0;
     font-size: 13px;
   }
-  .ua-spinner {
-    width: 28px;
-    height: 28px;
-    border: 3px solid rgba(0, 191, 166, 0.2);
-    border-top-color: rgb(0, 191, 166);
-    border-radius: 50%;
-    animation: ua-spin 0.8s linear infinite;
+  /* The overall two-line block spans the dialog, so its bar is readable. */
+  .ua-overall {
+    align-self: stretch;
+    text-align: left;
   }
   @keyframes ua-spin {
     to { transform: rotate(360deg); }
@@ -805,32 +1017,108 @@
     letter-spacing: 0.4px;
     color: var(--color-mid, #aaa);
   }
-  .ua-row-skip-reason {
+  /* Done-phase filter chips (update-all-report-filter.ts). */
+  .ua-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 10px;
+  }
+  .ua-chip {
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--color-mid, #aaa);
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .ua-chip:hover {
+    color: var(--color-text, #e8ecf4);
+  }
+  .ua-chip:focus-visible,
+  .ua-row-toggle:focus-visible {
+    outline: 2px solid rgb(0, 191, 166);
+    outline-offset: 2px;
+  }
+  .ua-chip-n {
+    font-weight: 700;
+    margin-left: 4px;
+  }
+  .ua-chip-on {
+    border-color: rgb(0, 191, 166);
+    color: rgb(0, 191, 166);
+    background: rgba(0, 191, 166, 0.1);
+  }
+  .ua-chip-attention.ua-chip-on,
+  .ua-chip-warnings.ua-chip-on {
+    border-color: #ffc800;
+    color: #ffc800;
+    background: rgba(255, 200, 0, 0.08);
+  }
+  .ua-chip-failed.ua-chip-on {
+    border-color: var(--color-pink, #f99);
+    color: var(--color-pink, #f99);
+    background: rgba(255, 79, 160, 0.08);
+  }
+  .ua-rows-empty {
+    padding: 18px;
+    text-align: center;
+    color: var(--color-mid, #aaa);
+    font-size: 12px;
+  }
+  .ua-row-warned .ua-row-icon {
+    color: #ffc800;
+    background: rgba(255, 200, 0, 0.13);
+  }
+  .ua-row-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .ua-row-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ua-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .ua-badge-warn {
+    color: #ffc800;
+    background: rgba(255, 200, 0, 0.12);
+  }
+  .ua-badge-note {
+    color: var(--color-mid, #aaa);
+    background: rgba(255, 255, 255, 0.06);
+  }
+  /* A project's lines, opened from its name: they span the name and status
+     columns of the row grid, one under the other. */
+  .ua-row-details {
     grid-column: 2 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-bottom: 2px;
+  }
+  .ua-row-skip-reason {
     font-size: 11px;
     color: var(--color-mid, #aaa);
   }
-  /* Expandable error disclosure (v0.2.73): full error text on demand,
-     keyboard-accessible via native <details>/<summary>. */
-  .ua-row-error-details {
-    grid-column: 2 / -1;
-    margin-top: 4px;
-    font-size: 11px;
-  }
-  .ua-row-error-summary {
-    color: var(--color-pink, #f99);
-    background: rgba(255, 79, 160, 0.06);
-    padding: 4px 6px;
-    border-radius: 3px;
-    cursor: pointer;
-    list-style: none;
-    user-select: none;
-  }
-  .ua-row-error-summary::-webkit-details-marker {
-    display: none;
-  }
   .ua-row-error-body {
-    margin: 4px 0 0;
+    margin: 0;
     padding: 6px 8px;
     font-size: 11px;
     color: var(--color-pink, #f99);
@@ -839,34 +1127,21 @@
     white-space: pre-wrap;
     word-break: break-word;
   }
-
-  /* Expandable warnings disclosure (v0.2.73): the actual warning strings,
-     info/error-tinted via `isErrorWarning` (mirrors warning-severity.ts). */
-  .ua-row-warnings-details {
-    grid-column: 2 / -1;
-    margin-top: 4px;
-    font-size: 11px;
-  }
-  .ua-row-warnings-summary {
-    color: #ffc800;
-    cursor: pointer;
-    list-style: none;
-    user-select: none;
-  }
-  .ua-row-warnings-summary::-webkit-details-marker {
-    display: none;
-  }
   .ua-disclosure-caret {
     display: inline-block;
     transition: transform 0.15s ease;
-    margin-right: 2px;
     font-size: 9px;
+    color: var(--color-mid, #aaa);
   }
-  details[open] > summary .ua-disclosure-caret {
+  .ua-caret-open {
     transform: rotate(90deg);
   }
+  /* Notices sit in `.ua-row-details`, which spans the name and status
+     columns of the row grid. They used to be direct grid children with a
+     `flex-basis` (no effect in a grid), so two notices landed side by side,
+     the first squeezed into the 24px icon column. */
   .ua-row-notice {
-    flex-basis: 100%;
+    word-break: break-word;
     padding: 4px 6px;
     border-radius: 3px;
     font-size: 11px;
@@ -903,13 +1178,6 @@
   /* Live per-project checklist during phase==='running' (v0.2.73). */
   .ua-rows-live {
     margin-top: 12px;
-  }
-  .ua-running-current {
-    margin: 0;
-    font-size: 13px;
-  }
-  .ua-running-current strong {
-    color: rgb(0, 191, 166);
   }
   .ua-row-running .ua-row-icon {
     color: rgb(0, 191, 166);

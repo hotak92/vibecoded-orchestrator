@@ -308,6 +308,16 @@ PATH_BEARING_DB_COLUMNS: tuple[ColumnPolicy, ...] = (
         "Captured analyzer output; full of old-root paths BY CONSTRUCTION. "
         "Confirmed carrying old-root text by the field sweep — correctly left.",
     ),
+    ColumnPolicy(
+        "code_graph_builds",
+        "progress_json",
+        POLICY_NOT_PATH_BEARING,
+        "The latest live report of a detached walk as JSON (pid, seen, total, "
+        "detail, phase, at). `detail` is the analyzer's progress message, at "
+        "most a root-relative file name; the POSTed repo_root is not stored. "
+        "Trusted only while the row is running under the same pid, so a move "
+        "has nothing to rewrite (migration 056).",
+    ),
     # ── codegraph_access ─────────────────────────────────────────────────
     *_plain(
         "codegraph_access", "grantor_project_id", "grantee_project_id", "access_level"

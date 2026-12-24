@@ -3,7 +3,7 @@ title: Score-Driven Retrieval Tiers
 type: concept
 tags: [retrieval, knowledge-graph, weaviate, mcp, token-efficiency, mid-level-architecture]
 created: 2026-04-27T12:00:00Z
-updated: 2026-12-11T12:00:00Z
+updated: 2026-12-24T12:00:00Z
 valid_from: 2026-04-27T00:00:00Z
 valid_until: null
 status: active
@@ -46,9 +46,24 @@ RL-reranked relevance), higher = better.
 | 0.65..0.75   | `three_chunks` | 3 chunks centred on hit + chunk-map header                |
 | >= 0.75      | `full`         | Whole node, capped at 7 chunks centred on hit             |
 
-Threshold constants live in `_TIER_THRESHOLDS` in `claude_mcp_servers/weaviate_mcp/server.py`
+Threshold constants live in `_TIER_THRESHOLDS` in `claude_mcp_servers/weaviate_mcp/kg_query_core.py`
 and are env-tunable (`KG_TIER_MIN`, `KG_TIER_SINGLE_CHUNK`, `KG_TIER_THREE_CHUNKS`,
-`KG_TIER_FULL`).
+`KG_TIER_FULL`). The arctic embedding model scores lower, so it has its own down-shifted
+set (`_ARCTIC_TIER_THRESHOLDS`: 0.30 / 0.45 / 0.56 / 0.68, env `KG_TIER_*_ARCTIC`);
+`resolve_tier_thresholds` picks the set of the active embedding profile.
+
+## Where the values come from
+
+The launcher's Preferences → Retrieval tuning panel edits the set of the active profile
+and saves both sets in `<vct_root_dir>/retrieval-tuning.toml` (machine-global). A save
+re-projects every registered project's env: `vco_lib/config_projection.py` reads the file
+(`vco_lib/retrieval_tuning.py`) and writes all eight `KG_TIER_*` keys into each
+`.claude/settings.json` env, from which the weaviate-kg MCP of a new Claude session takes
+them. Same precedence as the code-graph floors: the projection owns those keys in
+`settings.json` (a hand value there is replaced, or removed when nothing is saved); a
+per-project value of your own belongs in `.claude/settings.local.json`, which Claude Code
+merges on top. With no file saved, the compiled defaults above apply. (Until v0.2.114 the
+panel saved the file and nothing read it.)
 
 ## Where Applied
 

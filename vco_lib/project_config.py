@@ -104,6 +104,7 @@ from vco_lib.native_lifecycle_timing import (
     NATIVE_ACTION_CLIENT_TIMEOUT_S,
 )
 from vco_lib.paths import vct_root_dir
+from vco_lib import retrieval_tuning as _rt_schema
 from vco_lib.service_probe_http import service_session
 
 
@@ -396,16 +397,26 @@ class RetrievalTuning:
     v0.2.22 Item #13 (2026-05-20). Sourced from the launcher GUI's
     Preferences → Retrieval tuning panel which writes
     ``<vct_root_dir>/retrieval-tuning.toml``; the hub re-reads the
-    file on every ``/config`` response. Five env-tunable knobs:
+    file on every ``/config`` response. The four KG score tiers, one
+    set per embedding family (v0.2.114):
 
-    * ``code_graph_score_floor`` — pre-edit codegraph injection cutoff
     * ``kg_tier_min`` — KG result discard threshold (below = noise)
     * ``kg_tier_single_chunk`` — render single matched chunk above this
     * ``kg_tier_three_chunks`` — render matched + 2 neighbours above
     * ``kg_tier_full`` — render whole node above this
+    * the same four ending in ``_arctic`` — the arctic model's set
 
-    Defaults pinned in ``score-driven-retrieval-tiers.md``:
-    0.35 / 0.42 / 0.55 / 0.65 / 0.75.
+    Search reads the projected ``KG_TIER_*`` env, not this object; see
+    :mod:`vco_lib.retrieval_tuning` (the schema's Python home).
+
+    ``code_graph_score_floor`` is DEPRECATED and inert: superseded by the
+    code-graph post-rerank floor (``VCO_CODE_GRAPH_POST_RERANK_FLOOR``),
+    no longer saved by the launcher, always answered by the hub with its
+    old default 0.35. It stays first, as before, because this dataclass is
+    part of the declared external contract
+    (``docs/EXTERNAL_API_CONTRACT.md``, contract version 1); the arctic
+    fields are added after the original five, with defaults, so a
+    positional construction of the original five still works.
     """
 
     code_graph_score_floor: float
@@ -413,20 +424,22 @@ class RetrievalTuning:
     kg_tier_single_chunk: float
     kg_tier_three_chunks: float
     kg_tier_full: float
+    kg_tier_min_arctic: float = _rt_schema.DEFAULTS["kg_tier_min_arctic"]
+    kg_tier_single_chunk_arctic: float = _rt_schema.DEFAULTS["kg_tier_single_chunk_arctic"]
+    kg_tier_three_chunks_arctic: float = _rt_schema.DEFAULTS["kg_tier_three_chunks_arctic"]
+    kg_tier_full_arctic: float = _rt_schema.DEFAULTS["kg_tier_full_arctic"]
 
 
-#: Single source of truth for the calibrated RetrievalTuning defaults
-#: on the Python side. MUST stay in lockstep with the Rust constants in
+#: The calibrated RetrievalTuning defaults, in field order. Taken from
+#: the one Python home, :data:`vco_lib.retrieval_tuning.DEFAULTS`, which
+#: MUST stay in lockstep with the Rust constants in
 #: ``launcher/src-tauri/vct-hub/src/retrieval_tuning_io.rs`` and the
 #: launcher's ``commands::retrieval_tuning`` module. Drift either way
 #: is caught by ``tests/test_retrieval_tuning_roundtrip.py`` (drift
-#: guard). Pinned in ``knowledge/concepts/score-driven-retrieval-tiers.md``.
-_RETRIEVAL_TUNING_DEFAULTS: tuple[float, float, float, float, float] = (
-    0.35,  # code_graph_score_floor
-    0.42,  # kg_tier_min
-    0.55,  # kg_tier_single_chunk
-    0.65,  # kg_tier_three_chunks
-    0.75,  # kg_tier_full
+#: guard).
+_RETRIEVAL_TUNING_DEFAULTS: tuple[float, ...] = (
+    _rt_schema.LEGACY_CODE_GRAPH_SCORE_FLOOR,
+    *(_rt_schema.DEFAULTS[name] for name in _rt_schema.FIELDS),
 )
 
 
@@ -1472,19 +1485,15 @@ def _from_hub_body(body: dict[str, Any]) -> ProjectConfig:
         # Rust constants in vct-hub/src/retrieval_tuning_io.rs).
         rt_raw = body.get("retrieval_tuning") if isinstance(body, dict) else None
         if isinstance(rt_raw, dict):
-            d = _RETRIEVAL_TUNING_DEFAULTS
             retrieval_tuning = RetrievalTuning(
                 code_graph_score_floor=float(rt_raw.get(
-                    "code_graph_score_floor", d[0],
+                    "code_graph_score_floor",
+                    _rt_schema.LEGACY_CODE_GRAPH_SCORE_FLOOR,
                 )),
-                kg_tier_min=float(rt_raw.get("kg_tier_min", d[1])),
-                kg_tier_single_chunk=float(rt_raw.get(
-                    "kg_tier_single_chunk", d[2],
-                )),
-                kg_tier_three_chunks=float(rt_raw.get(
-                    "kg_tier_three_chunks", d[3],
-                )),
-                kg_tier_full=float(rt_raw.get("kg_tier_full", d[4])),
+                **{
+                    name: float(rt_raw.get(name, _rt_schema.DEFAULTS[name]))
+                    for name in _rt_schema.FIELDS
+                },
             )
         else:
             retrieval_tuning = _default_retrieval_tuning()

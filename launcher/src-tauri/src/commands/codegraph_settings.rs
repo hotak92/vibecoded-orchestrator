@@ -98,36 +98,10 @@ pub async fn set_codegraph_floors(
 ) -> Result<(), String> {
     db.set_codegraph_floors(retrieval, post_rerank)?;
     // Machine-global change → re-project every project's env. Soft-fail: the
-    // authoritative DB write already landed; the projection helper never
-    // returns Err (it accumulates per-project warnings/failures into a
-    // result struct) so a projection hiccup can't roll back or hard-fail the
-    // DB write. Log any accumulated problems for diagnosis.
-    //
-    // F3 (v0.2.72): the refresh runs N serial Python subprocesses (300 s cap
-    // each since v0.2.101) — route it through spawn_blocking so it doesn't park a tokio
-    // worker for the duration. Join errors are soft-fail too (write landed).
-    if let Err(e) = crate::commands::blocking::run_with_db_on_blocking_pool(
-        app,
-        "set_codegraph_floors env re-projection",
-        |db| {
-            let refresh = crate::commands::projects_v2::refresh_all_projects_env_with_db(db);
-            if !refresh.global_warnings.is_empty() || !refresh.failed.is_empty() {
-                tracing::warn!(
-                    "[vct] set_codegraph_floors: env re-projection warnings: \
-                     global={:?} failed={:?}",
-                    refresh.global_warnings,
-                    refresh.failed
-                );
-            }
-        },
-    )
-    .await
-    {
-        tracing::warn!(
-            "[vct] warning: set_codegraph_floors: {} (DB write already committed)",
-            e
-        );
-    }
+    // authoritative DB write already landed, so a projection hiccup can't
+    // roll back or hard-fail it (F3, v0.2.72: on the blocking pool). The one
+    // home of this step, shared with the retrieval tuning panel.
+    crate::commands::blocking::reproject_all_projects_env(app, "set_codegraph_floors").await;
     Ok(())
 }
 

@@ -51,8 +51,8 @@ const SURFACES: Array<[string, Loader, Record<string, unknown>]> = [
   ['Storage settings', () => import('./components/StorageSettingsCard.svelte'), {}],
   ['Schema status', () => import('./components/ServicesSchemaSection.svelte'), {}],
   ['Untracked collections', () => import('./preferences/WeaviateUntracked.svelte'), {}],
-  ['KG collection picker', () => import('./kg/CollectionList.svelte'),
-    { ...tab, selected: null, onBrowse: () => {}, onAccess: () => {} }],
+  // The collections are loaded by the page; CollectionList is only its bar.
+  ['Knowledge Graph page', () => import('../routes/kg/+page.svelte'), {}],
   ['Project: MCP', () => import('./project-state/McpTab.svelte'), tab],
   ['Project: Hooks', () => import('./project-state/HooksTab.svelte'), tab],
   ['Project: Skills', () => import('./project-state/SkillsTab.svelte'), tab],

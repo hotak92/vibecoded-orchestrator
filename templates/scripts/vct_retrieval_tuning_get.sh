@@ -3,7 +3,14 @@
 # Copyright (c) 2026 VibeCoded Tools
 #
 # vct_retrieval_tuning_get.sh — read the global retrieval tuning values
-# (KG tier thresholds + codegraph injection floor) from the launcher hub.
+# (the KG tier thresholds, one set per embedding family) from the launcher hub.
+#
+# v0.2.114: kg_tier_min / _single_chunk / _three_chunks / _full for the
+# default family and the same four ending in _arctic. The retired
+# code_graph_score_floor is superseded by the code-graph post-rerank floor
+# (VCO_CODE_GRAPH_POST_RERANK_FLOOR): it is still returned, like the hub's
+# /config answer does, but always at its old default 0.35 and never read from
+# the file — nothing uses it.
 #
 # v0.2.22 Item #13 (2026-05-20). The launcher's Preferences →
 # Retrieval tuning panel writes <vct_root_dir>/retrieval-tuning.toml;
@@ -71,12 +78,17 @@ read_from_file_fallback() {
             python3 -c "
 import json, sys
 defaults = {
-    'code_graph_score_floor': 0.35,
     'kg_tier_min': 0.42,
     'kg_tier_single_chunk': 0.55,
     'kg_tier_three_chunks': 0.65,
     'kg_tier_full': 0.75,
+    'kg_tier_min_arctic': 0.3,
+    'kg_tier_single_chunk_arctic': 0.45,
+    'kg_tier_three_chunks_arctic': 0.56,
+    'kg_tier_full_arctic': 0.68,
 }
+# Deprecated, inert (see the header): first, at its old default.
+defaults = {'code_graph_score_floor': 0.35, **defaults}
 field = '${field}'
 if field:
     if field in defaults:
@@ -113,11 +125,14 @@ except ImportError:
         sys.exit(1)
 
 defaults = {
-    'code_graph_score_floor': 0.35,
     'kg_tier_min': 0.42,
     'kg_tier_single_chunk': 0.55,
     'kg_tier_three_chunks': 0.65,
     'kg_tier_full': 0.75,
+    'kg_tier_min_arctic': 0.3,
+    'kg_tier_single_chunk_arctic': 0.45,
+    'kg_tier_three_chunks_arctic': 0.56,
+    'kg_tier_full_arctic': 0.68,
 }
 
 try:
@@ -129,6 +144,9 @@ except Exception as e:
 
 # Fill missing keys from defaults so the output is always complete.
 out = {k: parsed.get(k, defaults[k]) for k in defaults}
+# Deprecated, inert (see the header): first, at its old default, never
+# taken from the file.
+out = {'code_graph_score_floor': 0.35, **out}
 
 if field:
     if field in out:
@@ -145,8 +163,8 @@ usage() {
     cat >&2 <<EOF
 Usage: $0 <project_folder> [--field NAME]
 
-Returns the global retrieval tuning thresholds (KG tier cutoffs +
-codegraph injection floor) for the named project. Falls back to
+Returns the global retrieval tuning thresholds (the KG tier cutoffs,
+kg_tier_* and kg_tier_*_arctic) for the named project. Falls back to
 reading <vct_root_dir>/retrieval-tuning.toml directly if the hub is
 unreachable.
 

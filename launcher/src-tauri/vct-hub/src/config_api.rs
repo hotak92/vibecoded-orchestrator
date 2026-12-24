@@ -2802,12 +2802,22 @@ mod tests {
             .get("retrieval_tuning")
             .expect("retrieval_tuning present");
 
-        // Defaults from score-driven-retrieval-tiers.md.
+        // Defaults from score-driven-retrieval-tiers.md. The deprecated
+        // code_graph_score_floor (superseded by the code-graph post-rerank
+        // floor) stays in the answer at its old default: external contract.
         assert!(
             (rt.get("code_graph_score_floor")
                 .and_then(|v| v.as_f64())
                 .unwrap()
                 - 0.35)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (rt.get("kg_tier_min_arctic")
+                .and_then(|v| v.as_f64())
+                .unwrap()
+                - 0.30)
                 .abs()
                 < 1e-9
         );
@@ -2845,6 +2855,7 @@ kg_tier_min = 0.5
 kg_tier_single_chunk = 0.6
 kg_tier_three_chunks = 0.7
 kg_tier_full = 0.8
+kg_tier_full_arctic = 0.7
 ",
         )
         .unwrap();
@@ -2861,16 +2872,35 @@ kg_tier_full = 0.8
             .get("retrieval_tuning")
             .expect("retrieval_tuning present");
 
+        // A pre-v0.2.114 value in the file is ignored: the deprecated field
+        // is always answered with its old default.
         assert!(
             (rt.get("code_graph_score_floor")
                 .and_then(|v| v.as_f64())
                 .unwrap()
-                - 0.4)
+                - 0.35)
                 .abs()
                 < 1e-9
         );
         assert!((rt.get("kg_tier_min").and_then(|v| v.as_f64()).unwrap() - 0.5).abs() < 1e-9);
         assert!((rt.get("kg_tier_full").and_then(|v| v.as_f64()).unwrap() - 0.8).abs() < 1e-9);
+        assert!(
+            (rt.get("kg_tier_full_arctic")
+                .and_then(|v| v.as_f64())
+                .unwrap()
+                - 0.7)
+                .abs()
+                < 1e-9
+        );
+        // An arctic key absent from the file reads as its default.
+        assert!(
+            (rt.get("kg_tier_min_arctic")
+                .and_then(|v| v.as_f64())
+                .unwrap()
+                - 0.30)
+                .abs()
+                < 1e-9
+        );
     }
 
     #[tokio::test]

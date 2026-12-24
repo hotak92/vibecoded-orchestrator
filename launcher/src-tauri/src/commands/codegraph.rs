@@ -182,9 +182,22 @@ pub struct CodeGraphBuildView {
     pub error_message: Option<String>,
     pub log_tail: Option<String>,
     /// Live phase indicator. Only populated on `running` events emitted
-    /// during the build (e.g. "python", "typescript", "weaviate-upload").
+    /// during the build, in this order: `"scan"`, `"analyze"` (resolving
+    /// the analyzer), optionally `"migrate-identity"`, `"queued"` (waiting
+    /// for the embed-admission lane), then — from the analyzer's own
+    /// `--json-progress` stream — the language of the file being analysed
+    /// (`"python"`, `"typescript"`, …) and finally `"cross-references"`
+    /// (`vct_launcher_core::analyzer_progress::PHASE_CROSS_REFERENCES`).
     /// Always None for stored rows fetched via `get_code_graph_build_status`.
     pub current_phase: Option<String>,
+    /// Files the analyzer dispatched this walk — the real total behind
+    /// `files_analyzed` on a `running` event (which then counts the files
+    /// finished so far). None before the analyzer reports it, on terminal
+    /// events, and for an analyzer that predates the counters.
+    pub files_total: Option<u32>,
+    /// What the analyzer is doing right now, in its own words
+    /// (`"Analyzing src/foo.py"`). Only on `running` events.
+    pub current_detail: Option<String>,
 }
 
 impl CodeGraphBuildView {
@@ -201,6 +214,8 @@ impl CodeGraphBuildView {
             error_message: row.error_message,
             log_tail: row.log_tail,
             current_phase: None,
+            files_total: None,
+            current_detail: None,
         }
     }
 }
@@ -245,7 +260,44 @@ pub async fn get_code_graph_build_status(
         }
     }
 
-    Ok(row.map(CodeGraphBuildView::from_row))
+    Ok(row.map(|r| view_with_detached_progress(&db, r)))
+}
+
+/// A stored row as the GUI reads it. For a RUNNING DETACHED walk the view
+/// also carries the walk's latest report (`files_total`, `current_phase`,
+/// `current_detail`) — the row is the only channel such a walk has, and a
+/// page opened mid-walk must not wait for the next watcher event to show
+/// where it is. Every other row is `from_row` unchanged.
+fn view_with_detached_progress(db: &Db, row: CodeGraphBuildRow) -> CodeGraphBuildView {
+    let detached_running = row.status == build_status::RUNNING && row.pid.is_some();
+    let project_id = row.project_id.clone();
+    let view = CodeGraphBuildView::from_row(row);
+    if !detached_running {
+        return view;
+    }
+    match db.detached_code_graph_build_progress(&project_id) {
+        Ok(Some(progress)) => with_walk(
+            view,
+            &crate::commands::codegraph_detached_watch::walk_of(&progress),
+        ),
+        _ => view,
+    }
+}
+
+/// Pure: `view` with the live fields of `walk` (the same three a `running`
+/// event carries — see [`walk_event_payload`]).
+fn with_walk(
+    mut view: CodeGraphBuildView,
+    walk: &vct_launcher_core::analyzer_progress::WalkProgress,
+) -> CodeGraphBuildView {
+    let live = walk_event_payload(&view.project_id, walk);
+    if live.files_total.is_some() {
+        view.files_analyzed = live.files_analyzed;
+    }
+    view.files_total = live.files_total;
+    view.current_phase = live.current_phase;
+    view.current_detail = live.current_detail;
+    view
 }
 
 /// Re-trigger a code-graph build for an existing project. Marks the row
@@ -695,6 +747,46 @@ async fn run_build_task(
     project_id: String,
     project_name: String,
     folder_path: String,
+    mode: BuildMode,
+) {
+    use crate::commands::codegraph_build_progress as build_progress;
+    use vct_launcher_core::activity;
+
+    // The build is ONE activity from its first step to its result (tray,
+    // panel, the banner's two lines). The task below has many exits and
+    // each records its result in the build row, so the row is what ends the
+    // activity; the guard ends it as interrupted when the task is dropped
+    // or panics before that — no exit can leave it "running". A guard that
+    // does not own the run (a detached walk of this project already holds
+    // the id) ends nothing: that walk's watcher does.
+    let job = activity::ActivityGuard::start(
+        build_progress::WalkEntry::Build.spec(&project_id, &project_name),
+    );
+    run_build_task_reporting(
+        app.clone(),
+        project_id.clone(),
+        project_name,
+        folder_path,
+        mode,
+    )
+    .await;
+    let row = app
+        .state::<Db>()
+        .get_code_graph_build(&project_id)
+        .ok()
+        .flatten();
+    job.finish(&build_progress::outcome_from_row(
+        row.as_ref().map(|r| r.status.as_str()),
+        row.as_ref().and_then(|r| r.error_message.as_deref()),
+    ));
+}
+
+/// The build itself (see [`run_build_task`], which wraps it in the activity).
+async fn run_build_task_reporting(
+    app: AppHandle,
+    project_id: String,
+    project_name: String,
+    folder_path: String,
     // W1+W3 wire-up / v0.2.16 (plan 1.4): a `Full { prune_stale: true }`
     // run invokes the analyzer with --prune-stale and deletes any
     // per-project code-graph object it did NOT visit this run (re-analyses
@@ -907,6 +999,10 @@ async fn run_build_task(
     // v0.2.107 (UPDATE-ALL): the pass shape (full / forced / incremental)
     // comes from ONE pure builder, unit-tested for every mode.
     args.extend(build_mode_args(&mode));
+    // Per-file progress on stdout (one JSON line per file, read below while
+    // the analyzer runs). The human-readable lines the end-of-run parsers
+    // need are printed with or without it.
+    args.push(crate::commands::codegraph_build_progress::JSON_PROGRESS_FLAG.to_string());
 
     // v0.2.72 (P5): `.claude/` gate. For a user project `.claude/` is
     // orchestrator-GENERATED tooling (bundled agents/skills/hooks/scripts),
@@ -1061,7 +1157,14 @@ async fn run_build_task(
     );
     let _admission = {
         let db = app.state::<Db>();
-        crate::commands::embed_admission::acquire_update_all_admission(&db).await
+        // While the build really waits for the lane it is listed as QUEUED
+        // (panel, tray count); a permit that is free at once changes nothing.
+        vct_launcher_core::activity::queued_while(
+            &crate::commands::codegraph_build_progress::activity_id(&project_id),
+            crate::commands::codegraph_build_progress::QUEUED_AFTER,
+            crate::commands::embed_admission::acquire_update_all_admission(&db),
+        )
+        .await
     };
 
     // v0.2.89 BUG 1 (Windows field audit): route the spawn through
@@ -1100,7 +1203,24 @@ async fn run_build_task(
         // orchestrator clone. The helper fix alone closes the bug, so we
         // leave VCT_ORCHESTRATOR_ROOT unset and preserve that behavior.
     }
-    let output = cmd.output().await;
+    // The analyzer's per-file progress (`--json-progress`, added to `args`
+    // above) is read line by line while it runs: every report goes to the
+    // activity registry, and a bounded number of them to the GUI as
+    // `running` events. stderr is drained concurrently; the exit status,
+    // the human stdout and the whole stderr come back as `.output()` gave
+    // them (the JSON lines are not part of that stdout).
+    let output = {
+        use crate::commands::codegraph_build_progress as build_progress;
+        let activity_id = build_progress::activity_id(&project_id);
+        let mut throttle = build_progress::EmitThrottle::default();
+        build_progress::run_streaming(cmd, |walk| {
+            vct_launcher_core::activity::progress(&activity_id, walk.to_activity());
+            if throttle.should_emit(std::time::Instant::now(), walk.current_phase()) {
+                emit_walk_progress(&app, &project_id, walk);
+            }
+        })
+        .await
+    };
 
     let finished_at = chrono::Utc::now().timestamp_millis();
 
@@ -1112,8 +1232,8 @@ async fn run_build_task(
     // older analyzer / crash — absent provenance is honest, we write nothing).
     let (status_str, files_analyzed, error_msg, log_tail, joern_used, provenance) = match output {
         Ok(out) => {
-            let stdout_str = String::from_utf8_lossy(&out.stdout).to_string();
-            let stderr_str = String::from_utf8_lossy(&out.stderr).to_string();
+            let stdout_str = out.stdout;
+            let stderr_str = out.stderr;
             let combined = format!("{}{}", stdout_str, stderr_str);
             let tail = tail_log(&combined);
 
@@ -1352,8 +1472,72 @@ fn emit_build(
         error_message: error.map(|s| s.to_string()),
         log_tail: None,
         current_phase: current_phase.map(|s| s.to_string()),
+        files_total: None,
+        current_detail: None,
     };
+    // A phase that comes before the analyzer's own progress is the
+    // activity's step too (the registry ignores it once the build ended).
+    if status == build_status::RUNNING {
+        if let Some(phase) = current_phase {
+            use crate::commands::codegraph_build_progress as build_progress;
+            vct_launcher_core::activity::progress(
+                &build_progress::activity_id(project_id),
+                vct_launcher_core::activity::Progress::step(build_progress::phase_step(phase)),
+            );
+        }
+    }
     let _ = app.emit(BUILD_EVENT, payload);
+}
+
+/// The `running` event of a walk that is reporting: files finished /
+/// dispatched, the live phase and what the analyzer is doing. Sent for a
+/// launcher-run build (from the analyzer's pipe) and for a detached walk
+/// (`commands::codegraph_detached_watch`, from the row the hub writes).
+pub(crate) fn emit_walk_progress(
+    app: &AppHandle,
+    project_id: &str,
+    walk: &vct_launcher_core::analyzer_progress::WalkProgress,
+) {
+    let _ = app.emit(BUILD_EVENT, walk_event_payload(project_id, walk));
+}
+
+/// The terminal event of a walk the launcher did not run itself (a detached
+/// walk whose row left `running`): the same payload shape a launcher-run
+/// build ends with, so every listener reloads and clears as usual.
+pub(crate) fn emit_build_terminal(
+    app: &AppHandle,
+    project_id: &str,
+    status: &str,
+    files_analyzed: u32,
+    error: Option<&str>,
+) {
+    emit_build(app, project_id, status, files_analyzed, None, error);
+}
+
+/// Pure: the payload [`emit_walk_progress`] sends. `files_analyzed` is the
+/// files finished so far and `files_total` their real total — both only
+/// when the analyzer sent its counters.
+fn walk_event_payload(
+    project_id: &str,
+    walk: &vct_launcher_core::analyzer_progress::WalkProgress,
+) -> CodeGraphBuildView {
+    let narrow = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+    let counter = walk.counter();
+    CodeGraphBuildView {
+        project_id: project_id.to_string(),
+        status: build_status::RUNNING.to_string(),
+        started_at_iso: None,
+        finished_at_iso: None,
+        duration_ms: None,
+        files_analyzed: counter.map(|(seen, _)| narrow(seen)).unwrap_or(0),
+        languages: vec![],
+        joern_used: false,
+        error_message: None,
+        log_tail: None,
+        current_phase: walk.current_phase().map(str::to_string),
+        files_total: counter.map(|(_, total)| narrow(total)),
+        current_detail: walk.line2(),
+    }
 }
 
 /// File-extension set the analyzer can handle. This is a MIRROR of
@@ -4540,5 +4724,105 @@ mod v02107_post_bundle_pass_tests {
             reason: "HEAD moved".into(),
         });
         assert!(n.contains("incremental pass queued"), "{n}");
+    }
+}
+
+#[cfg(test)]
+mod build_progress_event_tests {
+    use super::*;
+    use vct_launcher_core::analyzer_progress::{
+        parse_line, AnalyzerLine, WalkProgress, PHASE_CROSS_REFERENCES,
+    };
+
+    fn feed(line: &str, walk: &mut WalkProgress) {
+        match parse_line(line) {
+            AnalyzerLine::Progress(p) => walk.apply(&p),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The `running` event of a reporting build carries the analyzer's real
+    /// counters, its live phase and its own words — what the field doc of
+    /// `CodeGraphBuildView::current_phase` promises.
+    #[test]
+    fn a_walk_event_carries_real_counters_the_phase_and_the_detail() {
+        let mut walk = WalkProgress::default();
+        feed(
+            r#"{"progress": 0.3, "message": "Analyzing a/b.py", "file": "a/b.py", "lang": "python", "seen": 1120, "total": 3310}"#,
+            &mut walk,
+        );
+        let v = walk_event_payload("p-1", &walk);
+        assert_eq!(v.project_id, "p-1");
+        assert_eq!(v.status, build_status::RUNNING);
+        assert_eq!(v.files_analyzed, 1120);
+        assert_eq!(v.files_total, Some(3310));
+        assert_eq!(v.current_phase.as_deref(), Some("python"));
+        assert_eq!(v.current_detail.as_deref(), Some("Analyzing a/b.py"));
+
+        feed(
+            r#"{"progress": 1.0, "message": "Linking cross-references", "file": "", "lang": "", "phase": "cross-references"}"#,
+            &mut walk,
+        );
+        let v = walk_event_payload("p-1", &walk);
+        assert_eq!(v.current_phase.as_deref(), Some(PHASE_CROSS_REFERENCES));
+        assert_eq!((v.files_analyzed, v.files_total), (3310, Some(3310)));
+    }
+
+    /// A stored row of a running detached walk gains the walk's live fields
+    /// and nothing else; the stored timestamps and status stay.
+    #[test]
+    fn a_stored_view_gains_only_the_live_fields_of_a_walk() {
+        let row = CodeGraphBuildRow {
+            project_id: "p".into(),
+            status: build_status::RUNNING.into(),
+            started_at: Some(1_000),
+            finished_at: None,
+            duration_ms: None,
+            files_analyzed: 7,
+            languages: None,
+            joern_used: false,
+            error_message: None,
+            log_tail: None,
+            pid: Some(42),
+            heartbeat_at: None,
+        };
+        let walk = WalkProgress::from_counters(1120, 3310, Some("Analyzing a.py"));
+        let v = with_walk(CodeGraphBuildView::from_row(row.clone()), &walk);
+        assert_eq!((v.files_analyzed, v.files_total), (1120, Some(3310)));
+        assert_eq!(v.current_detail.as_deref(), Some("Analyzing a.py"));
+        assert_eq!(v.status, build_status::RUNNING);
+        assert!(v.started_at_iso.is_some());
+        // A walk with no counter yet leaves the stored count as it is.
+        let v = with_walk(CodeGraphBuildView::from_row(row), &WalkProgress::default());
+        assert_eq!((v.files_analyzed, v.files_total), (7, None));
+    }
+
+    /// An analyzer that predates the counters: no total is invented.
+    #[test]
+    fn a_walk_event_without_counters_has_no_total() {
+        let mut walk = WalkProgress::default();
+        feed(
+            r#"{"progress": 0.5, "message": "Analyzing x.go", "file": "x.go", "lang": "go"}"#,
+            &mut walk,
+        );
+        let v = walk_event_payload("p", &walk);
+        assert_eq!((v.files_analyzed, v.files_total), (0, None));
+        assert_eq!(v.current_phase.as_deref(), Some("go"));
+    }
+
+    /// The build asks the analyzer for progress and reads it while it runs.
+    #[test]
+    fn the_build_task_passes_the_json_progress_flag_and_streams() {
+        let src = include_str!("codegraph.rs");
+        let body = &src[src.find("async fn run_build_task_reporting(").unwrap()
+            ..src.find("fn upsert_quiet(").unwrap()];
+        assert!(body
+            .contains("args.push(crate::commands::codegraph_build_progress::JSON_PROGRESS_FLAG"));
+        assert!(body.contains("build_progress::run_streaming(cmd"));
+        assert!(!body.contains("cmd.output()"));
+        assert_eq!(
+            crate::commands::codegraph_build_progress::JSON_PROGRESS_FLAG,
+            "--json-progress"
+        );
     }
 }

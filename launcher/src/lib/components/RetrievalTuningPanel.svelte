@@ -1,26 +1,32 @@
 <script lang="ts">
   /**
-   * RetrievalTuningPanel.svelte — global thresholds for KG retrieval
-   * tiering + codegraph injection floor.
+   * RetrievalTuningPanel.svelte — the four KG score tiers of
+   * knowledge/concepts/score-driven-retrieval-tiers.md, machine-global.
    *
-   * v0.2.22 Item #13 (2026-05-20). Surfaces five env-tunable knobs the
-   * orchestrator's retrieval pipelines already honour:
-   *   - VCO_CODE_GRAPH_SCORE_FLOOR — pre-edit codegraph injection cutoff
-   *   - KG_TIER_MIN / SINGLE_CHUNK / THREE_CHUNKS / FULL — score-driven
-   *     verbosity tiers from knowledge/concepts/score-driven-retrieval-tiers.md
+   * v0.2.22 Item #13 (2026-05-20) introduced the panel; v0.2.114 wired it.
+   * A save writes <vct_root_dir>/retrieval-tuning.toml through the Tauri
+   * command `retrieval_tuning_set`, which then re-projects every registered
+   * project's env (like the code-graph floors below): `KG_TIER_*` and
+   * `KG_TIER_*_ARCTIC` land in each `.claude/settings.json` env and the
+   * weaviate-kg MCP of every new Claude session reads them
+   * (`weaviate_mcp/kg_query_core.py`).
    *
-   * Persistence: <vct_root_dir>/retrieval-tuning.toml via the Tauri
-   * commands `retrieval_tuning_get` / `retrieval_tuning_set` /
-   * `retrieval_tuning_reset`. The hub's /config resolver reads the
-   * same file so headless clients (Python / bash) see what's shown
-   * here.
+   * Two sets: the file holds one set of four tiers for the default
+   * embedding family (qwen3, OpenAI) and one for the arctic model, whose
+   * scores sit lower. Search uses the set of the ACTIVE embedding profile
+   * (Preferences → Embedding profile), so this panel shows and edits that
+   * set only, and says which one it is; "Reset" restores that set's
+   * defaults. `retrieval_tuning_get` returns the profile with the values.
    *
-   * Invariant: kg_tier_min < kg_tier_single_chunk < kg_tier_three_chunks
-   *            < kg_tier_full  (strict).
+   * The pre-v0.2.114 "Codegraph score floor" slider is gone: superseded by
+   * the post-rerank floor of "Code graph search floors"
+   * (CodeGraphFloors.svelte, right below this panel).
    *
-   * Validation is client-side AND server-side; the Rust command is the
-   * authoritative gate. We do NOT auto-clamp — when the user drags a
-   * slider out of order we surface an inline error and refuse the save.
+   * Invariant, per set: min < single_chunk < three_chunks < full (strict),
+   * every value in [0, 1]. Validation is client-side AND server-side; the
+   * Rust command is the authoritative gate. We do NOT auto-clamp — when the
+   * user drags a slider out of order we surface an inline error and refuse
+   * the save.
    *
    * Every control has a mouseover tooltip (Dev Constraint per the
    * v0.2.22 plan: "all controls have mouseover tooltips").
@@ -31,123 +37,127 @@
 
   /** Wire shape — matches the Rust `RetrievalTuning` struct exactly. */
   interface RetrievalTuning {
-    code_graph_score_floor: number;
     kg_tier_min: number;
     kg_tier_single_chunk: number;
     kg_tier_three_chunks: number;
     kg_tier_full: number;
+    kg_tier_min_arctic: number;
+    kg_tier_single_chunk_arctic: number;
+    kg_tier_three_chunks_arctic: number;
+    kg_tier_full_arctic: number;
   }
+  type TierProfile = 'default' | 'arctic';
+  /** Wire shape of `retrieval_tuning_get` / `_reset` (`RetrievalTuningView`). */
+  interface RetrievalTuningView {
+    active_embedding: string;
+    profile: TierProfile;
+    tuning: RetrievalTuning;
+  }
+  type TuningKey = keyof RetrievalTuning;
+  type BaseKey = 'kg_tier_min' | 'kg_tier_single_chunk' | 'kg_tier_three_chunks' | 'kg_tier_full';
 
   /**
-   * Calibrated defaults from
-   * `knowledge/concepts/score-driven-retrieval-tiers.md`. Pinned here
-   * for the "reset to default" buttons. The Rust side ALSO knows the
-   * defaults (and is the authoritative source — the unit tests there
-   * pin them); we duplicate so the FE can show the default value in
-   * the per-slider tooltip even before the first round-trip completes.
+   * Calibrated defaults (kg_query_core.py `_TIER_THRESHOLDS` /
+   * `_ARCTIC_TIER_THRESHOLDS`). The Rust side is the authoritative source
+   * (its unit tests pin them); we duplicate so the per-slider tooltip and
+   * the ↺ buttons work before the first round-trip completes.
    */
   const DEFAULTS: RetrievalTuning = {
-    code_graph_score_floor: 0.35,
     kg_tier_min: 0.42,
     kg_tier_single_chunk: 0.55,
     kg_tier_three_chunks: 0.65,
     kg_tier_full: 0.75,
+    kg_tier_min_arctic: 0.3,
+    kg_tier_single_chunk_arctic: 0.45,
+    kg_tier_three_chunks_arctic: 0.56,
+    kg_tier_full_arctic: 0.68,
   };
 
-  /**
-   * Per-knob metadata table. Co-located with the wire shape so adding
-   * a new knob is a one-place edit (Rust struct + this table + Tauri
-   * command name).
-   */
+  /** The four tiers in order; a set's field is the base key, `_arctic` added for arctic. */
+  const BASE_KEYS: BaseKey[] = ['kg_tier_min', 'kg_tier_single_chunk', 'kg_tier_three_chunks', 'kg_tier_full'];
+
+  function keyFor(base: BaseKey, profile: TierProfile): TuningKey {
+    return (profile === 'arctic' ? `${base}_arctic` : base) as TuningKey;
+  }
+
+  /** The env var search reads for that field (`KG_TIER_MIN`, `KG_TIER_MIN_ARCTIC`, …). */
+  function envFor(key: TuningKey): string {
+    return key.toUpperCase();
+  }
+
   interface KnobMeta {
-    key: keyof RetrievalTuning;
+    base: BaseKey;
     label: string;
     description: string;
     tooltip: string;
-    docAnchor: string;
   }
 
   const KNOBS: KnobMeta[] = [
     {
-      key: 'code_graph_score_floor',
-      label: 'Codegraph score floor',
-      description:
-        'Minimum cosine score for codegraph hits to be injected into the pre-edit context.',
-      tooltip:
-        'Pre-edit hook discards codegraph search results scoring below this value. Higher = fewer but tighter hits. Independent of KG tier thresholds.',
-      docAnchor: 'VCO_CODE_GRAPH_SCORE_FLOOR',
-    },
-    {
-      key: 'kg_tier_min',
+      base: 'kg_tier_min',
       label: 'KG: discard floor',
-      description:
-        'KG search results scoring below this value are dropped entirely (treated as noise).',
+      description: 'A knowledge-graph result scoring below this is dropped as noise.',
       tooltip:
-        'Below this score → discard. Above → render at the summary tier. Must be < kg_tier_single_chunk.',
-      docAnchor: 'KG_TIER_MIN',
+        'Below this score → discard. Above → show the node summary. Must be lower than the single-chunk threshold.',
     },
     {
-      key: 'kg_tier_single_chunk',
+      base: 'kg_tier_single_chunk',
       label: 'KG: single-chunk threshold',
       description:
-        'Above this score, render the matched chunk (~2000 chars) instead of just the summary.',
+        'Above this score the matched passage (~2000 characters) is shown instead of just the summary.',
       tooltip:
-        'Above this → render the matched chunk only. Must sit between kg_tier_min and kg_tier_three_chunks.',
-      docAnchor: 'KG_TIER_SINGLE_CHUNK',
+        'Above this → show the matched passage only. Must sit between the discard floor and the three-chunks threshold.',
     },
     {
-      key: 'kg_tier_three_chunks',
+      base: 'kg_tier_three_chunks',
       label: 'KG: three-chunks threshold',
-      description:
-        'Above this score, render the matched chunk plus its two neighbours.',
+      description: 'Above this score the matched passage is shown with its two neighbours.',
       tooltip:
-        'Above this → render 3 chunks (matched + 2 neighbours). Must sit between kg_tier_single_chunk and kg_tier_full.',
-      docAnchor: 'KG_TIER_THREE_CHUNKS',
+        'Above this → show 3 passages (the match and its 2 neighbours). Must sit between the single-chunk and full-node thresholds.',
     },
     {
-      key: 'kg_tier_full',
+      base: 'kg_tier_full',
       label: 'KG: full-node threshold',
-      description:
-        'Above this score, render the whole KG node (up to 7 nearest chunks).',
+      description: 'Above this score the whole node is shown (up to 7 passages).',
       tooltip:
-        'Above this → render the whole node (capped at 7 chunks). Must be > kg_tier_three_chunks.',
-      docAnchor: 'KG_TIER_FULL',
+        'Above this → show the whole node (capped at 7 passages). Must be higher than the three-chunks threshold.',
     },
   ];
 
   /** Current values (loaded from the backend on mount). */
   let values = $state<RetrievalTuning>({ ...DEFAULTS });
-  let loading = $state(true);
-  let saving = $state(false);
   /** Last successfully-saved snapshot — used to detect "dirty" state. */
   let pristine = $state<RetrievalTuning>({ ...DEFAULTS });
+  /** Which set the active embedding profile uses (from the backend). */
+  let profile = $state<TierProfile>('default');
+  let activeEmbedding = $state('');
+  let loading = $state(true);
+  let saving = $state(false);
+
+  const profileLabel = $derived(
+    profile === 'arctic' ? 'the arctic model set' : 'the default set (qwen3 and OpenAI embeddings)',
+  );
 
   /**
-   * Validate the in-memory values against the ordering + range
-   * invariant. Returns `null` on success or a human-readable error
-   * string on failure. Match the Rust validator's behaviour
-   * (fail-fast — return the first violation found).
+   * Validate against the range + per-set ordering invariant. Returns `null`
+   * on success or the first violation (fail-fast), matching the Rust
+   * validator: every field in range, then each set in order.
    */
   function validate(t: RetrievalTuning): string | null {
-    const fields: Array<[keyof RetrievalTuning, number]> = [
-      ['code_graph_score_floor', t.code_graph_score_floor],
-      ['kg_tier_min', t.kg_tier_min],
-      ['kg_tier_single_chunk', t.kg_tier_single_chunk],
-      ['kg_tier_three_chunks', t.kg_tier_three_chunks],
-      ['kg_tier_full', t.kg_tier_full],
-    ];
-    for (const [name, val] of fields) {
-      if (!Number.isFinite(val)) return `${name} is not a finite number`;
-      if (val < 0 || val > 1) return `${name} must be in [0, 1] (got ${val})`;
+    for (const p of ['default', 'arctic'] as TierProfile[]) {
+      for (const base of BASE_KEYS) {
+        const name = keyFor(base, p);
+        const val = t[name];
+        if (!Number.isFinite(val)) return `${name} is not a finite number`;
+        if (val < 0 || val > 1) return `${name} must be in [0, 1] (got ${val})`;
+      }
     }
-    if (!(t.kg_tier_min < t.kg_tier_single_chunk)) {
-      return 'kg_tier_min must be strictly less than kg_tier_single_chunk';
-    }
-    if (!(t.kg_tier_single_chunk < t.kg_tier_three_chunks)) {
-      return 'kg_tier_single_chunk must be strictly less than kg_tier_three_chunks';
-    }
-    if (!(t.kg_tier_three_chunks < t.kg_tier_full)) {
-      return 'kg_tier_three_chunks must be strictly less than kg_tier_full';
+    for (const p of ['default', 'arctic'] as TierProfile[]) {
+      for (let i = 0; i < BASE_KEYS.length - 1; i++) {
+        const lo = keyFor(BASE_KEYS[i], p);
+        const hi = keyFor(BASE_KEYS[i + 1], p);
+        if (!(t[lo] < t[hi])) return `${lo} must be strictly less than ${hi}`;
+      }
     }
     return null;
   }
@@ -157,15 +167,20 @@
 
   /** Live-derived dirty flag — drives the Save button's disabled state. */
   const isDirty = $derived(
-    KNOBS.some((k) => values[k.key] !== pristine[k.key]),
+    (Object.keys(DEFAULTS) as TuningKey[]).some((k) => values[k] !== pristine[k]),
   );
+
+  function applyView(view: RetrievalTuningView) {
+    values = { ...view.tuning };
+    pristine = { ...view.tuning };
+    profile = view.profile;
+    activeEmbedding = view.active_embedding;
+  }
 
   async function load() {
     loading = true;
     try {
-      const got = await invoke<RetrievalTuning>('retrieval_tuning_get');
-      values = { ...got };
-      pristine = { ...got };
+      applyView(await invoke<RetrievalTuningView>('retrieval_tuning_get'));
     } catch (e) {
       toast.error(`Failed to load retrieval tuning: ${e}`);
     } finally {
@@ -183,7 +198,7 @@
     try {
       await invoke('retrieval_tuning_set', { tuning: values });
       pristine = { ...values };
-      toast.success('Retrieval tuning saved');
+      toast.success('Retrieval tuning saved for all projects');
     } catch (e) {
       // Backend rejection is authoritative — surface verbatim so the
       // user sees the same wording in toast + inline banner.
@@ -195,17 +210,15 @@
 
   async function resetAll() {
     if (!confirm(
-      'Reset all retrieval thresholds to their calibrated defaults?\n\n' +
-        'This overwrites <vct_root_dir>/retrieval-tuning.toml. Headless ' +
-        'consumers (hooks, MCPs) will see the new values on their next call.',
+      `Reset the four thresholds of ${profileLabel} to their calibrated defaults?\n\n` +
+        'This is saved for all projects; new Claude sessions use the defaults. ' +
+        'The other set is not changed.',
     )) {
       return;
     }
     saving = true;
     try {
-      const defaults = await invoke<RetrievalTuning>('retrieval_tuning_reset');
-      values = { ...defaults };
-      pristine = { ...defaults };
+      applyView(await invoke<RetrievalTuningView>('retrieval_tuning_reset'));
       toast.success('Reset to defaults');
     } catch (e) {
       toast.error(String(e));
@@ -215,17 +228,17 @@
   }
 
   /** Reset a single knob without round-tripping the backend. */
-  function resetOne(key: keyof RetrievalTuning) {
+  function resetOne(key: TuningKey) {
     values = { ...values, [key]: DEFAULTS[key] };
   }
 
-  function onSliderInput(key: keyof RetrievalTuning, raw: string) {
+  function onSliderInput(key: TuningKey, raw: string) {
     const num = Number(raw);
     if (!Number.isFinite(num)) return;
     values = { ...values, [key]: num };
   }
 
-  function onNumberInput(key: keyof RetrievalTuning, raw: string) {
+  function onNumberInput(key: TuningKey, raw: string) {
     // Allow empty intermediate value while typing (don't clobber to 0)
     // — but on blur the browser's `number` input will commit a real
     // value. We only update state once parsing succeeds.
@@ -243,13 +256,18 @@
   <header class="rt-header">
     <h2 id="rt-title" class="rt-title">Retrieval tuning</h2>
     <p class="rt-hint">
-      Global thresholds for score-driven KG verbosity (4 tiers) and
-      codegraph injection floor (1 cutoff). Stored at
-      <code>&lt;vct_root_dir&gt;/retrieval-tuning.toml</code>; the
-      hub's <code>/api/v1/projects/&lt;id&gt;/config</code> resolver
-      reads the same file so hooks and headless MCPs see the same
-      values shown here.
+      How much of each knowledge-graph result a search shows, by how well it
+      matches. One setting for <strong>all projects</strong> on this computer:
+      a save reaches every project, and new Claude sessions use it.
     </p>
+    {#if !loading}
+      <p class="rt-hint rt-profile" data-profile={profile}>
+        Editing <strong>{profileLabel}</strong>, the one your embedding profile
+        <code>{activeEmbedding}</code> uses. Each embedding model scores matches
+        on its own scale, so each has its own set; change the profile in
+        “Embedding profile (global)” to edit the other.
+      </p>
+    {/if}
     <p class="rt-hint">
       Reference:
       <code>knowledge/concepts/score-driven-retrieval-tiers.md</code>
@@ -262,15 +280,16 @@
   {:else}
     <ul class="rt-list">
       {#each KNOBS as knob}
-        {@const value = values[knob.key]}
-        {@const isDefault = value === DEFAULTS[knob.key]}
+        {@const key = keyFor(knob.base, profile)}
+        {@const value = values[key]}
+        {@const isDefault = value === DEFAULTS[key]}
         <li class="rt-row" title={knob.tooltip}>
           <div class="rt-row-label">
             <strong>{knob.label}</strong>
             <span class="rt-row-desc">{knob.description}</span>
             <span class="rt-row-env">
-              env: <code>{knob.docAnchor}</code> · default
-              <code>{DEFAULTS[knob.key].toFixed(2)}</code>
+              env: <code>{envFor(key)}</code> · default
+              <code>{DEFAULTS[key].toFixed(2)}</code>
             </span>
           </div>
           <div class="rt-row-controls">
@@ -285,7 +304,7 @@
               title={knob.tooltip}
               oninput={(e) =>
                 onSliderInput(
-                  knob.key,
+                  key,
                   (e.target as HTMLInputElement).value,
                 )}
             />
@@ -300,7 +319,7 @@
               title={knob.tooltip}
               oninput={(e) =>
                 onNumberInput(
-                  knob.key,
+                  key,
                   (e.target as HTMLInputElement).value,
                 )}
             />
@@ -309,7 +328,7 @@
               type="button"
               title="Reset this threshold to its calibrated default"
               disabled={isDefault}
-              onclick={() => resetOne(knob.key)}
+              onclick={() => resetOne(key)}
             >
               ↺
             </button>
@@ -329,7 +348,7 @@
       <button
         class="rt-btn-secondary"
         type="button"
-        title="Reset every threshold to the calibrated defaults shipped with the orchestrator"
+        title="Reset the four thresholds of this set to the calibrated defaults shipped with the orchestrator"
         disabled={saving || loading}
         onclick={() => void resetAll()}
       >
@@ -340,7 +359,7 @@
         type="button"
         title={validationError
           ? `Fix validation first: ${validationError}`
-          : 'Persist these values to <vct_root_dir>/retrieval-tuning.toml'}
+          : 'Save these values for all projects'}
         disabled={
           !isDirty || saving || loading || validationError !== null
         }

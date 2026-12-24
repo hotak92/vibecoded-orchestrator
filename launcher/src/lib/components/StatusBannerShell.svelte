@@ -44,6 +44,10 @@
     phase?: string | null;
     /** Optional last line: counts, elapsed, reassurance copy. */
     detail?: string | null;
+    /** Replaces the headline / phase / detail block with caller-authored
+     *  content — a banner whose operation reports live progress renders its
+     *  `<ProgressLines>` here. The accessible status text stays `title`. */
+    progress?: Snippet;
     /** `role="alert"` instead of `role="status"` — failures only. */
     alert?: boolean;
     /** Right-hand action buttons. */
@@ -66,6 +70,7 @@
     strongTitle = false,
     phase = null,
     detail = null,
+    progress,
     alert = false,
     actions,
     expandedContent,
@@ -83,12 +88,16 @@
   <div class="sb-row">
     <span class="sb-glyph" class:spin={spinning} aria-hidden="true">{glyph}</span>
     <div class="sb-text">
-      <div class="sb-label" class:strong={strongTitle}>{title}</div>
-      {#if phase}
-        <div class="sb-phase">{phase}</div>
-      {/if}
-      {#if detail}
-        <div class="sb-detail">{detail}</div>
+      {#if progress}
+        {@render progress()}
+      {:else}
+        <div class="sb-label" class:strong={strongTitle}>{title}</div>
+        {#if phase}
+          <div class="sb-phase">{phase}</div>
+        {/if}
+        {#if detail}
+          <div class="sb-detail">{detail}</div>
+        {/if}
       {/if}
     </div>
     <div class="sb-actions">

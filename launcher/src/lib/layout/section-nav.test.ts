@@ -13,6 +13,7 @@ import {
   sectionToAdopt,
   sectionToRestore,
   shouldResetScroll,
+  toggleGroupChoice,
   urlWithSection,
   type SectionGroup,
 } from './section-nav';
@@ -141,6 +142,52 @@ describe('groupIsOpen / groupDot', () => {
   });
   it('keeps a group the user opened open', () => {
     expect(groupIsOpen(mem, 'store', '', new Set(['Memory and search']))).toBe(true);
+  });
+  it('keeps purple groups closed by default unless the page asks for them open', () => {
+    expect(groupIsOpen(comp, 'embed', '', new Set())).toBe(false);
+    expect(groupIsOpen(comp, 'embed', '', new Set(), {})).toBe(false);
+    expect(groupIsOpen(comp, 'embed', '', new Set(), { advancedOpenByDefault: false })).toBe(false);
+    expect(groupIsOpen(comp, 'embed', '', new Set(), { advancedOpenByDefault: true })).toBe(true);
+    // Only the purple groups: a plain one still starts closed.
+    expect(groupIsOpen(mem, 'store', '', new Set(), { advancedOpenByDefault: true })).toBe(false);
+  });
+  it('keeps a purple group the user closed by hand closed', () => {
+    const closed = new Set(['This computer']);
+    expect(groupIsOpen(comp, 'embed', '', new Set(), { advancedOpenByDefault: true, closed })).toBe(false);
+    // A closed set without the default changes nothing.
+    expect(groupIsOpen(comp, 'embed', '', new Set(), { closed })).toBe(false);
+  });
+  it('leaves the current-section and search rules above a group closed by hand', () => {
+    const options = { advancedOpenByDefault: true, closed: new Set(['This computer', 'Memory and search']) };
+    expect(groupIsOpen(comp, 'store', '', new Set(), options)).toBe(true);
+    expect(groupIsOpen(comp, 'embed', 'stor', new Set(), options)).toBe(true);
+    expect(groupIsOpen(mem, 'store', 'emb', new Set(), options)).toBe(true);
+    expect(groupIsOpen(mem, 'store', '', new Set(), options)).toBe(false);
+  });
+  it('records a click on a group heading as the newer choice', () => {
+    // Closing a group that starts open...
+    let sets = toggleGroupChoice('This computer', true, new Set(), new Set());
+    expect([...sets.opened]).toEqual([]);
+    expect([...sets.closed]).toEqual(['This computer']);
+    expect(groupIsOpen(comp, 'embed', '', sets.opened, { advancedOpenByDefault: true, closed: sets.closed })).toBe(false);
+    // ...and opening it again.
+    sets = toggleGroupChoice('This computer', false, sets.opened, sets.closed);
+    expect([...sets.opened]).toEqual(['This computer']);
+    expect([...sets.closed]).toEqual([]);
+    expect(groupIsOpen(comp, 'embed', '', sets.opened, { advancedOpenByDefault: true, closed: sets.closed })).toBe(true);
+    // A plain group opened by hand closes again on the next click.
+    sets = toggleGroupChoice('Memory and search', false, new Set(), new Set());
+    expect(groupIsOpen(mem, 'store', '', sets.opened, { closed: sets.closed })).toBe(true);
+    sets = toggleGroupChoice('Memory and search', true, sets.opened, sets.closed);
+    expect(groupIsOpen(mem, 'store', '', sets.opened, { closed: sets.closed })).toBe(false);
+  });
+  it('does not change the sets it is given', () => {
+    const opened = new Set(['a']);
+    const closed = new Set(['b']);
+    toggleGroupChoice('a', true, opened, closed);
+    toggleGroupChoice('b', false, opened, closed);
+    expect([...opened]).toEqual(['a']);
+    expect([...closed]).toEqual(['b']);
   });
   it('shows the most urgent dot of a group', () => {
     expect(groupDot(comp)).toBe('warn');

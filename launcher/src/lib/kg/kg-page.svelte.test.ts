@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The Knowledge Graph page end to end over a fake backend: what it opens on,
-// and what its "Access…" dialog reads and writes.
+// what it says when there is nothing, and the "All projects" switch.
 
 // @vitest-environment jsdom
 
@@ -11,6 +11,7 @@ import type { KgCollectionAccess } from '$lib/types/project-state';
 
 const calls: { cmd: string; args: Record<string, unknown> }[] = [];
 let answers: Record<string, (args: Record<string, unknown>) => unknown> = {};
+let onSync: (e: { payload: unknown }) => void = () => {};
 const viewed: string[] = [];
 /** What the notes on screen offer: "Access…" on one note and on many. */
 let viewer: {
@@ -28,7 +29,10 @@ vi.mock('$lib/tauri', () => {
     isTauriRuntime: () => true,
     invoke,
     safeInvoke: invoke,
-    listen: async () => () => {},
+    listen: async (event: string, h: typeof onSync) => {
+      if (event === 'kg-sync-progress') onSync = h;
+      return () => {};
+    },
   };
 });
 // The viewer draws with WebGL: here only what it was asked to open matters.
@@ -107,7 +111,87 @@ afterEach(() => {
 describe('Knowledge Graph page', () => {
   it("opens on the selected project's notes, not on its docs", async () => {
     await open('p1');
+    expect(text()).toContain('Knowledge Graph of my-shop');
     expect(viewed).toEqual(['p1:My_shop_KnowledgeGraph']);
+  });
+
+  it('a project without notes gets the empty state and Re-sync KG, never the shared notes', async () => {
+    await open('p3');
+    expect(viewed).toEqual([]);
+    const empty = document.querySelector('[data-testid="kg-empty"]')!;
+    expect(empty.textContent).toContain('No notes stored for notes-api yet');
+    empty.querySelector('button')!.click();
+    await settle();
+    expect(calls).toContainEqual({ cmd: 'retry_kg_sync', args: { projectId: 'p3' } });
+
+    // The sync ends: the notes it stored are shown without a reload.
+    answers.kg_list_collections = ({ projectId }) => [
+      ...collectionsFor(projectId),
+      col('Notes_api_KnowledgeGraph', { access: 'write', owner_project_id: 'p3', kind: 'knowledge' }),
+    ];
+    onSync({ payload: { project_id: 'p3', status: 'success' } });
+    await settle();
+    expect(viewed).toEqual(['p3:Notes_api_KnowledgeGraph']);
+  });
+
+  it('says that reading failed instead of claiming there are no notes', async () => {
+    answers.kg_list_collections = () => {
+      throw new Error('weaviate is down');
+    };
+    await open('p1');
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('weaviate is down');
+    expect(document.querySelector('[data-testid="kg-empty"]')).toBeNull();
+  });
+
+  it('All projects lists every project; Open selects it and shows its notes', async () => {
+    await open('p3');
+    document.querySelector<HTMLButtonElement>('[data-scope="all"]')!.click();
+    await settle();
+    expect(text()).toContain('Knowledge Graph of all projects');
+    expect(document.querySelectorAll('[data-project]')).toHaveLength(2);
+    expect(document.querySelector('[data-project="p3"]')?.textContent).toContain('Not synced yet');
+    expect(document.querySelector('[data-unclaimed="Leftover_KnowledgeGraph"]')).not.toBeNull();
+
+    button('Open my-shop').click();
+    await settle();
+    expect(text()).toContain('Knowledge Graph of my-shop');
+    expect(viewed).toEqual(['p1:My_shop_KnowledgeGraph']);
+  });
+
+  it('Open on the selected project and on the shared notes goes back to This project', async () => {
+    await open('p1');
+    const all = () => document.querySelector<HTMLButtonElement>('[data-scope="all"]')!;
+    all().click();
+    await settle();
+    document.querySelector<HTMLButtonElement>('[data-shared] button')!.click();
+    await settle();
+    expect(viewed.at(-1)).toBe('p1:Shared_KnowledgeGraph');
+    all().click();
+    await settle();
+    button('Open my-shop').click();
+    await settle();
+    expect(viewed.at(-1)).toBe('p1:My_shop_KnowledgeGraph');
+  });
+
+  it('without a selected project shows only All projects, asking with no project id', async () => {
+    await open(null);
+    expect(text()).toContain('Knowledge Graph of all projects');
+    expect(calls).toContainEqual({ cmd: 'kg_list_collections', args: { projectId: null } });
+    expect(document.querySelector('[data-shared]')?.textContent).toContain('Select a project to open them');
+    expect(viewed).toEqual([]);
+  });
+
+  it('coming back to a project opens on "This project", not on the old choice', async () => {
+    await open('p1');
+    document.querySelector<HTMLButtonElement>('[data-scope="all"]')!.click();
+    await settle();
+    expect(text()).toContain('Knowledge Graph of all projects');
+    projects.select('p3');
+    await settle();
+    expect(text()).toContain('Knowledge Graph of notes-api');
+    projects.select('p1');
+    await settle();
+    expect(text()).toContain('Knowledge Graph of my-shop');
   });
 });
 
@@ -206,6 +290,25 @@ describe('Access… on a collection', () => {
     button('Save').click();
     await settle();
     expect(saved()).toHaveLength(2);
+  });
+
+  // Regression: the link led to a page section that is hidden while the
+  // advanced settings are off.
+  it('"Change access" under All projects opens the dialog; nobody owns it, so the project can be ticked', async () => {
+    stored({ p3: 'read' }, { owner_project_id: null, kind: 'other' });
+    await open('p1');
+    document.querySelector<HTMLButtonElement>('[data-scope="all"]')!.click();
+    await settle();
+    const change = document.querySelector<HTMLElement>(`[data-unclaimed="${NOTES}"] .ka-act .ka-btn`)!;
+    expect(change.textContent).toBe('Change access');
+    expect(change.tagName).toBe('BUTTON');
+    change.click();
+    await settle();
+    box('p1').click();
+    await settle();
+    button('Save').click();
+    await settle();
+    expect(saved()).toMatchObject([{ collection: NOTES, changes: [{ project_id: 'p1', level: 'read' }] }]);
   });
 });
 

@@ -132,8 +132,8 @@ flat.
 The shared KG flows through the same 5-tier retrieval pipeline as the project
 KG (`discard / summary / single_chunk / three_chunks / full`). High-relevance
 shared-KG hits get rich content; low-relevance hits get the LLM summary.
-Threshold env vars (`KG_TIER_MIN`, `KG_TIER_SINGLE_CHUNK`, etc.) apply
-uniformly across both collections.
+Threshold env vars (`KG_TIER_MIN`, `KG_TIER_SINGLE_CHUNK`, etc., and their
+`*_ARCTIC` set for the arctic model) apply uniformly across both collections.
 
 See `[[relatedTo::Score-Driven Retrieval Tiers]]` for the tier semantics.
 

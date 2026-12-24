@@ -7,7 +7,7 @@
 // (Weaviate 1.28 never unloads it) — a cost the user pays on every
 // press. The tooltip must SAY so: before the fix it read like a free
 // cache refill. This file pins the disclosure on BOTH surfaces (the KG
-// collections view and the /codegraph page) so it cannot silently
+// page's "All projects" view and the /codegraph page) so it cannot silently
 // regress to the cost-free wording.
 
 import { describe, it, expect } from 'vitest';
@@ -28,9 +28,9 @@ function refreshTooltip(source: string, where: string): string {
 }
 
 describe('"Refresh counts" tooltip discloses the Weaviate-memory cost', () => {
-  it('the KG collections view warns that every collection is loaded into memory', () => {
-    const src = readFileSync(resolve(here, 'CollectionList.svelte'), 'utf8');
-    expect(refreshTooltip(src, 'CollectionList.svelte')).toContain(
+  it('the "All projects" view of the KG page warns that every collection is loaded into memory', () => {
+    const src = readFileSync(resolve(here, 'KgAllProjects.svelte'), 'utf8');
+    expect(refreshTooltip(src, 'KgAllProjects.svelte')).toContain(
       "Weaviate's memory",
     );
   });

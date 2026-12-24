@@ -121,19 +121,25 @@ describe('dates', () => {
 });
 
 describe('defaultCollection', () => {
-  const col = (name: string, access: string, owner_project_id: string | null, kind: KgCollectionAccess['kind']) => ({
-    name, access, is_shared: kind === 'shared', node_count: 1, counted_at: null, owner_project_id, kind,
+  type Col = Parameters<typeof defaultCollection>[0][number];
+  const col = (name: string, over: Partial<Col> = {}): Col => ({
+    name, access: 'write', is_shared: false, node_count: 1, counted_at: null, owner_project_id: null, kind: 'other', ...over,
   });
-  const shared = col('S', 'write', 'root', 'shared');
-  it("opens the project's notes, not its docs, which come first by name", () => {
-    const own = [col('Own_Development', 'write', 'p1', 'docs'), col('Own_KnowledgeGraph', 'write', 'p1', 'knowledge')];
-    expect(defaultCollection([shared, ...own], 'p1')).toBe('Own_KnowledgeGraph');
-    expect(defaultCollection([shared, ...own], 'root')).toBe('S');
+  const shared = col('Shared_KnowledgeGraph', { is_shared: true, kind: 'shared', owner_project_id: 'root' });
+  const docs = col('My_shop_Development', { owner_project_id: 'p1', kind: 'docs' });
+  const notes = col('My_shop_KnowledgeGraph', { owner_project_id: 'p1', kind: 'knowledge' });
+
+  it('opens on the notes, not on the docs that sort before them', () => {
+    // The backend's order: shared first, then by name.
+    expect(defaultCollection([shared, docs, notes], 'p1')).toBe('My_shop_KnowledgeGraph');
   });
-  it('without own notes takes the first readable one', () => {
-    expect(defaultCollection([col('N', 'none', 'p2', 'knowledge'), shared], 'p1')).toBe('S');
-    expect(defaultCollection([col('N', 'none', 'p2', 'knowledge')], 'p1')).toBeNull();
+  it('never falls back to the shared notes, the docs or a granted collection', () => {
+    const granted = col('Travel_app_KnowledgeGraph', { access: 'read', owner_project_id: 'p2', kind: 'knowledge' });
+    expect(defaultCollection([shared, docs, granted], 'p1')).toBeNull();
     expect(defaultCollection([], 'p1')).toBeNull();
+  });
+  it("the orchestrator root's own notes are the shared ones", () => {
+    expect(defaultCollection([shared, docs, notes], 'root')).toBe('Shared_KnowledgeGraph');
   });
 });
 

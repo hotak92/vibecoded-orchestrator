@@ -200,9 +200,14 @@ pub struct InstallConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstallProgress {
     pub stage: String,
+    /// The step (line 1 of the two-line display).
     pub message: String,
     pub percentage: f32,
     pub error: Option<String>,
+    /// What is happening inside the step right now (line 2): a pip line, a
+    /// download's bytes, a sync tick. Absent when the step said nothing more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2817,49 +2822,37 @@ pub async fn install_orchestrator(
     )?);
 
     let python_cmd = &system.python_cmd;
-    // v0.2.95 phase 3 (WP-3): the ONE home (see `install_py_command`).
-    let mut cmd = install_py_command(python_cmd, &install_path, &install_args);
-
     // v0.2.97 (lane Y): the `WEAVIATE_PORT`/`OLLAMA_PORT`/`CODE_EMBED_PORT`
     // env hand-off that used to live here is GONE — install.py no longer
     // reads those keys from its environment (it resolves everything from
     // the `service_endpoints` rows, which it reads and writes itself), and
     // the wizard's explicit answers now travel as `--service` flags.
 
-    // Windows: suppress the transient cmd console window that pops up
-    // when Tauri (a windowed app, no console) spawns a subprocess.
-    // Without CREATE_NO_WINDOW, Windows materialises an empty cmd
-    // window for the subprocess's stdin/stdout, which the user sees
-    // as "an empty terminal window named python.exe". Reported
-    // 2026-04-28 from a Windows wizard test.
-    //
-    // CREATE_NO_WINDOW = 0x08000000. Per Microsoft docs:
-    // https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
+    // The ONE home for an install.py spawn that streams (shared with
+    // `--update`): install.py's numbered steps move the bar through this
+    // phase's band and its live output (pip lines, download bytes) is the
+    // second progress line the wizard shows. It used to be a second spawn
+    // that waited with `.output()`: the whole first install was one
+    // "Installing…". The spawn setup (`.silent()` — no console window on
+    // Windows —, stdin null, UTF-8) is `install_py_command`'s.
+    let run = crate::commands::update_pipeline::run_install_py(
+        &install_path,
+        python_cmd,
+        "install_orchestrator",
+        Some(&window),
+        crate::commands::update_pipeline::InstallPyMode::first_install(&install_args),
+    )
+    .await
+    .map_err(|e| format!("install.py failed to start: {}", e))?;
 
-    let install_output = cmd
-        .output()
-        .await
-        .map_err(|e| format!("install.py failed to start: {}", e))?;
-
-    let stdout = String::from_utf8_lossy(&install_output.stdout);
-    let stderr = String::from_utf8_lossy(&install_output.stderr);
-
-    if !install_output.status.success() {
+    if !run.success {
         emit_progress(
             &window,
             "error",
-            &format!("Installation failed: {}", stderr),
+            &format!("Installation failed: {}", run.stderr),
             0.0,
         );
-        return Err(format!(
-            "install.py failed (exit {}):\n{}\n{}",
-            install_output.status, stdout, stderr
-        ));
+        return Err(first_install_failure_message(&run));
     }
 
     emit_progress(&window, "install", "Installation complete", 90.0);
@@ -2973,6 +2966,24 @@ pub async fn install_orchestrator(
         message: "Orchestrator installed successfully".to_string(),
         system,
     })
+}
+
+/// The wizard's error text for a failed first-install `install.py` run: how
+/// it ended, the END of its output (bounded — the full transcript is
+/// thousands of lines, and this is shown in a dialog), then its stderr.
+/// Pure.
+pub(crate) fn first_install_failure_message(
+    run: &crate::commands::update_pipeline::InstallPyRun,
+) -> String {
+    let how = match (run.exit_code, run.signal) {
+        (Some(code), _) => format!("exit code {code}"),
+        (None, Some(signal)) => format!("killed by signal {signal}"),
+        (None, None) => "no exit code".to_string(),
+    };
+    format!(
+        "install.py failed ({}):\n{}\n{}",
+        how, run.stdout_tail, run.stderr
+    )
 }
 
 /// Lightweight re-install path. Skips file copy, skips model pulls,
@@ -9135,6 +9146,39 @@ mod tests {
         ));
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    /// A failed first install says how install.py ended and shows the END
+    /// of its output and its stderr — bounded, never the whole transcript.
+    #[test]
+    fn first_install_failure_names_the_exit_and_quotes_the_bounded_tail() {
+        let run = crate::commands::update_pipeline::InstallPyRun {
+            success: false,
+            stderr: "ERROR: No matching distribution found for torch".into(),
+            exit_code: Some(1),
+            signal: None,
+            last_step: Some("[4/10]".into()),
+            stdout_tail: "[4/10] Installing dependencies (production) ...\n  FAIL".into(),
+        };
+        let message = first_install_failure_message(&run);
+        assert!(
+            message.starts_with("install.py failed (exit code 1):\n"),
+            "{message}"
+        );
+        assert!(
+            message.contains("[4/10] Installing dependencies"),
+            "{message}"
+        );
+        assert!(
+            message.ends_with("No matching distribution found for torch"),
+            "{message}"
+        );
+        let killed = crate::commands::update_pipeline::InstallPyRun {
+            exit_code: None,
+            signal: Some(9),
+            ..run
+        };
+        assert!(first_install_failure_message(&killed).contains("killed by signal 9"));
     }
 
     // v0.2.49 batch 4: installer_step_to_user_label

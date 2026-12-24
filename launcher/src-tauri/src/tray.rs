@@ -1,7 +1,15 @@
-//! System tray menu (v1.1).
+//! System tray: icon, tooltip and menu (v1.1).
+//!
+//! The icon itself reports what the launcher is doing: a small dot at its
+//! bottom-right (blue = work running or queued, red = a failure not looked
+//! at yet, amber = an update is waiting) and a one-line tooltip, both fed
+//! by the activity registry (`vct_launcher_core::activity`, applied by
+//! [`apply_activity`]). A LEFT click opens the activity panel
+//! (`crate::activity_panel`); a right click opens the menu.
 //!
 //! Menu:
 //!   - Open Launcher
+//!   - Activity (N running, M queued)  (opens the activity panel; live)
 //!   - Services: <live status>  (label, non-clickable; see [`REFRESH_INTERVAL`])
 //!   - Recent projects (sub-menu, top 5)
 //!   - Check for updates
@@ -24,6 +32,7 @@
 //! required; the same code path works on all three platforms as of
 //! tauri 2.10.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use tauri::{
@@ -53,6 +62,10 @@ fn tray_icon_image(default_window_icon: Option<&Image<'_>>) -> Image<'static> {
 
 use crate::commands::self_update::{self, UpdateStatus};
 use crate::db::Db;
+use vct_launcher_core::activity::tray_view::{
+    activity_menu_label, draw_dot, tray_dot, tray_tooltip, TrayDot, IDLE_TOOLTIP,
+};
+use vct_launcher_core::activity::ActivitySnapshot;
 use vct_launcher_core::db::service_endpoints::ServiceEndpointRow;
 use vct_launcher_core::services::service_endpoints::{machine_rows, CoreService};
 
@@ -158,44 +171,97 @@ pub(crate) fn tray_action_for_menu_id(id: &str) -> Option<TrayActionPayload> {
     }
 }
 
-/// Bring the main window forward and hand the action to the GUI.
-fn show_main_and_emit<R: Runtime>(app: &AppHandle<R>, action: &TrayActionPayload) {
+/// Id of the tray icon (the handle is looked up by it to change the icon
+/// and the tooltip after setup).
+pub(crate) const TRAY_ID: &str = "vct-tray";
+
+/// Bring the main window forward: shown, un-minimized, focused.
+///
+/// v0.2.91 WP-F2: the minimize→tray path hides an ALREADY-minimized
+/// window; it calls `unminimize()` right after `hide()` so a restore lands
+/// un-minimized. `unminimize()` is kept here too as insurance for any path
+/// that hid the window while minimized without that pairing.
+pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
+}
+
+/// Bring the main window forward and hand the action to the GUI.
+fn show_main_and_emit<R: Runtime>(app: &AppHandle<R>, action: &TrayActionPayload) {
+    show_main_window(app);
     if let Err(e) = app.emit(TRAY_ACTION_EVENT, action) {
         tracing::warn!("[vct] tray: emit {} failed: {}", TRAY_ACTION_EVENT, e);
     }
 }
 
 // ---------------------------------------------------------------------------
-// v0.2.91 WP-F1 — tray click policy (decision #1, Option A)
+// Tray click policy (v0.2.91 WP-F1; the left click now opens the activity panel)
 // ---------------------------------------------------------------------------
 
 /// Whether the tray MENU opens on a left click.
 ///
-/// **Policy A (user decision #1, 2026-08-26)**: `false` — left click restores
-/// the window, right click opens the menu (the Windows convention Discord /
-/// Slack / Teams use). Pre-v0.2.91 this was `true` AND the icon-event handler
-/// restored the window on `TrayIconEvent::Click { .. }` — a pattern that
-/// matches EVERY button and BOTH button states, so a single left click both
-/// opened the menu and fired `show()+set_focus()` twice. The window came back
-/// on any attempt to glance at the tray, which is the field report "I can't
-/// keep it in the tray".
+/// `false`: the left click belongs to the ICON (it opens the activity
+/// panel), the right click opens the menu — the Windows convention.
+/// Pre-v0.2.91 this was `true` AND the icon-event handler acted on
+/// `TrayIconEvent::Click { .. }` — a pattern that matches EVERY button and
+/// BOTH button states, so a single left click both opened the menu and
+/// fired the icon action twice.
 ///
 /// The same constant feeds the builder flag and [`tray_click_action`], so the
 /// two can never drift apart.
 pub(crate) const TRAY_MENU_ON_LEFT_CLICK: bool = false;
 
+/// Ids of the menu items the tray acts on itself. The menu is built with
+/// these constants and [`menu_action`] decides from them, so an item and
+/// its action cannot drift apart.
+const MENU_ID_OPEN: &str = "open";
+const MENU_ID_ACTIVITY: &str = "activity";
+const MENU_ID_QUIT: &str = "quit";
+const MENU_ID_HUB_STOP: &str = "hub_stop";
+
+/// What a click on a tray menu item does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuAction<'a> {
+    /// Show the launcher's main window.
+    OpenLauncher,
+    /// Open the activity panel — on Linux, where the tray icon reports no
+    /// clicks, the only way to it.
+    OpenActivityPanel,
+    Quit,
+    StopHub,
+    /// Any other id: forwarded to the GUI when [`tray_action_for_menu_id`]
+    /// knows it, otherwise nothing.
+    Other(&'a str),
+}
+
+/// The action of the menu item `id`. Pure.
+fn menu_action(id: &str) -> MenuAction<'_> {
+    match id {
+        MENU_ID_OPEN => MenuAction::OpenLauncher,
+        MENU_ID_ACTIVITY => MenuAction::OpenActivityPanel,
+        MENU_ID_QUIT => MenuAction::Quit,
+        MENU_ID_HUB_STOP => MenuAction::StopHub,
+        other => MenuAction::Other(other),
+    }
+}
+
 /// What a tray ICON event should do. Deliberately tiny — the menu path
-/// ("Open Launcher" item) is unaffected and stays the load-bearing route on
-/// Linux, where appindicator emits no icon events at all.
+/// ("Open Launcher" and "Activity" items) is unaffected and stays the
+/// load-bearing route on Linux, where appindicator emits no icon events at
+/// all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TrayClickAction {
-    /// `show()` + `set_focus()` the main window.
-    Restore,
+    /// Open the activity panel, or close it if it is open
+    /// (`activity_panel::toggle_from_tray_click`).
+    ///
+    /// Owner decision 2026-12-22 (mockup option B): a left click answers
+    /// "what is VCO doing?" in one step. Before, it restored the main
+    /// window (v0.2.91 decision #1); the launcher is now one click
+    /// further, on the panel's "Open Launcher" button and in the menu.
+    ToggleActivityPanel,
     /// Do nothing — the OS/menu owns this click.
     None,
 }
@@ -209,10 +275,10 @@ pub(crate) enum TrayClickAction {
 ///
 /// Rules:
 ///   - `menu_on_left == true` → the left click belongs to the MENU; never
-///     restore from an icon event (that is the pre-v0.2.91 double-fire).
-///   - Only `Left` + `Up` restores. `Down` is half of the same physical click,
-///     so acting on it fires the restore twice.
-///   - `Right` / `Middle` never restore — right click is the menu.
+///     act from an icon event (that is the pre-v0.2.91 double-fire).
+///   - Only `Left` + `Up` toggles the panel. `Down` is half of the same
+///     physical click, so acting on it would open and close it at once.
+///   - `Right` / `Middle` never act — right click is the menu.
 fn tray_click_action(
     button: MouseButton,
     button_state: MouseButtonState,
@@ -222,8 +288,102 @@ fn tray_click_action(
         return TrayClickAction::None;
     }
     match (button, button_state) {
-        (MouseButton::Left, MouseButtonState::Up) => TrayClickAction::Restore,
+        (MouseButton::Left, MouseButtonState::Up) => TrayClickAction::ToggleActivityPanel,
         _ => TrayClickAction::None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Activity → tray (dot on the icon, tooltip, "Activity" menu label)
+// ---------------------------------------------------------------------------
+
+/// The amber dot's source: an orchestrator update that is known to be
+/// waiting. An UNKNOWN check is not "an update is waiting" (the menu's
+/// "Couldn't check for updates" label already says what is wrong), so it
+/// draws no dot.
+///
+/// To make another condition draw the amber dot, return its short text
+/// from here (it is also the tooltip: "VCT: <text>").
+fn update_attention(status: &UpdateStatus) -> Option<&'static str> {
+    if status.remote_check.is_unknown() || !status.available || status.commit_count == 0 {
+        return None;
+    }
+    Some("update available")
+}
+
+/// What the tray currently shows, so an unchanged value is not set again
+/// (a snapshot arrives up to 4 times a second while work runs).
+struct TrayShown {
+    dot: TrayDot,
+    tooltip: String,
+    menu_label: String,
+}
+
+/// Everything [`apply_activity`] needs after setup.
+struct TrayActivityState<R: Runtime> {
+    /// The "Activity (…)" menu item.
+    menu_item: MenuItem<R>,
+    /// The tray image without a dot: RGBA pixels, width, height.
+    base_icon: (Vec<u8>, u32, u32),
+    /// See [`update_attention`].
+    attention: Mutex<Option<&'static str>>,
+    shown: Mutex<TrayShown>,
+}
+
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Shows `snapshot` on the tray: the dot, the tooltip and the "Activity"
+/// menu label. The decisions are `vct_launcher_core::activity::tray_view`'s;
+/// this only sets what changed. Called by the one snapshot consumer in
+/// `activity_panel` — never directly, so updates cannot interleave.
+pub(crate) fn apply_activity<R: Runtime>(app: &AppHandle<R>, snapshot: &ActivitySnapshot) {
+    let Some(state) = app.try_state::<TrayActivityState<R>>() else {
+        return; // the tray failed to build; nothing to update
+    };
+    let attention = *lock_or_recover(&state.attention);
+    let dot = tray_dot(snapshot, attention);
+    let tooltip = tray_tooltip(snapshot, attention);
+    let menu_label = activity_menu_label(snapshot);
+
+    // Decide under the lock, act after releasing it: the setters below wait
+    // for the main thread.
+    let (set_dot, set_tooltip, set_label) = {
+        let mut shown = lock_or_recover(&state.shown);
+        let changed = (
+            shown.dot != dot,
+            shown.tooltip != tooltip,
+            shown.menu_label != menu_label,
+        );
+        shown.dot = dot;
+        shown.tooltip = tooltip.clone();
+        shown.menu_label = menu_label.clone();
+        changed
+    };
+    if set_label {
+        let _ = state.menu_item.set_text(&menu_label);
+    }
+    if !set_dot && !set_tooltip {
+        return;
+    }
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    if set_tooltip {
+        let _ = tray.set_tooltip(Some(&tooltip));
+    }
+    if set_dot {
+        let (rgba, width, height) = &state.base_icon;
+        let pixels = match dot.rgb() {
+            Some(fill) => draw_dot(rgba, *width, *height, fill),
+            None => rgba.clone(),
+        };
+        if let Err(e) = tray.set_icon(Some(Image::new_owned(pixels, *width, *height))) {
+            tracing::warn!("[vct] tray: could not update the icon: {}", e);
+        }
     }
 }
 
@@ -270,7 +430,18 @@ async fn refresh_loop<R: Runtime>(
 }
 
 pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let open_item = MenuItem::with_id(app, "open", "Open Launcher", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, MENU_ID_OPEN, "Open Launcher", true, None::<&str>)?;
+    // Opens the activity panel (the same one a left click on the icon
+    // opens — and the only route to it on Linux, where the tray icon
+    // reports no clicks). `apply_activity` keeps the counts in its label.
+    let idle = ActivitySnapshot::empty();
+    let activity_item = MenuItem::with_id(
+        app,
+        MENU_ID_ACTIVITY,
+        activity_menu_label(&idle),
+        true,
+        None::<&str>,
+    )?;
     // Initial text is a placeholder; the background task overwrites it at
     // once — the user sees real data shortly after the tray appears.
     let services_label = MenuItem::with_id(
@@ -293,7 +464,7 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     // `services_label`'s in-place updates.
     let hub_stop = MenuItem::with_id(
         app,
-        "hub_stop",
+        MENU_ID_HUB_STOP,
         "Stop background hub",
         false, // disabled until poller detects running hub
         None::<&str>,
@@ -317,12 +488,13 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     )?;
     let about = MenuItem::with_id(app, "about", "About VibeCoded Tools", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, MENU_ID_QUIT, "Quit", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
         &[
             &open_item,
+            &activity_item,
             &services_label,
             &hub_label,
             &hub_stop,
@@ -338,29 +510,31 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     // Without an explicit icon the Windows tray shows its slot (and the
     // tooltip) over an EMPTY square: `TrayIconBuilder` does not fall back to
     // the window icon by itself. See `tray_icon_image`.
+    let icon = tray_icon_image(app.default_window_icon());
+    let attention = update_attention(&cached);
+    app.manage(TrayActivityState::<R> {
+        menu_item: activity_item.clone(),
+        base_icon: (icon.rgba().to_vec(), icon.width(), icon.height()),
+        attention: Mutex::new(attention),
+        shown: Mutex::new(TrayShown {
+            dot: TrayDot::None,
+            tooltip: IDLE_TOOLTIP.to_string(),
+            menu_label: activity_menu_label(&idle),
+        }),
+    });
     let refresh = TrayRefresh::default();
     let refresh_after_stop = refresh.clone();
     let refresh_on_icon = refresh.clone();
-    let _tray = TrayIconBuilder::with_id("vct-tray")
-        .icon(tray_icon_image(app.default_window_icon()))
-        .tooltip("VibeCoded Tools Launcher")
+    let _tray = TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon)
+        .tooltip(IDLE_TOOLTIP)
         .menu(&menu)
         .show_menu_on_left_click(TRAY_MENU_ON_LEFT_CLICK)
-        .on_menu_event(move |app, event| match event.id.as_ref() {
-            "open" => {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    // v0.2.91 WP-F2: the minimize→tray path hides an
-                    // ALREADY-minimized window; it calls `unminimize()` right
-                    // after `hide()` so this restore lands un-minimized. Kept
-                    // here too as insurance for any path that hid the window
-                    // while minimized without that pairing.
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
-            }
-            "quit" => crate::quit_dialog::confirm_and_quit(app),
-            "hub_stop" => {
+        .on_menu_event(move |app, event| match menu_action(event.id.as_ref()) {
+            MenuAction::OpenLauncher => show_main_window(app),
+            MenuAction::OpenActivityPanel => crate::activity_panel::open_from_menu(app),
+            MenuAction::Quit => crate::quit_dialog::confirm_and_quit(app),
+            MenuAction::StopHub => {
                 // v0.2.21 Step 13: ask the detached vct-hub to stop.
                 // Spawn on a blocking task because `hub_status::stop()`
                 // synchronously waits up to
@@ -396,8 +570,8 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             }
             // v0.2.100 (WP-08): check_updates / about / project_<id> — one
             // event, one GUI listener (see TRAY_ACTION_EVENT).
-            other => {
-                if let Some(action) = tray_action_for_menu_id(other) {
+            MenuAction::Other(id) => {
+                if let Some(action) = tray_action_for_menu_id(id) {
                     show_main_and_emit(app, &action);
                 }
             }
@@ -408,24 +582,25 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             }
             // v0.2.91 WP-F1: the closure only ACTS; the decision is the pure
             // `tray_click_action` above (unit-tested matrix). Every non-Click
-            // event (Enter / Move / Leave / DoubleClick) is a no-op: with
-            // policy A the Click{Left,Up} pair inside a double click already
-            // restores, so handling DoubleClick too would just re-fire.
+            // event (Enter / Move / Leave / DoubleClick) is a no-op: the
+            // Click{Left,Up} pairs inside a double click already toggle the
+            // panel, so handling DoubleClick too would just re-fire.
             let action = match event {
                 TrayIconEvent::Click {
                     button,
                     button_state,
+                    rect,
                     ..
-                } => tray_click_action(button, button_state, TRAY_MENU_ON_LEFT_CLICK),
+                } => {
+                    // Where the icon is, so the panel opens next to it (the
+                    // menu's "Activity" item reuses the last known place).
+                    crate::activity_panel::note_tray_rect(&rect);
+                    tray_click_action(button, button_state, TRAY_MENU_ON_LEFT_CLICK)
+                }
                 _ => TrayClickAction::None,
             };
-            if action == TrayClickAction::Restore {
-                let app = tray.app_handle();
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+            if action == TrayClickAction::ToggleActivityPanel {
+                crate::activity_panel::toggle_from_tray_click(tray.app_handle());
             }
         })
         .build(app)?;
@@ -437,9 +612,15 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     // services-status background task. Both writers target distinct
     // MenuItems, so there's no contention.
     let updates_for_listener = updates.clone();
+    let app_for_listener = app.clone();
     app.listen("vct-launcher-update-available", move |evt| {
         if let Ok(status) = serde_json::from_str::<UpdateStatus>(evt.payload()) {
             let _ = updates_for_listener.set_text(format_update_label(&status));
+            // The same signal drives the amber dot on the icon.
+            if let Some(state) = app_for_listener.try_state::<TrayActivityState<R>>() {
+                *lock_or_recover(&state.attention) = update_attention(&status);
+            }
+            crate::activity_panel::refresh();
         }
     });
 
@@ -722,6 +903,7 @@ mod tests {
     fn tray_handled_and_unknown_ids_emit_nothing() {
         for id in [
             "open",
+            "activity",
             "quit",
             "hub_stop",
             "services_status",
@@ -1035,34 +1217,38 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // v0.2.91 WP-F1 — tray click policy matrix (decision #1, Option A).
+    // Tray click policy matrix (v0.2.91 WP-F1; the left click now opens
+    // the activity panel instead of restoring the window).
     //
-    // Pre-fix the closure matched `TrayIconEvent::Click { .. }`, i.e. every
-    // button in both states, so this whole block fails: Left+Down, Right+Up
-    // and Right+Down all restored the window, and the menu-on-left builder
-    // flag meant one physical left click did BOTH.
+    // Pre-v0.2.91 the closure matched `TrayIconEvent::Click { .. }`, i.e.
+    // every button in both states, so this whole block fails: Left+Down,
+    // Right+Up and Right+Down all acted, and the menu-on-left builder flag
+    // meant one physical left click did BOTH.
     // -----------------------------------------------------------------
 
-    /// The shipped policy is A: the menu is a RIGHT-click surface.
+    /// The menu is a RIGHT-click surface; the left click is the icon's.
     #[test]
-    fn tray_menu_is_not_on_left_click_under_policy_a() {
+    fn tray_menu_is_not_on_left_click() {
         assert!(
             !TRAY_MENU_ON_LEFT_CLICK,
-            "policy A (user decision #1): left click restores the window, \
-             right click opens the menu",
+            "left click opens the activity panel, right click opens the menu",
         );
     }
 
+    /// Owner decision 2026-12-22 (option B): the left click opens the
+    /// activity panel. `Restore` — the action it replaced — is gone from
+    /// the enum, so this cannot silently go back to restoring the window.
     #[test]
-    fn left_up_restores_under_policy_a() {
+    fn left_up_toggles_the_activity_panel() {
         assert_eq!(
             tray_click_action(MouseButton::Left, MouseButtonState::Up, false),
-            TrayClickAction::Restore,
+            TrayClickAction::ToggleActivityPanel,
         );
     }
 
     /// The double-fire killer: `Down` is the first half of the same physical
-    /// click that later emits `Up`. Acting on both restored twice.
+    /// click that later emits `Up`. Acting on both would open the panel and
+    /// close it again.
     #[test]
     fn left_down_never_acts() {
         assert_eq!(
@@ -1122,15 +1308,15 @@ mod tests {
     }
 
     /// Leave-alone leg: if the menu is ever put back on left click, the icon
-    /// event must NOT also restore — that combination is the original bug.
+    /// event must NOT also act — that combination is the original bug.
     #[test]
-    fn menu_on_left_disables_icon_restore_entirely() {
+    fn menu_on_left_disables_the_icon_action_entirely() {
         for state in [MouseButtonState::Down, MouseButtonState::Up] {
             for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
                 assert_eq!(
                     tray_click_action(button, state, true),
                     TrayClickAction::None,
-                    "menu_on_left=true must never restore from an icon event \
+                    "menu_on_left=true must never act from an icon event \
                      (button={button:?}, state={state:?})",
                 );
             }
@@ -1138,10 +1324,10 @@ mod tests {
     }
 
     /// One physical left click emits exactly one Down and one Up. Under the
-    /// shipped constant that must produce exactly ONE restore.
+    /// shipped constant that must toggle the panel exactly ONCE.
     #[test]
-    fn one_physical_left_click_restores_exactly_once() {
-        let restores = [
+    fn one_physical_left_click_toggles_the_panel_exactly_once() {
+        let toggles = [
             tray_click_action(
                 MouseButton::Left,
                 MouseButtonState::Down,
@@ -1154,8 +1340,72 @@ mod tests {
             ),
         ]
         .into_iter()
-        .filter(|a| *a == TrayClickAction::Restore)
+        .filter(|a| *a == TrayClickAction::ToggleActivityPanel)
         .count();
-        assert_eq!(restores, 1, "a single left click must restore exactly once");
+        assert_eq!(toggles, 1, "a single left click must toggle exactly once");
+    }
+
+    // -----------------------------------------------------------------
+    // The amber dot's source.
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn a_waiting_update_asks_for_attention() {
+        assert_eq!(update_attention(&upd(true, 3)), Some("update available"));
+    }
+
+    /// Leave-alone legs: no update, a zero count, and a check that could
+    /// not complete (we do not know that an update is waiting) draw no dot.
+    #[test]
+    fn no_known_update_draws_no_amber_dot() {
+        assert_eq!(update_attention(&upd(false, 0)), None);
+        assert_eq!(update_attention(&upd(true, 0)), None);
+        assert_eq!(update_attention(&upd_unknown()), None);
+        let mut stale = upd(true, 7);
+        stale.remote_check = vct_launcher_core::check_state::CheckState::unknown("offline");
+        assert_eq!(update_attention(&stale), None);
+    }
+
+    /// The menu must offer the panel: on Linux the tray icon reports no
+    /// clicks, so the item is the only way to it.
+    #[test]
+    fn the_activity_menu_item_opens_the_panel() {
+        assert_eq!(menu_action(MENU_ID_ACTIVITY), MenuAction::OpenActivityPanel);
+        // Not the launcher window, and not confused with its neighbours.
+        assert_eq!(menu_action(MENU_ID_OPEN), MenuAction::OpenLauncher);
+        assert_eq!(menu_action(MENU_ID_QUIT), MenuAction::Quit);
+        assert_eq!(menu_action(MENU_ID_HUB_STOP), MenuAction::StopHub);
+    }
+
+    /// Leave-alone leg: an id the tray does not act on itself is handed on
+    /// unchanged (the GUI-forwarded ones) and never opens the panel.
+    #[test]
+    fn other_menu_ids_are_not_tray_actions() {
+        for id in [
+            "check_updates",
+            "about",
+            "project_p-1",
+            "Activity",
+            "",
+            "services_status",
+        ] {
+            assert_eq!(menu_action(id), MenuAction::Other(id), "{id:?}");
+        }
+    }
+
+    /// The menu is built with the activity item, under the id the decision
+    /// knows. Only the code BEFORE the test module is searched, so this
+    /// cannot match its own text.
+    #[test]
+    fn the_menu_is_built_with_the_activity_item() {
+        let src = include_str!("tray.rs");
+        let code = &src[..src.find("#[cfg(test)]").expect("the test module")];
+        let item = code
+            .find("let activity_item = MenuItem::with_id(")
+            .expect("the activity item is created");
+        assert!(code[item..item + 200].contains("MENU_ID_ACTIVITY,"));
+        let menu = code.find("Menu::with_items(").expect("the menu is built");
+        let end = menu + code[menu..].find(")?;").expect("end of the menu");
+        assert!(code[menu..end].contains("&activity_item,"));
     }
 }

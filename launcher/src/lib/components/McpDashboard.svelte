@@ -244,7 +244,7 @@
                          entry (a one-way loss: ON is refused because registration
                          was retired), so the switch renders INERT (disabled, no
                          onchange) and the note names the channel that works: the
-                         per-project Permissions toggle (disabledMcpServers). -->
+                         per-project MCP servers toggle (disabledMcpServers). -->
                     <div class="legacy-mcp-wrap">
                       <label class="toggle-switch"
                         title="Global on/off is not available for this legacy entry">
@@ -252,7 +252,7 @@
                           data-testid={`mcp-legacy-switch-${server.id}`} />
                         <span class="toggle-slider"></span>
                       </label>
-                      <span class="legacy-mcp-note">Per-project toggle only — each project's Permissions tab</span>
+                      <span class="legacy-mcp-note">Per-project toggle only — each project's MCP servers tab</span>
                     </div>
                   {/if}
                 </div>

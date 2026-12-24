@@ -755,6 +755,146 @@ impl Db {
     }
 }
 
+/// The latest "files n / N" report of a DETACHED walk, as the hub stored it
+/// (`code_graph_builds.progress_json`, migration 056).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DetachedWalkProgress {
+    /// The driver pid the report came from (the pid the row was registered with).
+    pub pid: i64,
+    /// Files finished so far.
+    pub seen: u64,
+    /// Files the walk dispatched — the analyzer's own total, always > 0.
+    pub total: u64,
+    /// What the analyzer was doing ("Analyzing src/foo.py").
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// A stage that is not a file ("cross-references").
+    #[serde(default)]
+    pub phase: Option<String>,
+    /// When the hub stored it (epoch ms).
+    pub at: i64,
+}
+
+/// Cap on the stored `detail` (one display line).
+pub const PROGRESS_DETAIL_MAX_CHARS: usize = 200;
+
+/// PURE: is a stored report about the walk the row describes NOW? Only a
+/// running row with the same pid, and a report stored after that walk
+/// started. Everything else (a terminal row, a launcher-run build, a later
+/// walk's row still carrying an older walk's report) reads as "no report".
+pub fn progress_describes_row(
+    progress: &DetachedWalkProgress,
+    row_status: &str,
+    row_pid: Option<i64>,
+    row_started_at: Option<i64>,
+) -> bool {
+    row_status == status::RUNNING
+        && progress.total > 0
+        && row_pid == Some(progress.pid)
+        && row_started_at.is_none_or(|started| progress.at >= started)
+}
+
+impl Db {
+    /// Store a detached walk's "files n / N" report on ITS running row
+    /// (`project_id` + `status = 'running'` + `pid`), and `seen` in
+    /// `files_analyzed`. Returns whether a row took it: a report whose pid
+    /// no longer matches the running row (the walk finished, or another walk
+    /// superseded it) changes nothing — the same guard as the terminal
+    /// report. `total == 0` is refused: a report without a real total is not
+    /// stored.
+    pub fn record_detached_code_graph_build_progress(
+        &self,
+        project_id: &str,
+        pid: u32,
+        seen: u64,
+        total: u64,
+        detail: Option<&str>,
+        phase: Option<&str>,
+    ) -> Result<bool, String> {
+        if total == 0 {
+            return Err("a code-graph progress report needs a total > 0".to_string());
+        }
+        let clean = |s: Option<&str>| {
+            s.map(str::trim).filter(|t| !t.is_empty()).map(|t| {
+                t.chars()
+                    .take(PROGRESS_DETAIL_MAX_CHARS)
+                    .collect::<String>()
+            })
+        };
+        let seen = seen.min(total);
+        let progress = DetachedWalkProgress {
+            pid: pid as i64,
+            seen,
+            total,
+            detail: clean(detail),
+            phase: clean(phase),
+            at: chrono::Utc::now().timestamp_millis(),
+        };
+        let json = serde_json::to_string(&progress)
+            .map_err(|e| format!("encode code-graph progress: {}", e))?;
+        let guard = self.lock();
+        let affected = guard
+            .execute(
+                "UPDATE code_graph_builds
+                    SET files_analyzed = ?1,
+                        progress_json  = ?2
+                  WHERE project_id = ?3 AND status = 'running' AND pid = ?4",
+                params![
+                    u32::try_from(seen).unwrap_or(u32::MAX),
+                    json,
+                    project_id,
+                    pid as i64
+                ],
+            )
+            .map_err(|e| format!("record detached code_graph_build progress: {}", e))?;
+        Ok(affected > 0)
+    }
+
+    /// The live report of the detached walk `project_id`'s row describes
+    /// right now, or `None` (see [`progress_describes_row`]; an unparseable
+    /// stored value is `None` too).
+    pub fn detached_code_graph_build_progress(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<DetachedWalkProgress>, String> {
+        type Stored = (String, Option<i64>, Option<i64>, Option<String>);
+        let guard = self.lock();
+        let stored: Option<Stored> = guard
+            .query_row(
+                "SELECT status, pid, started_at, progress_json FROM code_graph_builds
+                 WHERE project_id = ?1",
+                params![project_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| format!("read code_graph_build progress: {}", e))?;
+        let Some((row_status, row_pid, started_at, Some(json))) = stored else {
+            return Ok(None);
+        };
+        Ok(serde_json::from_str::<DetachedWalkProgress>(&json)
+            .ok()
+            .filter(|p| progress_describes_row(p, &row_status, row_pid, started_at)))
+    }
+
+    /// Project ids whose row is a RUNNING DETACHED walk (`pid IS NOT NULL`) —
+    /// what the launcher's detached-walk watcher follows.
+    pub fn list_running_detached_code_graph_builds(&self) -> Result<Vec<String>, String> {
+        let guard = self.lock();
+        let mut stmt = guard
+            .prepare(
+                "SELECT project_id FROM code_graph_builds
+                 WHERE status = 'running' AND pid IS NOT NULL
+                 ORDER BY project_id",
+            )
+            .map_err(|e| format!("list running detached code_graph_builds: {}", e))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("list running detached code_graph_builds: {}", e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("list running detached code_graph_builds: {}", e))
+    }
+}
+
 fn row_to_build(row: &rusqlite::Row<'_>) -> rusqlite::Result<CodeGraphBuildRow> {
     let langs_json: Option<String> = row.get(6)?;
     let languages: Option<Vec<String>> = langs_json
@@ -803,6 +943,203 @@ mod tests {
         db.insert_project(&id, "Test", &folder, ProjectHost::Base, &slug)
             .unwrap();
         (db, id)
+    }
+
+    // ─── detached-walk progress (migration 056) ──────────────────────────
+
+    #[test]
+    fn a_progress_report_lands_on_the_walks_own_running_row() {
+        let (db, id) = fresh_db_with_project();
+        assert!(db
+            .register_running_code_graph_build(&id, 4242, |_| false)
+            .unwrap());
+        assert_eq!(db.detached_code_graph_build_progress(&id).unwrap(), None);
+
+        assert!(db
+            .record_detached_code_graph_build_progress(
+                &id,
+                4242,
+                1120,
+                3310,
+                Some("  Analyzing a/b.py "),
+                None
+            )
+            .unwrap());
+        let p = db
+            .detached_code_graph_build_progress(&id)
+            .unwrap()
+            .expect("a live report");
+        assert_eq!((p.pid, p.seen, p.total), (4242, 1120, 3310));
+        assert_eq!(p.detail.as_deref(), Some("Analyzing a/b.py"));
+        assert_eq!(p.phase, None);
+        // The existing column the GUI already reads follows the counter.
+        let row = db.get_code_graph_build(&id).unwrap().unwrap();
+        assert_eq!(row.files_analyzed, 1120);
+        assert_eq!(row.status, status::RUNNING);
+        assert_eq!(
+            db.list_running_detached_code_graph_builds().unwrap(),
+            vec![id.clone()]
+        );
+    }
+
+    #[test]
+    fn a_report_from_another_pid_or_for_a_finished_walk_changes_nothing() {
+        let (db, id) = fresh_db_with_project();
+        db.register_running_code_graph_build(&id, 4242, |_| false)
+            .unwrap();
+        // Another driver's pid: refused, the row is untouched.
+        assert!(!db
+            .record_detached_code_graph_build_progress(&id, 9999, 5, 10, None, None)
+            .unwrap());
+        assert_eq!(
+            db.get_code_graph_build(&id)
+                .unwrap()
+                .unwrap()
+                .files_analyzed,
+            0
+        );
+        // No total: refused loudly, never stored.
+        assert!(db
+            .record_detached_code_graph_build_progress(&id, 4242, 5, 0, None, None)
+            .is_err());
+
+        db.record_detached_code_graph_build_progress(&id, 4242, 5, 10, None, None)
+            .unwrap();
+        assert!(db
+            .finalize_detached_code_graph_build(
+                &id,
+                4242,
+                status::SUCCESS,
+                10,
+                None,
+                None,
+                None,
+                None
+            )
+            .unwrap());
+        // A late report after the terminal write: no row takes it, and the
+        // stored one is no longer shown (the row is not running).
+        assert!(!db
+            .record_detached_code_graph_build_progress(&id, 4242, 9, 10, None, None)
+            .unwrap());
+        assert_eq!(db.detached_code_graph_build_progress(&id).unwrap(), None);
+        assert_eq!(
+            db.get_code_graph_build(&id)
+                .unwrap()
+                .unwrap()
+                .files_analyzed,
+            10
+        );
+        assert!(db
+            .list_running_detached_code_graph_builds()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn an_older_walks_report_is_never_shown_for_a_later_walk() {
+        let (db, id) = fresh_db_with_project();
+        db.register_running_code_graph_build(&id, 4242, |_| false)
+            .unwrap();
+        db.record_detached_code_graph_build_progress(&id, 4242, 5, 10, None, None)
+            .unwrap();
+        // A new walk registers on the same row (the old driver is dead); no
+        // writer cleared the column, the reader must not trust it.
+        assert!(db
+            .register_running_code_graph_build(&id, 5151, |_| false)
+            .unwrap());
+        assert_eq!(db.detached_code_graph_build_progress(&id).unwrap(), None);
+        // A launcher-run build's row (pid NULL) never shows a report either.
+        db.upsert_code_graph_build(
+            &id,
+            status::RUNNING,
+            Some(1),
+            None,
+            None,
+            0,
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(db.detached_code_graph_build_progress(&id).unwrap(), None);
+        assert!(db
+            .list_running_detached_code_graph_builds()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn progress_describes_row_is_strict() {
+        let p = DetachedWalkProgress {
+            pid: 7,
+            seen: 1,
+            total: 2,
+            detail: None,
+            phase: None,
+            at: 1_000,
+        };
+        assert!(progress_describes_row(
+            &p,
+            status::RUNNING,
+            Some(7),
+            Some(900)
+        ));
+        assert!(progress_describes_row(&p, status::RUNNING, Some(7), None));
+        assert!(!progress_describes_row(
+            &p,
+            status::RUNNING,
+            Some(8),
+            Some(900)
+        ));
+        assert!(!progress_describes_row(
+            &p,
+            status::RUNNING,
+            None,
+            Some(900)
+        ));
+        assert!(!progress_describes_row(
+            &p,
+            status::SUCCESS,
+            Some(7),
+            Some(900)
+        ));
+        // Stored before this walk started: an older walk's report.
+        assert!(!progress_describes_row(
+            &p,
+            status::RUNNING,
+            Some(7),
+            Some(1_001)
+        ));
+        let no_total = DetachedWalkProgress { total: 0, ..p };
+        assert!(!progress_describes_row(
+            &no_total,
+            status::RUNNING,
+            Some(7),
+            None
+        ));
+    }
+
+    #[test]
+    fn a_long_detail_is_cut_and_seen_never_passes_the_total() {
+        let (db, id) = fresh_db_with_project();
+        db.register_running_code_graph_build(&id, 1, |_| false)
+            .unwrap();
+        let long = "x".repeat(1000);
+        db.record_detached_code_graph_build_progress(
+            &id,
+            1,
+            99,
+            10,
+            Some(&long),
+            Some("cross-references"),
+        )
+        .unwrap();
+        let p = db.detached_code_graph_build_progress(&id).unwrap().unwrap();
+        assert_eq!((p.seen, p.total), (10, 10));
+        assert_eq!(p.detail.unwrap().chars().count(), PROGRESS_DETAIL_MAX_CHARS);
+        assert_eq!(p.phase.as_deref(), Some("cross-references"));
     }
 
     #[test]

@@ -72,7 +72,7 @@ The audit log (`db.audit("secret_set", …)`) records `{key, scope, sensitive}` 
 
 **Add or set a secret value:**
 - The Secrets tab itself does **not** have an inline editor for values. Click the green **"Open secrets panel"** button at the top right, or click **"Set value"** on any row. Both dispatch a `vct-open-secrets` event that opens the dedicated SecretsPanel modal.
-- In the panel: pick the scope (`per-project` / `shared` / `global`), pick the module, type the key (e.g. `GITHUB_TOKEN`), paste the value, click Save.
+- In the panel: **This project** holds the keys of the project selected in the top bar, **All projects** the `shared` and `global` ones (the add form asks which of the two). Pick the module, type the key (e.g. `GITHUB_TOKEN`), paste the value, click Save.
 - Under the hood that calls `set_secret_v2(project_id, module_id, scope, key, value, validation_regex?, sensitive)`. If a `validation_regex` is set in the module manifest, the value is checked against it before being written to the keychain.
 - The value lands in the OS keychain at `vct.{scope}.{module_id}` (username = the key). The Secrets tab then re-renders showing `set`.
 
@@ -548,7 +548,7 @@ blocks the action. Other events (`PostToolUse`, `Notification`,
 
 ---
 
-### KG bindings tab (top half of "KG / Codegraph bindings")
+### KG bindings (the "Knowledge and code graph" section, Advanced settings on)
 
 #### What this tab is for
 
@@ -656,7 +656,7 @@ button that reports the verdict (v0.2.102).
 
 ---
 
-### Codegraph bindings tab (bottom half of "KG / Codegraph bindings")
+### Codegraph bindings (the "Knowledge and code graph" section, Advanced settings on)
 
 #### What this tab is for
 

@@ -54,6 +54,7 @@ SURFACE_FILES = {
     "sidebar": LAUNCHER_SRC / "lib" / "nav-items.ts",
     "preferences": LAUNCHER_SRC / "routes" / "preferences" / "+page.svelte",
     "panel": LAUNCHER_SRC / "lib" / "components" / "SecretsPanel.svelte",
+    "secret_labels": LAUNCHER_SRC / "lib" / "secrets-view.ts",
 }
 
 ARROW = "→"
@@ -231,8 +232,8 @@ class LauncherSurfaceLabelTests(unittest.TestCase):
         self.assertEqual(match.group(1), "Secrets")
 
     def test_the_shared_tab_a_shared_key_is_added_to_exists(self) -> None:
-        panel = SURFACE_FILES["panel"].read_text(encoding="utf-8")
-        self.assertIn("Shared (this user)", panel)
+        labels = SURFACE_FILES["secret_labels"].read_text(encoding="utf-8")
+        self.assertIn("label: 'Shared (this user)'", labels)
 
     def test_preferences_page_carries_a_secrets_section(self) -> None:
         prefs = SURFACE_FILES["preferences"].read_text(encoding="utf-8")

@@ -51,6 +51,12 @@
   import KgEmbedStatus from '$lib/preferences/KgEmbedStatus.svelte';
   import OllamaIdleUnload from '$lib/preferences/OllamaIdleUnload.svelte';
   import LocalSummaryModel from '$lib/preferences/LocalSummaryModel.svelte';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import {
+    foldMigration,
+    type MigratePhaseEvent,
+    type MigrationView,
+  } from '$lib/preferences/volume-migration-progress';
   import OwedWorkQueue from '$lib/preferences/OwedWorkQueue.svelte';
   // Machine-global Artifact-tool switch. Own component (this page is already
   // ~4k lines) and, unlike everything else here, it edits CLAUDE CODE's own
@@ -71,6 +77,7 @@
   import ProviderKeys from '$lib/preferences/ProviderKeys.svelte';
   import WeaviateUntracked from '$lib/preferences/WeaviateUntracked.svelte';
   import RetrievalTuningPanel from '$lib/components/RetrievalTuningPanel.svelte';
+  import CodeGraphFloors from '$lib/preferences/CodeGraphFloors.svelte';
   import StorageSettingsCard from '$lib/components/StorageSettingsCard.svelte';
   import GlobalModuleTogglesPanel from '$lib/components/GlobalModuleTogglesPanel.svelte';
   import CoreModuleSettingsPanel from '$lib/components/CoreModuleSettingsPanel.svelte';
@@ -164,7 +171,7 @@
     {
       key: 'tray_start_minimized',
       label: 'Start launcher hidden in the tray',
-      hint: 'The window is not shown at startup; left-click the tray icon to open it.',
+      hint: 'The window is not shown at startup; click the tray icon and choose Open Launcher to open it.',
       consumer: 'APP_STATE_START_MINIMIZED',
     },
   ];
@@ -1017,6 +1024,8 @@
   // the .claude/env override. Default = enabled.
   let rlLocalLoggingDisabled = $state(false);
   let rlLocalLoggingSaving = $state(false);
+  // The project the flag above was read for: the box is off until it is the selected one.
+  let rlLocalReadFor = $state<string | null>(null);
 
   // ── GLOBAL RL telemetry opt-outs (v0.2.73 Concern-A/C) ───────────
   // Two machine-GLOBAL master toggles stored in launcher.db app_state and
@@ -1046,12 +1055,14 @@
     if (!projectId) return;
     try {
       const v = await PREF_LOADERS.rlLocal.load({ projectId });
+      if ($selectedProject?.id !== projectId) return; // another project was selected meanwhile
       // Truthy → disabled. Anything else → enabled (the default).
       rlLocalLoggingDisabled =
         v !== null && v !== undefined &&
         ['true', '1', 'yes', 'on'].includes((v || '').toLowerCase());
+      rlLocalReadFor = projectId;
     } catch (e) {
-      // Soft-fail: leave the toggle in its default rendered state.
+      // Soft-fail: the box stays off rather than showing another project's value.
       console.debug('loadRlLocalState failed', e);
     }
   }
@@ -1072,6 +1083,7 @@
       toast.error('Pick a project first');
       return;
     }
+    const projectName = $selectedProject?.name;
     rlLocalLoggingSaving = true;
     const next = !rlLocalLoggingDisabled;
     try {
@@ -1082,11 +1094,11 @@
         key: RL_LOCAL_OFF_KEY,
         value,
       });
-      rlLocalLoggingDisabled = next;
+      if ($selectedProject?.id === projectId) rlLocalLoggingDisabled = next;
       toast.success(
         next
-          ? 'Local retrieval data collection paused for this project'
-          : 'Local retrieval data collection enabled for this project',
+          ? `Local retrieval data collection paused for ${projectName}`
+          : `Local retrieval data collection enabled for ${projectName}`,
       );
     } catch (e) {
       toast.error(e);
@@ -2229,18 +2241,6 @@
     insufficient_free_space: boolean;
     warnings: string[];
   }
-  interface MigratePhaseEvent {
-    phase:
-      | 'stopping_containers'
-      | { copying_volume: { volume_role: string; index: number; total: number } }
-      | 'writing_override'
-      | 'starting_containers'
-      | 'waiting_for_health'
-      | 'removing_legacy_volumes'
-      | 'done'
-      | { rolling_back: { reason: string } };
-    message: string;
-  }
   let volumesConfig = $state<VolumesConfig | null>(null);
   let volumesLoading = $state(false);
   let volumesError = $state<string | null>(null);
@@ -2248,8 +2248,9 @@
   let migratePath = $state('');
   let migrationPlan = $state<MigrationPlan | null>(null);
   let migrationError = $state<string | null>(null);
-  let migrationPhaseLabel = $state<string | null>(null);
-  let migrationCopyProgress = $state<{ index: number; total: number } | null>(null);
+  // The running migration as two progress lines (step, where a copy is
+  // writing) plus, inside a volume's copy, the bytes of its measured size.
+  let migrationView = $state<MigrationView | null>(null);
 
   async function refreshVolumes() {
     volumesLoading = true;
@@ -2286,8 +2287,7 @@
     }
     migratingVolumes = true;
     migrationError = null;
-    migrationPhaseLabel = 'Starting…';
-    migrationCopyProgress = null;
+    migrationView = null;
 
     // Subscribe to phase events for the duration of this call. listen()
     // is dynamically imported so the import doesn't pollute the top-
@@ -2296,16 +2296,7 @@
     const unlisten = await listen<MigratePhaseEvent>(
       'volumes://migrate-progress',
       (ev) => {
-        const { phase, message } = ev.payload;
-        migrationPhaseLabel = message;
-        if (typeof phase === 'object' && 'copying_volume' in phase) {
-          migrationCopyProgress = {
-            index: phase.copying_volume.index,
-            total: phase.copying_volume.total,
-          };
-        } else {
-          migrationCopyProgress = null;
-        }
+        migrationView = foldMigration(migrationView, ev.payload, Date.now());
       }
     );
 
@@ -2322,8 +2313,7 @@
     } finally {
       unlisten();
       migratingVolumes = false;
-      migrationPhaseLabel = null;
-      migrationCopyProgress = null;
+      migrationView = null;
     }
   }
 
@@ -3100,19 +3090,16 @@
           </div>
         </section>
         {:else if id === 'retrieval'}
-        <!-- v0.2.22 Item #13 (2026-05-20): global retrieval tuning. Five
-             env-tunable thresholds (codegraph injection floor + four KG
-             tier cutoffs). Stored in <vct_root_dir>/retrieval-tuning.toml
-             and read by the hub's /config resolver so headless consumers
-             (hooks, MCPs, scripts) see the same values shown here. -->
+        <!-- v0.2.22 Item #13 (2026-05-20), wired in v0.2.114: the four KG
+             score tiers (projected to every project's env on save), then
+             the code graph search floors. -->
         <section class="pr-section">
           <!-- The panel brings its own title and description. -->
           <RetrievalTuningPanel />
+          <CodeGraphFloors />
           <p class="pr-hint">
-            Score-driven retrieval tiers used by the pre-edit context hook and the
-            <code>hybrid_search</code> / <code>semantic_graph_search</code> MCPs.
-            Defaults are calibrated: change them only if you have evidence the
-            floor is too tight or too loose for your corpus.
+            Defaults are calibrated: change the code graph search floors only if
+            you have evidence they are too tight or too loose for your code.
           </p>
         </section>
         {:else if id === 'kg-summaries'}
@@ -3354,7 +3341,7 @@
                 onclick={() => void recheckSummaryBackend()}
                 disabled={summaryRechecking}
               >
-                {summaryRechecking ? 'Rechecking…' : 'Recheck summary backend now'}
+                {summaryRechecking ? 'Rechecking…' : `Recheck summary backend now for ${$selectedProject?.name ?? 'the orchestrator root'}`}
               </button>
               <p class="pr-hint" style="margin-top: 6px;">
                 Clears the summary-backend breaker and regenerates the
@@ -3691,13 +3678,13 @@
             <label class="pr-rl-toggle"
                    title="When ON, the orchestrator records every KG retrieval event in the launcher database (launcher.db) on this machine. Nothing is uploaded. When OFF, sets RL_LOCAL_LOGGING_DISABLED=true in this project's .claude/env and the writer becomes a no-op.">
               <input type="checkbox" checked={!rlLocalLoggingDisabled}
-                disabled={rlLocalLoggingSaving || !$selectedProject}
+                disabled={rlLocalLoggingSaving || !$selectedProject || rlLocalReadFor !== $selectedProject.id}
                 onchange={() => void toggleRlLocalLogging()} />
-              <strong>Collect retrieval data locally</strong>
+              <strong>Collect retrieval data locally: {$selectedProject ? `only for ${$selectedProject.name}` : 'select a project in the top bar'}</strong>
               <small>
                 ON (default): events recorded in the launcher database on this machine.
                 OFF: writes <code>RL_LOCAL_LOGGING_DISABLED=true</code> to
-                <code>.claude/env</code> for this project.
+                <code>.claude/env</code> of {$selectedProject?.name ?? 'the selected project'}.
               </small>
             </label>
           </div>
@@ -4130,10 +4117,20 @@
                     {migratingVolumes ? 'Migrating…' : 'Confirm migration'}
                   </button>
                 </div>
-                {#if migratingVolumes && migrationPhaseLabel}
-                  <p class="pr-hint pr-volumes-phase">
-                    {migrationPhaseLabel}{#if migrationCopyProgress} ({migrationCopyProgress.index}/{migrationCopyProgress.total}){/if}
-                  </p>
+                {#if migratingVolumes}
+                  <div class="pr-volumes-phase" style="margin-top: 10px" data-testid="volume-migration-progress">
+                    {#if migrationView}
+                      <ProgressLines
+                        line1={migrationView.line1}
+                        line2={migrationView.line2}
+                        done={migrationView.done}
+                        total={migrationView.total}
+                        startedAtMs={migrationView.startedAtMs}
+                      />
+                    {:else}
+                      <ProgressLines fallback="Starting the migration" />
+                    {/if}
+                  </div>
                 {/if}
                 {#if migrationError}<p class="pr-error">{migrationError}</p>{/if}
               </div>

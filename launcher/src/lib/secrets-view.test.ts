@@ -3,14 +3,21 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
+  ALL_PROJECTS_SCOPES,
   SECRET_STEPS,
   SECRETS_WIDE_MIN_PX,
+  countKeysFromAll,
+  entryInView,
   filterSecretsByKey,
+  formSaveTarget,
   isSecretStep,
   isWideSecretsLayout,
+  keysFromAllLine,
   labelWithCount,
+  saveTarget,
   secretSectionGroups,
   secretsEscapeTarget,
+  type SecretsView,
 } from './secrets-view';
 
 describe('SECRET_STEPS', () => {
@@ -98,6 +105,100 @@ describe('secretsEscapeTarget (M3)', () => {
     expect(secretsEscapeTarget(false, true, true)).toBe('form');
     expect(secretsEscapeTarget(false, false, true)).toBeNull();
     expect(secretsEscapeTarget(false, true, false)).toBeNull();
+  });
+});
+
+describe('where a key is saved', () => {
+  const shop: SecretsView = { scope: 'project', projectId: 'my-shop' };
+  const travel: SecretsView = { scope: 'project', projectId: 'travel-app' };
+  const none: SecretsView = { scope: 'project', projectId: null };
+  const allFromShop: SecretsView = { scope: 'all', projectId: 'my-shop' };
+  const allNoProject: SecretsView = { scope: 'all', projectId: null };
+  const own = (project_id: string) => ({ scope: 'per_project', project_id });
+  const shared = { scope: 'shared', project_id: '_user_shared_' };
+  const global = { scope: 'global', project_id: '_global_' };
+
+  it.each([
+    ['this project, shared last picked', shop, 'shared', own('my-shop')],
+    ['this project, global last picked', shop, 'global', own('my-shop')],
+    ['this project without a project, shared', none, 'shared', null],
+    ['this project without a project, global', none, 'global', null],
+    ['all projects, shared', allFromShop, 'shared', shared],
+    ['all projects, global', allFromShop, 'global', global],
+    ['all projects, no project, shared', allNoProject, 'shared', shared],
+    ['all projects, no project, global', allNoProject, 'global', global],
+  ] as const)('%s', (_name, view, allScope, expected) => {
+    expect(saveTarget(view, allScope)).toEqual(expected);
+    // A form submitted on the view it was opened on saves to the same place.
+    expect(formSaveTarget({ ...view }, view, allScope)).toEqual(expected);
+  });
+
+  it('a form opened on other keys saves nowhere, for every pair of views', () => {
+    const views = [shop, travel, allFromShop];
+    for (const openedOn of views) {
+      for (const onScreen of views) {
+        if (openedOn === onScreen) continue;
+        for (const allScope of ['shared', 'global'] as const) {
+          expect(formSaveTarget(openedOn, onScreen, allScope)).toBeNull();
+        }
+      }
+    }
+    expect(formSaveTarget(shop, allNoProject, 'shared')).toBeNull();
+    expect(formSaveTarget(allNoProject, travel, 'shared')).toBeNull();
+    expect(formSaveTarget(null, shop, 'shared')).toBeNull();
+  });
+
+  it('only the keys of the view are on it', () => {
+    expect(entryInView({ scope: 'per_project', project_id: 'my-shop' }, shop)).toBe(true);
+    expect(entryInView({ scope: 'per_project', project_id: 'my-shop' }, travel)).toBe(false);
+    expect(entryInView({ scope: 'per_project', project_id: 'my-shop' }, allFromShop)).toBe(false);
+    expect(entryInView({ scope: 'per_project', project_id: '' }, none)).toBe(false);
+    for (const e of [shared, global] as const) {
+      expect(entryInView(e as Parameters<typeof entryInView>[0], shop)).toBe(false);
+      expect(entryInView(e as Parameters<typeof entryInView>[0], allNoProject)).toBe(true);
+    }
+  });
+
+  it('Shared and Global each have one sentence', () => {
+    expect(ALL_PROJECTS_SCOPES.map((s) => s.id)).toEqual(['shared', 'global']);
+    for (const s of ALL_PROJECTS_SCOPES) expect(s.sentence.match(/\./g)).toHaveLength(1);
+  });
+});
+
+describe('the keys a project gets from "All projects"', () => {
+  const row = (over: Partial<Parameters<typeof countKeysFromAll>[0][number]> = {}) => ({
+    scope: 'shared' as const, is_shadowed: false, winning_scope: 'shared' as const, badge: 'set' as const, ...over,
+  });
+
+  it('counts the ones that reach the project', () => {
+    expect(countKeysFromAll([
+      row(),
+      row({ badge: 'file-store' }),
+      row({ scope: 'global', winning_scope: 'global' }),
+      row({ badge: 'not-set' }),
+      row({ badge: 'unset' }),
+      row({ badge: 'shared-opted-out' }),
+      row({ scope: 'per_project', winning_scope: 'per_project' }),
+    ])).toBe(3);
+  });
+
+  it('leaves out a key replaced by one of the same name', () => {
+    expect(countKeysFromAll([row({ is_shadowed: true, winning_scope: 'per_project' })])).toBe(0);
+    expect(countKeysFromAll([
+      row({ is_shadowed: true }),
+      row({ scope: 'global', is_shadowed: true }),
+    ])).toBe(1);
+  });
+
+  it('claims no number when a store could not be read', () => {
+    expect(countKeysFromAll([row(), row({ badge: 'unknown' })])).toBeNull();
+  });
+
+  it('words the line for none, one, many and not known', () => {
+    expect(keysFromAllLine('my-shop', 0)).toBe('my-shop uses no key saved for all projects.');
+    expect(keysFromAllLine('my-shop', 1)).toBe('my-shop also uses 1 key saved for all projects.');
+    expect(keysFromAllLine('my-shop', 3)).toBe('my-shop also uses 3 keys saved for all projects.');
+    expect(keysFromAllLine('my-shop', null)).toBe('my-shop also uses the keys saved for all projects.');
   });
 });
 

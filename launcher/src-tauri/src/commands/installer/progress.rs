@@ -19,6 +19,18 @@ use super::InstallProgress;
 // ---------------------------------------------------------------------------
 
 pub(crate) fn emit_progress(window: &Window, stage: &str, message: &str, percentage: f32) {
+    emit_progress_lines(window, stage, message, None, percentage);
+}
+
+/// [`emit_progress`] with the second line: `message` is the STEP, `detail`
+/// what is happening inside it now (from the step's live output).
+pub(crate) fn emit_progress_lines(
+    window: &Window,
+    stage: &str,
+    message: &str,
+    detail: Option<&str>,
+    percentage: f32,
+) {
     let _ = window.emit(
         "install_progress",
         InstallProgress {
@@ -26,6 +38,7 @@ pub(crate) fn emit_progress(window: &Window, stage: &str, message: &str, percent
             message: message.to_string(),
             percentage,
             error: None,
+            detail: detail.map(str::to_string),
         },
     );
 }
@@ -43,7 +56,34 @@ pub(crate) fn emit_progress(window: &Window, stage: &str, message: &str, percent
 /// Returns an empty string for unrecognized steps — the caller treats
 /// this as "don't surface a sub-progress for this event," keeping the
 /// previous message in place.
+///
+/// Since the two-line progress display, the update reader no longer calls
+/// this: `vct_launcher_core::install_lines::InstallLines` folds the events
+/// and asks [`install_step_known_label`] for the table directly. This
+/// one-message form stays for the tests that pin the table through it.
+#[cfg(test)]
 pub(crate) fn installer_step_to_user_label(step: &str, detail: &str) -> String {
+    match install_step_known_label(step) {
+        Some(label) => label.to_string(),
+        None => {
+            // Unknown step: if the detail is short and human-readable
+            // (sub-200 chars), surface it directly rather than dropping
+            // the event. install.py uses fairly user-friendly detail
+            // strings already.
+            if !detail.is_empty() && detail.len() < 200 {
+                detail.to_string()
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
+/// The launcher's own wording for an install.py step it knows, `None` for
+/// any other step tag. The table behind [`installer_step_to_user_label`];
+/// the two-line fold (`vct_launcher_core::install_lines`) asks it directly,
+/// because there an unknown step's detail is line 2, not the step's name.
+pub(crate) fn install_step_known_label(step: &str) -> Option<&'static str> {
     // Step prefix is the part before the slash. Sub-tag (letter) is
     // appended if present, e.g. step="7c/10" → prefix="7", sub="c".
     let prefix = step.split('/').next().unwrap_or("");
@@ -56,38 +96,28 @@ pub(crate) fn installer_step_to_user_label(step: &str, detail: &str) -> String {
         (&prefix[..split_at], &prefix[split_at..])
     };
 
-    match (numeric, suffix) {
-        ("3", "") => "Creating Python virtual environment…".to_string(),
-        ("4", "") => "Installing Python dependencies…".to_string(),
-        ("4", "b") => "Installing Weaviate MCP package…".to_string(),
-        ("5", "") => "Starting containers (Weaviate, local model server)…".to_string(),
-        ("6", "") => "Waiting for the local model server to be ready…".to_string(),
-        ("7", "") => "Placing embedding models for the local model server…".to_string(),
-        ("7", "b") => "Configuring the local model server (this can take a minute)…".to_string(),
+    Some(match (numeric, suffix) {
+        ("3", "") => "Creating Python virtual environment…",
+        ("4", "") => "Installing Python dependencies…",
+        ("4", "b") => "Installing Weaviate MCP package…",
+        ("5", "") => "Starting containers (Weaviate, local model server)…",
+        ("6", "") => "Waiting for the local model server to be ready…",
+        ("7", "") => "Placing embedding models for the local model server…",
+        ("7", "b") => "Configuring the local model server (this can take a minute)…",
         // v0.2.101: the KG seed is DETACHED — install.py only enqueues it
         // and returns within seconds, and the owed work surfaces through
         // the deferral ledger rows this step emits (kg_sync_*_pending),
         // whose remedy names the background seed log. The label says the
         // seed continues in the background; a duration promise would
         // describe the pre-detach block this step no longer performs.
-        ("7", "c") => "Seeding Weaviate KG (continues in the background)…".to_string(),
-        ("7", "d") => "Running schema migrations…".to_string(),
-        ("7", "e") => "Self-healing KG bindings…".to_string(),
-        ("8", "") => "Deploying vct-hub binary…".to_string(),
-        ("9", "") => "Writing .env file…".to_string(),
-        ("10", "") => "Verifying installation…".to_string(),
-        _ => {
-            // Unknown step: if the detail is short and human-readable
-            // (sub-200 chars), surface it directly rather than dropping
-            // the event. install.py uses fairly user-friendly detail
-            // strings already.
-            if !detail.is_empty() && detail.len() < 200 {
-                detail.to_string()
-            } else {
-                String::new()
-            }
-        }
-    }
+        ("7", "c") => "Seeding Weaviate KG (continues in the background)…",
+        ("7", "d") => "Running schema migrations…",
+        ("7", "e") => "Self-healing KG bindings…",
+        ("8", "") => "Deploying vct-hub binary…",
+        ("9", "") => "Writing .env file…",
+        ("10", "") => "Verifying installation…",
+        _ => return None,
+    })
 }
 
 /// Append one event to `state/logs/install.jsonl` from the launcher

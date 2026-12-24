@@ -75,6 +75,10 @@ pub fn router() -> Router<LauncherDbHandle> {
             "/projects/{project_id}/codegraph-builds/terminal",
             post(report_codegraph_build_terminal),
         )
+        .route(
+            "/projects/{project_id}/codegraph-builds/progress",
+            post(report_codegraph_build_progress),
+        )
         .route("/projects/by-slug/{slug}", get(get_project_by_slug_route))
         .route("/projects/by-path", get(get_project_by_path_route))
 }
@@ -353,11 +357,16 @@ async fn get_project_by_slug_route(
 
 #[derive(Debug, Deserialize)]
 struct RegisterCodegraphBuildReq {
-    /// OS pid of the DETACHED analyzer driver (must be > 0). This is the
-    /// wrapper/driver pid (`codegraph_resync.py --run-resync`), NOT the
-    /// analyzer child — the driver is what outlives the launcher. On a
-    /// terminal report it is the row-match guard: only a still-`running`
-    /// row carrying exactly this pid finalizes.
+    /// OS pid of the DETACHED analyzer driver (must be > 0): the driver
+    /// process (`codegraph_resync --run-resync`) itself, NOT the analyzer
+    /// child — the driver is what outlives the launcher. The driver
+    /// registers ITSELF with its own `os.getpid()`, the pid its progress and
+    /// terminal reports carry; its spawner never registers it, because on
+    /// Windows the spawner's `Popen().pid` is a venv redirector's (a venv's
+    /// `Scripts\python.exe` runs the real interpreter as a child), which no
+    /// report would ever match. On a progress or terminal report it is the
+    /// row-match guard: only a still-`running` row carrying exactly this pid
+    /// takes it.
     pid: u32,
     /// Free-text origin marker (e.g. "install_resync"). Advisory only.
     #[serde(default)]
@@ -548,6 +557,92 @@ async fn register_codegraph_build(
             Json(body).into_response()
         }
         Err(e) => db_error_response("register codegraph build", e),
+    }
+}
+
+/// Body of `POST …/codegraph-builds/progress`.
+#[derive(Debug, Deserialize)]
+struct CodegraphBuildProgressReq {
+    /// The DRIVER pid the row was registered with.
+    pid: u32,
+    /// Same resolver as registration (see `RegisterCodegraphBuildReq::repo_root`).
+    #[serde(default)]
+    repo_root: Option<String>,
+    /// Files finished so far.
+    files_seen: u64,
+    /// Files the walk dispatched — the analyzer's own total.
+    files_total: u64,
+    /// What the analyzer is doing ("Analyzing src/foo.py").
+    #[serde(default)]
+    detail: Option<String>,
+    /// A stage that is not a file ("cross-references").
+    #[serde(default)]
+    phase: Option<String>,
+}
+
+/// POST /projects/{id-or-slug-or-codegraph-name}/codegraph-builds/progress
+/// — "files n / N" of a DETACHED walk WHILE it runs.
+///
+/// Registration and the terminal report bracket a walk that can take over
+/// an hour; between them the row said only "running". The walk's driver
+/// (`vco_lib.codegraph_resync._walk_progress_channel`) posts here every few
+/// seconds and the report is stored on the walk's own row
+/// (`Db::record_detached_code_graph_build_progress`: `files_analyzed` +
+/// `progress_json`), where the launcher reads it.
+///
+/// Guarded like the terminal report: only the running row registered with
+/// this pid takes it. Any other state — the walk already finished, another
+/// walk superseded it, the driver was never registered — is a 409 that
+/// changes nothing, and tells the driver to stop asking. A SUBROUTE for the
+/// M4 reason: a hub older than it answers 404, it never executes the body
+/// as a registration.
+async fn report_codegraph_build_progress(
+    State(h): State<LauncherDbHandle>,
+    Path(project_id): Path<String>,
+    Json(req): Json<CodegraphBuildProgressReq>,
+) -> impl IntoResponse {
+    if req.pid == 0 {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_pid",
+            "pid must be a positive OS process id".to_string(),
+        );
+    }
+    if req.files_total == 0 {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_total",
+            "files_total must be > 0 (a progress report carries a real total)".to_string(),
+        );
+    }
+    let (resolved_id, _resolved_by) =
+        match resolve_codegraph_build_project(&h, &project_id, req.repo_root.as_deref()) {
+            Ok(pair) => pair,
+            Err(resp) => return resp,
+        };
+    match h.0.record_detached_code_graph_build_progress(
+        &resolved_id,
+        req.pid,
+        req.files_seen,
+        req.files_total,
+        req.detail.as_deref(),
+        req.phase.as_deref(),
+    ) {
+        Ok(true) => Json(serde_json::json!({
+            "recorded": true,
+            "project_id": resolved_id,
+            "pid": req.pid,
+        }))
+        .into_response(),
+        Ok(false) => error_response(
+            StatusCode::CONFLICT,
+            "no_running_walk_for_pid",
+            format!(
+                "project {} has no running code-graph walk registered with pid {};                  nothing was recorded",
+                resolved_id, req.pid
+            ),
+        ),
+        Err(e) => db_error_response("record codegraph build progress", e),
     }
 }
 
@@ -4312,6 +4407,95 @@ mod tests {
         assert_eq!(
             h.0.get_code_graph_build("proj-twin").unwrap().unwrap().pid,
             Some(live as i64)
+        );
+    }
+
+    // ─── progress of a detached walk while it runs ───────────────────────
+
+    /// ACT: a report for the registered walk is stored on its row.
+    #[tokio::test]
+    async fn progress_report_is_stored_on_the_registered_walks_row() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
+        let (base, h) = spawn_modules_api_hub().await;
+        seed_project(&h.0, "proj-pg1", "Progress One", "/tmp/proj-pg1");
+        h.0.register_running_code_graph_build("proj-pg1", 777, |_| false)
+            .unwrap();
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(format!(
+                "{}/projects/SomeCodegraphName/codegraph-builds/progress",
+                base
+            ))
+            .json(&serde_json::json!({
+                "pid": 777, "repo_root": "/tmp/proj-pg1",
+                "files_seen": 1120, "files_total": 3310,
+                "detail": "Analyzing src/a.py",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body.get("recorded").and_then(|v| v.as_bool()), Some(true));
+
+        let row = h.0.get_code_graph_build("proj-pg1").unwrap().unwrap();
+        assert_eq!(row.status, "running");
+        assert_eq!(row.files_analyzed, 1120);
+        let p =
+            h.0.detached_code_graph_build_progress("proj-pg1")
+                .unwrap()
+                .expect("stored");
+        assert_eq!((p.seen, p.total), (1120, 3310));
+        assert_eq!(p.detail.as_deref(), Some("Analyzing src/a.py"));
+    }
+
+    /// LEAVE ALONE: a report whose pid is not the running row's (or for a
+    /// project with no running walk) is a 409 and changes nothing; a report
+    /// without a real total is a 400.
+    #[tokio::test]
+    async fn progress_report_for_another_pid_or_without_a_total_changes_nothing() {
+        // v0.2.112: the fixture serves the sibling-launcher walk; its scratch
+        // dir is the test home.
+        let _home = vct_launcher_core::test_env::state_dir_guard();
+        let (base, h) = spawn_modules_api_hub().await;
+        seed_project(&h.0, "proj-pg2", "Progress Two", "/tmp/proj-pg2");
+        h.0.register_running_code_graph_build("proj-pg2", 777, |_| false)
+            .unwrap();
+        let client = reqwest::Client::new();
+        let url = format!("{}/projects/proj-pg2/codegraph-builds/progress", base);
+
+        let other = client
+            .post(&url)
+            .json(&serde_json::json!({"pid": 888, "files_seen": 5, "files_total": 10}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(other.status(), 409);
+        let no_total = client
+            .post(&url)
+            .json(&serde_json::json!({"pid": 777, "files_seen": 5, "files_total": 0}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_total.status(), 400);
+        let unknown = client
+            .post(format!(
+                "{}/projects/no-such/codegraph-builds/progress",
+                base
+            ))
+            .json(&serde_json::json!({"pid": 777, "files_seen": 5, "files_total": 10}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), 404);
+
+        let row = h.0.get_code_graph_build("proj-pg2").unwrap().unwrap();
+        assert_eq!((row.files_analyzed, row.pid), (0, Some(777)));
+        assert_eq!(
+            h.0.detached_code_graph_build_progress("proj-pg2").unwrap(),
+            None
         );
     }
 

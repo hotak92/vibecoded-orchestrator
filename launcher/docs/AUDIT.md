@@ -59,8 +59,9 @@ not interpret it, just renders it. Examples:
 
 ## Reading the log
 
-The `/audit` route in the launcher renders the table with filters
-(project, actor, time range, free-text search). Filters are pushed into
+The `/audit` route opens on the project selected in the top bar; "All
+projects" shows every entry, or only the shared or the global ones.
+Both views filter by actor, time range and free text. Filters are pushed into
 SQLite via `Db::audit_list` so the wire payload only carries matching
 rows — earlier revisions filtered client-side over a 500-event window
 and fell over once audit logs grew past a few thousand events.

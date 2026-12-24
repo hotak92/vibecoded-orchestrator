@@ -91,11 +91,15 @@ def _minimal_hub_body(extra: dict | None = None) -> dict:
         "rl_reranker_enabled_for_project": True,
         "claude_session_dir": "/home/user/.claude/projects/-tmp-test-rl-port",
         "retrieval_tuning": {
-            "code_graph_score_floor": 0.45,
+            "code_graph_score_floor": 0.35,  # deprecated, inert
             "kg_tier_min": 0.42,
             "kg_tier_single_chunk": 0.55,
             "kg_tier_three_chunks": 0.65,
             "kg_tier_full": 0.75,
+            "kg_tier_min_arctic": 0.3,
+            "kg_tier_single_chunk_arctic": 0.45,
+            "kg_tier_three_chunks_arctic": 0.56,
+            "kg_tier_full_arctic": 0.68,
         },
         "code_graph_extra_paths": [],
     }

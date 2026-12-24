@@ -198,8 +198,25 @@ pub async fn reanalyze_code_graph(
         crate::commands::codegraph::resolve_codegraph_identity(&db, &project_id, &project.name);
     // v0.2.111 H4: the project's `.claude` choice, explicit (the ONE helper).
     let dot_flag = crate::commands::codegraph_settings::index_dot_claude_arg(&db, &project_id);
-    let report =
-        run_reanalysis_with_stream(&identity, &folder, lang_arg.as_deref(), dot_flag, &app).await?;
+    // The run is an activity (tray, activity panel) from here to its result,
+    // with the build's two lines and bar; the modal can be minimised and the
+    // run stays visible there.
+    let mut activity = crate::commands::codegraph_build_progress::WalkActivity::begin(
+        crate::commands::codegraph_build_progress::WalkEntry::Reanalyze,
+        &project_id,
+        &project.name,
+    );
+    let result = run_reanalysis_with_stream(
+        &identity,
+        &folder,
+        lang_arg.as_deref(),
+        dot_flag,
+        &app,
+        &mut activity,
+    )
+    .await;
+    activity.finish(&result);
+    let report = result?;
 
     // Audit log so Settings → Audit shows when Re-analyze was clicked.
     // Soft-fail: don't block the success return on a DB hiccup.
@@ -282,6 +299,7 @@ async fn run_reanalysis_with_stream(
     language: Option<&str>,
     dot_flag: Option<&str>,
     app: &AppHandle,
+    activity: &mut crate::commands::codegraph_build_progress::WalkActivity,
 ) -> Result<ReanalysisReport, String> {
     let python = resolve_python_for_analyzer()
         .ok_or_else(|| "no python interpreter found for analyzer".to_string())?;
@@ -317,6 +335,7 @@ async fn run_reanalysis_with_stream(
                 project_name,
                 &lang_for_event,
                 app,
+                activity,
                 &mut final_report,
             );
         }
@@ -395,55 +414,43 @@ fn handle_stdout_line(
     project_name: &str,
     language: &str,
     app: &AppHandle,
+    activity: &mut crate::commands::codegraph_build_progress::WalkActivity,
     final_report: &mut Option<ReanalysisReport>,
 ) {
-    let value: serde_json::Value = match serde_json::from_str(line) {
-        Ok(v) => v,
-        Err(_) => {
-            // Non-JSON output (e.g. analyzer's emoji-decorated
-            // human-readable lines that escape the --json-progress
-            // gate — should be impossible but defensive). Skip.
-            return;
+    // Classified by the ONE reader of the analyzer's stream. Anything that
+    // is not a progress line or the final report (the analyzer's
+    // human-readable lines) is skipped.
+    use vct_launcher_core::analyzer_progress::{parse_line, AnalyzerLine};
+    match parse_line(line) {
+        AnalyzerLine::Final(value) => {
+            if let Ok(report) = serde_json::from_value::<ReanalysisReport>(value) {
+                *final_report = Some(report);
+            }
         }
-    };
-    let obj = match value.as_object() {
-        Some(o) => o,
-        None => return,
-    };
-
-    if obj.get("final").and_then(|v| v.as_bool()) == Some(true) {
-        if let Ok(report) = serde_json::from_value::<ReanalysisReport>(value) {
-            *final_report = Some(report);
+        AnalyzerLine::Progress(p) => {
+            activity.line(&p);
+            let _ = app.emit(
+                PROGRESS_EVENT,
+                reanalysis_progress(project_name, language, p),
+            );
         }
-        return;
+        AnalyzerLine::Other => {}
     }
+}
 
-    if obj.contains_key("progress") {
-        let progress = obj.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let message = obj
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let file = obj
-            .get("file")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let lang = obj
-            .get("lang")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let payload = ReanalysisProgress {
-            project: project_name.to_string(),
-            language: language.to_string(),
-            progress,
-            message,
-            file,
-            lang,
-        };
-        let _ = app.emit(PROGRESS_EVENT, payload);
+/// The modal's event payload for one analyzer progress line.
+fn reanalysis_progress(
+    project_name: &str,
+    language: &str,
+    p: vct_launcher_core::analyzer_progress::AnalyzerProgress,
+) -> ReanalysisProgress {
+    ReanalysisProgress {
+        project: project_name.to_string(),
+        language: language.to_string(),
+        progress: p.progress,
+        message: p.message,
+        file: p.file,
+        lang: p.lang,
     }
 }
 
@@ -457,48 +464,12 @@ mod tests {
     /// `handle_stdout_line` needs an `AppHandle` to `emit()`; we inline
     /// the discriminator here so the unit tests stay pure.
     fn parse_one_line(line: &str) -> (Option<ReanalysisReport>, Option<ReanalysisProgress>) {
-        let value: serde_json::Value = match serde_json::from_str(line) {
-            Ok(v) => v,
-            Err(_) => return (None, None),
-        };
-        let obj = match value.as_object() {
-            Some(o) => o.clone(),
-            None => return (None, None),
-        };
-        if obj.get("final").and_then(|v| v.as_bool()) == Some(true) {
-            if let Ok(report) = serde_json::from_value::<ReanalysisReport>(value) {
-                return (Some(report), None);
-            }
-            return (None, None);
+        use vct_launcher_core::analyzer_progress::{parse_line, AnalyzerLine};
+        match parse_line(line) {
+            AnalyzerLine::Final(value) => (serde_json::from_value(value).ok(), None),
+            AnalyzerLine::Progress(p) => (None, Some(reanalysis_progress("TestProj", "", p))),
+            AnalyzerLine::Other => (None, None),
         }
-        if obj.contains_key("progress") {
-            let progress = obj.get("progress").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let message = obj
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let file = obj
-                .get("file")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let lang = obj
-                .get("lang")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let p = ReanalysisProgress {
-                project: "TestProj".to_string(),
-                language: "".to_string(),
-                progress,
-                message,
-                file,
-                lang,
-            };
-            return (None, Some(p));
-        }
-        (None, None)
     }
 
     #[test]

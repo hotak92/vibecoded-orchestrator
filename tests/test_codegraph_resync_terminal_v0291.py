@@ -91,6 +91,13 @@ def _capture_urlopen(captured: list):
     return _fake
 
 
+def _terminal_posts(captured: list) -> list:
+    """The driver's terminal POSTs. Since the driver registers ITSELF (with
+    the same pid it reports, see tests/test_codegraph_driver_walk_identity.py)
+    its first POST is that registration on the base route."""
+    return [c for c in captured if c["url"].endswith("/codegraph-builds/terminal")]
+
+
 def _quiet_driver_probes(monkeypatch, *, stale=None):
     """Silence the driver's non-terminal machinery (ledger probes, identity
     sweep) so the tests exercise ONLY the terminal-report seam."""
@@ -178,16 +185,21 @@ def test_driver_success_posts_terminal_success(monkeypatch, tmp_path):
     )
 
     assert rc == 0
-    assert len(captured) == 1, "exactly one terminal POST (registration is the spawn's)"
+    assert len(captured) == 2, "the driver's own registration, then ONE terminal POST"
+    registration = captured[0]
+    assert registration["url"].endswith("/projects/MyProj/codegraph-builds")
+    assert registration["body"]["status"] == "running"
     # M4: the terminal report rides the /terminal SUBPATH of the registration
     # route — an old hub 404s it (soft-skip = exact pre-fix degrade) instead
     # of executing it as a registration.
-    assert captured[0]["url"].endswith(
+    assert captured[1]["url"].endswith(
         "/projects/MyProj/codegraph-builds/terminal"
     )
-    payload = captured[0]["body"]
+    payload = captured[1]["body"]
     assert payload["status"] == "success"
-    assert payload["pid"] == os.getpid(), "driver pid == the registered pid"
+    assert payload["pid"] == os.getpid() == registration["body"]["pid"], (
+        "the terminal report carries the pid the driver registered"
+    )
     assert payload["source"] == "install_resync"
     assert payload["repo_root"] == str(tmp_path)
     assert payload["files_analyzed"] == 1784
@@ -211,7 +223,7 @@ def test_driver_partial_when_prune_failures(monkeypatch, tmp_path):
         "MyProj", tmp_path, tmp_path / "analyze_code_graph.py", log_path=log
     )
 
-    payload = captured[0]["body"]
+    payload = _terminal_posts(captured)[0]["body"]
     assert payload["status"] == "partial"
     assert payload["files_analyzed"] == 1784, "partial keeps the insert count"
 
@@ -231,7 +243,7 @@ def test_driver_nonzero_exit_posts_failed(monkeypatch, tmp_path):
     )
 
     assert rc == 0, "the driver's own exit contract is unchanged"
-    payload = captured[0]["body"]
+    payload = _terminal_posts(captured)[0]["body"]
     assert payload["status"] == "failed"
     assert payload["files_analyzed"] == 0
     assert "exited 4" in payload["error_message"]
@@ -255,7 +267,7 @@ def test_driver_start_crash_posts_failed(monkeypatch, tmp_path):
     )
 
     assert rc == 0
-    payload = captured[0]["body"]
+    payload = _terminal_posts(captured)[0]["body"]
     assert payload["status"] == "failed"
     assert "could not start the analyzer" in payload["error_message"]
 
@@ -345,8 +357,11 @@ def test_new_driver_old_hub_404_is_the_exact_pre_fix_degrade(monkeypatch, tmp_pa
     from email.message import Message
 
     def _old_hub(req, timeout=None):
+        # An old hub (v0.2.73..v0.2.90) has the registration route, which the
+        # driver's own registration uses, but no /terminal route → 404 there.
+        if req.full_url.endswith("/projects/MyProj/codegraph-builds"):
+            return types.SimpleNamespace(status=200)
         attempts.append(req.full_url)
-        # An old hub has no /terminal route → 404 on the subpath.
         assert req.full_url.endswith("/codegraph-builds/terminal")
         raise urllib.error.HTTPError(
             url=req.full_url, code=404, msg="Not Found", hdrs=Message(), fp=None

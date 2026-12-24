@@ -10,7 +10,11 @@
 // than mounting the Svelte component.
 
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
 import {
+  CODE_GRAPH_PHASE_CROSS_REFERENCES,
   type UpdateAllProgress,
   type KgSyncProgress,
   type CodeGraphBuildProgress,
@@ -27,9 +31,13 @@ import {
   progressTotal,
   progressIcon,
   updateAllModalDismissable,
+  overallProgress,
+  UPDATE_ALL_ACTIVITY_ID,
   type UpdateAllPhase,
 } from './update-all-progress';
 import { kgSyncPhaseKind } from './kg-sync-banner-logic';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
 import { isErrorWarning } from '$lib/warning-severity';
 
 function started(
@@ -352,12 +360,78 @@ describe('kgSyncSubLabel — WP-B1 parity (review MAJOR-9)', () => {
 });
 
 describe('codeGraphSubLabel — condensed codegraph sub-progress label', () => {
-  it('labels the weaviate-upload phase', () => {
+  it('labels the cross-references stage (after the last file)', () => {
     expect(
       codeGraphSubLabel(
-        codeGraph({ project_id: 'a', current_phase: 'weaviate-upload' }),
+        codeGraph({
+          project_id: 'a',
+          current_phase: CODE_GRAPH_PHASE_CROSS_REFERENCES,
+          files_analyzed: 3310,
+          files_total: 3310,
+        }),
       ),
-    ).toBe('uploading code graph…');
+    ).toBe('code graph: linking cross-references…');
+  });
+
+  it('shows files finished / real total during a language phase', () => {
+    expect(
+      codeGraphSubLabel(
+        codeGraph({
+          project_id: 'a',
+          current_phase: 'python',
+          files_analyzed: 1120,
+          files_total: 3310,
+        }),
+      ),
+    ).toBe('code graph 1,120 / 3,310 files');
+    // The first file: 0 finished is still a real counter.
+    expect(
+      codeGraphSubLabel(
+        codeGraph({ project_id: 'a', current_phase: 'rust', files_analyzed: 0, files_total: 12 }),
+      ),
+    ).toBe('code graph 0 / 12 files');
+  });
+
+  it('never invents a total (older analyzer: count only, or nothing)', () => {
+    expect(
+      codeGraphSubLabel(
+        codeGraph({ project_id: 'a', current_phase: 'go', files_analyzed: 42, files_total: null }),
+      ),
+    ).toBe('building code graph (42 files)…');
+    expect(
+      codeGraphSubLabel(codeGraph({ project_id: 'a', current_phase: 'go', files_total: 0 })),
+    ).toBe('building code graph…');
+  });
+
+  it('the phase and field names are the ones the backend emits', () => {
+    const core = readFileSync(
+      resolve(HERE, '../../../src-tauri/vct-launcher-core/src/analyzer_progress.rs'),
+      'utf8',
+    );
+    expect(core).toContain(
+      `pub const PHASE_CROSS_REFERENCES: &str = "${CODE_GRAPH_PHASE_CROSS_REFERENCES}";`,
+    );
+    const cmd = readFileSync(
+      resolve(HERE, '../../../src-tauri/src/commands/codegraph.rs'),
+      'utf8',
+    );
+    // The struct the event serialises carries the fields this label reads…
+    const view = cmd.slice(cmd.indexOf('pub struct CodeGraphBuildView'), cmd.indexOf('impl CodeGraphBuildView'));
+    for (const field of ['files_analyzed', 'current_phase', 'files_total']) {
+      expect(view).toContain(`pub ${field}:`);
+    }
+    // …and the build really reads the analyzer's progress while it runs
+    // (the promise both comments make): no `.output()` wait in the task.
+    const task = cmd.slice(
+      cmd.indexOf('async fn run_build_task_reporting('),
+      cmd.indexOf('fn upsert_quiet('),
+    );
+    expect(task).toContain('build_progress::run_streaming(cmd');
+    expect(task).not.toContain('cmd.output()');
+    // No reader left for a phase nobody emits.
+    expect(readFileSync(resolve(HERE, 'update-all-progress.ts'), 'utf8')).not.toContain(
+      'weaviate-upload',
+    );
   });
 
   it('shows the files-analysed count during a language phase', () => {
@@ -390,6 +464,21 @@ describe('codeGraphSubLabel — condensed codegraph sub-progress label', () => {
 });
 
 describe('applySubProgress — fold a sub-label into the running row', () => {
+  it('records which stream the label came from, and clears it with the label', () => {
+    const s0 = applyProgressEvent(emptyProgressState(), started('a', 'Alpha', 1, 3));
+    const s1 = applySubProgress(s0, 'a', 'code graph 5 / 10 files', 'code_graph');
+    expect(s1.rows[0].subKind).toBe('code_graph');
+    // Same label, same stream → identity no-op.
+    expect(applySubProgress(s1, 'a', 'code graph 5 / 10 files', 'code_graph')).toBe(s1);
+    // A KG-sync label takes the row over.
+    const s2 = applySubProgress(s1, 'a', 'syncing docs 5/10', 'kg_sync');
+    expect(s2.rows[0].subKind).toBe('kg_sync');
+    // A cleared sub-line has no stream.
+    const s3 = applySubProgress(s2, 'a', null, 'code_graph');
+    expect(s3.rows[0].sub).toBeNull();
+    expect(s3.rows[0].subKind ?? null).toBeNull();
+  });
+
   it('folds a label into the matching running row', () => {
     const s0 = applyProgressEvent(
       emptyProgressState(),
@@ -490,6 +579,102 @@ describe('applySubProgress — fold a sub-label into the running row', () => {
       started('a', 'Alpha', 1, 3),
     );
     expect(s.rows[0].sub).toBeNull();
+  });
+});
+
+describe('overallProgress — the run as a whole', () => {
+  it('counts finished projects of chosen projects, from the event rows', () => {
+    const empty = overallProgress(emptyProgressState(), 5);
+    expect(empty).toEqual({
+      line1: 'Updating projects - 0 / 5',
+      line2: null,
+      done: 0,
+      total: 5,
+      startedAtMs: null,
+    });
+
+    let s = fold([started('a', 'Alpha', 1, 3)]);
+    expect(overallProgress(s, 9)).toMatchObject({
+      line1: 'Updating projects - 0 / 3',
+      line2: 'Alpha',
+      done: 0,
+      total: 3,
+    });
+
+    s = fold([
+      started('a', 'Alpha', 1, 3),
+      finished('a', 'Alpha', 1, 3, 'succeeded', 0),
+      started('b', 'Beta', 2, 3),
+    ]);
+    expect(overallProgress(s, 9)).toMatchObject({
+      line1: 'Updating projects - 1 / 3',
+      line2: 'Beta',
+      done: 1,
+      total: 3,
+    });
+  });
+
+  it('counts a failed and a skipped project as finished', () => {
+    const s = fold([
+      started('a', 'Alpha', 1, 3),
+      finished('a', 'Alpha', 1, 3, 'failed', 0),
+      finished('b', 'Beta', 2, 3, 'skipped', 0),
+      finished('c', 'Gamma', 3, 3, 'skipped', 0),
+    ]);
+    const o = overallProgress(s, 3);
+    expect(o.line1).toBe('Updating projects - 3 / 3');
+    expect(o.line2).toBeNull();
+    expect([o.done, o.total]).toEqual([3, 3]);
+  });
+
+  it('names the step in progress after the project', () => {
+    let s = fold([started('a', 'Alpha', 1, 2)]);
+    s = applySubProgress(s, 'a', 'syncing docs 3/9', 'kg_sync');
+    expect(overallProgress(s, 2).line2).toBe('Alpha - syncing docs 3/9');
+  });
+
+  it('shows the lines of the activity registry when the run is in it', () => {
+    const s = fold([started('a', 'Alpha', 1, 4)]);
+    const o = overallProgress(s, 4, {
+      line1: 'Updating projects - 2 / 4',
+      line2: 'Gamma - copying files',
+      done: 2,
+      total: 4,
+      started_at_ms: 1_000,
+    });
+    expect(o).toEqual({
+      line1: 'Updating projects - 2 / 4',
+      line2: 'Gamma - copying files',
+      done: 2,
+      total: 4,
+      startedAtMs: 1_000,
+    });
+  });
+
+  it('falls back to the rows while the activity has no report yet', () => {
+    const s = fold([started('a', 'Alpha', 1, 4)]);
+    const o = overallProgress(s, 4, {
+      line1: null,
+      line2: null,
+      done: null,
+      total: null,
+      started_at_ms: 2_000,
+    });
+    expect(o.line1).toBe('Updating projects - 0 / 4');
+    expect(o.startedAtMs).toBe(2_000);
+  });
+
+  it('never draws a bar without a real total', () => {
+    expect(overallProgress(emptyProgressState(), 0).total).toBeNull();
+  });
+
+  it('reads the activity under the id the backend reports', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const rust = readFileSync(
+      resolve(here, '../../../src-tauri/vct-launcher-core/src/activity/update_all.rs'),
+      'utf8',
+    );
+    expect(rust).toContain(`pub const ACTIVITY_ID: &str = "${UPDATE_ALL_ACTIVITY_ID}";`);
   });
 });
 

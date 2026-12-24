@@ -8,25 +8,26 @@
 import type { ViewIcon } from '$lib/layout/view-icons';
 import type { KgCollectionAccess, KgNode } from '$lib/types/project-state';
 
-/** The collection the page opens on: the project's own notes (not its docs),
- *  by the owner and kind the backend reports; the orchestrator root's own
- *  notes are the shared ones. Else the first readable one, else null. */
+/** The collection the page opens on: the project's own notes, by the owner
+ *  and kind the backend reports (the orchestrator root's own notes are the
+ *  shared ones). Null when the project has none stored: the page then says
+ *  so, it never opens someone else's notes or the project's docs instead. */
 export function defaultCollection(
   cols: readonly KgCollectionAccess[],
   projectId: string,
 ): string | null {
   const own = cols.filter((c) => c.owner_project_id === projectId);
-  const notes = own.find((c) => c.kind === 'knowledge') ?? own.find((c) => c.kind === 'shared');
-  return (notes ?? cols.find((c) => c.access !== 'none'))?.name ?? null;
+  return (own.find((c) => c.kind === 'knowledge') ?? own.find((c) => c.kind === 'shared'))?.name ?? null;
 }
 
-/** The collection the KG page is browsing, and the project it was picked in. */
+/** What was picked in the KG page's "Show" selector (a `KgShowOption` key),
+ *  and the project it was picked in. */
 export interface BrowsedCollection {
   projectId: string;
   collection: string;
 }
 
-/** The collection to show for `projectId`: the browsed one only when it was
+/** The pick to show for `projectId`: the browsed one only when it was
  *  picked in that project, so a project switch never loads the previous
  *  project's collection with the new project id (review M6). */
 export function collectionForProject(

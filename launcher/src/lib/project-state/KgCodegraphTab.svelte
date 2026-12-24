@@ -1,7 +1,15 @@
 <script lang="ts">
+  // The project's "Knowledge and code graph" section. Every user sees the
+  // memory status and its two actions (`ProjectMemoryStatus.svelte`); the
+  // rest - bindings, embedding model, duplicate scan, re-analysis, snapshot
+  // counts - is technical and shown with Advanced settings on. Nothing is
+  // removed by the switch: it only hides controls.
   import { onMount } from 'svelte';
+  import { goto } from '$app/navigation';
   import { invoke } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
+  import { advancedMode } from '$lib/stores/advanced-mode';
+  import ProjectMemoryStatus from './ProjectMemoryStatus.svelte';
   import type {
     ProjectStateSnapshot,
     ProjectKgBinding,
@@ -22,6 +30,7 @@
   // Preferences → Embedding profile; owner 2026-10-11).
   import {
     hasSlotsText,
+    duplicateScanActivityId,
     missingVectorExplanation,
     runDuplicateScan,
     type DuplicateScanResult,
@@ -36,6 +45,9 @@
   // Always passes --prune-stale (authoritative refresh); --language is
   // optional and scopes the re-walk to one language at a time.
   import CodeGraphReanalysisModal from '$lib/components/CodeGraphReanalysisModal.svelte';
+  import { reanalyzeActivityId, restoreMounted } from '$lib/activity/minimized-runs';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import { activity } from '$lib/stores/activity';
 
   const ROLE_OPTIONS = [
     { value: 'primary', label: 'primary' },
@@ -43,7 +55,23 @@
     { value: 'archive', label: 'archive' },
   ];
 
-  let { projectId }: { projectId: string } = $props();
+  interface Props {
+    projectId: string;
+    /** The project page's own "Re-sync KG" / "Re-build code graph" actions
+     *  and their in-flight flags, passed through to the status block. */
+    onResyncKg?: () => void | Promise<void>;
+    onRebuildCodeGraph?: () => void | Promise<void>;
+    resyncingKg?: boolean;
+    rebuildingCodeGraph?: boolean;
+  }
+
+  let {
+    projectId,
+    onResyncKg,
+    onRebuildCodeGraph,
+    resyncingKg = false,
+    rebuildingCodeGraph = false,
+  }: Props = $props();
 
   let snapshot = $state<ProjectStateSnapshot | null>(null);
   let loading = $state(true);
@@ -59,6 +87,11 @@
   let dupScan = $state<DuplicateScanResult | null>(null);
   let dupScanning = $state(false);
   let dupScanError = $state('');
+  // The scan's two lines come from the activity registry (the backend
+  // reports it there); the button keeps its own state.
+  const dupScanJob = $derived(
+    $activity.running.find((a) => a.id === duplicateScanActivityId(projectId)),
+  );
 
   async function scanKgDuplicates() {
     dupScanning = true;
@@ -88,15 +121,6 @@
   // What the project's `.vcoignore` leaves out of the code graph.
   let cgIgnoreFile = $state<IgnoreFileStatus | null>(null);
   let cgIgnoreFileError = $state('');
-
-  // v0.2.72 P1 — MACHINE-GLOBAL retrieval floors. These are NOT per-project:
-  // they gate code-graph retrieval across every project on this install.
-  // Surfaced here (the codegraph tab) for discoverability, with an explicit
-  // "applies to all projects" note. Stored in app_state, projected to env,
-  // consumed by the analyzer + MCP (T-FLOOR owns the projection).
-  let floorRetrieval = $state(0.16);
-  let floorPostRerank = $state(0.22);
-  let savingFloors = $state(false);
 
   // v0.2.18 (Commit 8): the embedding catalog populates the codegraph
   // dropdown. (The KG side no longer picks a model — v0.2.102 W6-J retired
@@ -128,6 +152,9 @@
   let reanalysisTarget = $state<ReanalysisTarget | null>(null);
 
   function openReanalysisModal() {
+    // A re-analysis dialog of this project that was put away ("Run in
+    // background") comes back instead of a second one being opened.
+    if (restoreMounted(reanalyzeActivityId(projectId))) return;
     // ProjectStateSnapshot doesn't carry the project's display name; the
     // codegraph_binding's collection_prefix is the closest proxy (used for
     // the modal title only — the Tauri command resolves the canonical
@@ -194,8 +221,8 @@
     // Catalog load is independent — don't let a snapshot failure block
     // it, and vice versa.
     await loadCatalog();
-    // v0.2.72: per-project .claude-index flag + machine-global floors load
-    // independently too — a failure here shouldn't blank the whole tab.
+    // v0.2.72: the per-project .claude-index flag loads independently too —
+    // a failure here shouldn't blank the whole tab.
     await loadCodegraphSettings();
     // Counting files in a large project takes a while; nothing waits for it.
     void loadIgnoreFile();
@@ -211,8 +238,8 @@
     }
   }
 
-  /** v0.2.72 P1 + P5: load the per-project .claude-index toggle (host-based
-   *  default resolved server-side) and the machine-global retrieval floors.
+  /** v0.2.72 P5: load the per-project .claude-index toggle (host-based
+   *  default resolved server-side).
    *  Best-effort: errors surface as a toast but leave the rest of the tab
    *  usable. */
   async function loadCodegraphSettings() {
@@ -221,15 +248,6 @@
         'get_project_codegraph_index_dot_claude',
         { projectId },
       );
-    } catch (e) {
-      toast.error(e);
-    }
-    try {
-      const floors = await invoke<{ retrieval: number; post_rerank: number }>(
-        'get_codegraph_floors',
-      );
-      floorRetrieval = floors.retrieval;
-      floorPostRerank = floors.post_rerank;
     } catch (e) {
       toast.error(e);
     }
@@ -250,30 +268,6 @@
       await loadCodegraphSettings();
     } finally {
       savingIndexDotClaude = false;
-    }
-  }
-
-  /** Persist both machine-global retrieval floors. Client-side range guard
-   *  mirrors the backend's 0.0..=1.0 validation so the user gets an inline
-   *  message before the round-trip. */
-  async function saveFloors() {
-    const inRange = (v: number) => Number.isFinite(v) && v >= 0 && v <= 1;
-    if (!inRange(floorRetrieval) || !inRange(floorPostRerank)) {
-      toast.error('Floors must be between 0.0 and 1.0');
-      return;
-    }
-    savingFloors = true;
-    try {
-      await invoke('set_codegraph_floors', {
-        retrieval: floorRetrieval,
-        postRerank: floorPostRerank,
-      });
-      toast.success('Codegraph floors saved (applies to all projects)');
-    } catch (e) {
-      toast.error(e);
-      await loadCodegraphSettings();
-    } finally {
-      savingFloors = false;
     }
   }
 
@@ -384,9 +378,21 @@ Continue?`;
     <p class="ps-loading">Loading…</p>
   {:else}
     <header class="ps-tab-header">
-      <h3>KG / Codegraph bindings</h3>
+      <h3>Knowledge and code graph</h3>
     </header>
 
+    <ProjectMemoryStatus
+      {projectId}
+      kgBindings={snapshot?.kg_bindings ?? []}
+      codegraphBinding={snapshot?.codegraph_binding ?? null}
+      {onResyncKg}
+      {onRebuildCodeGraph}
+      {resyncingKg}
+      {rebuildingCodeGraph}
+    />
+
+    {#if $advancedMode}
+    <!-- Technical controls: Advanced settings only. -->
     {#if catalogError}
       <p class="ps-catalog-warn">
         Embedding catalog warning: {catalogError}
@@ -395,7 +401,7 @@ Continue?`;
     {/if}
 
     <div class="ps-section">
-      <h4>Knowledge graph</h4>
+      <h4>Knowledge graph bindings</h4>
       <div class="ps-form-grid">
         <label>
           <span>Role</span>
@@ -449,6 +455,16 @@ Continue?`;
           disabled={dupScanning}
           onclick={() => void scanKgDuplicates()}
         >{dupScanning ? 'Scanning…' : 'Check for duplicates'}</button>
+        {#if dupScanning}
+          <div class="ps-dupscan-progress" data-testid="kg-duplicates-progress">
+            <ProgressLines
+              line1={dupScanJob?.line1}
+              line2={dupScanJob?.line2}
+              startedAtMs={dupScanJob?.started_at_ms}
+              fallback="Scanning for duplicate knowledge nodes"
+            />
+          </div>
+        {/if}
         {#if dupScanError}
           <p class="ps-hint ps-scan-warn">Duplicate scan failed: {dupScanError}</p>
         {/if}
@@ -472,7 +488,7 @@ Continue?`;
     </div>
 
     <div class="ps-section">
-      <h4>Code graph</h4>
+      <h4>Code graph settings</h4>
       <div class="ps-form-grid">
         <label>
           <span>Collection prefix</span>
@@ -552,50 +568,12 @@ Continue?`;
       </div>
     </div>
 
-    <!-- v0.2.72 P1: MACHINE-GLOBAL retrieval floors. Not per-project — the
-         values here gate code-graph retrieval across every project on this
-         install. Surfaced in the codegraph tab for discoverability with an
-         explicit scope note so the user isn't surprised a change here affects
-         their other projects. -->
-    <div class="ps-section">
-      <h4>Retrieval floors (machine-global)</h4>
-      <p class="ps-global-note">
-        These two score floors apply to <strong>every project on this
-        install</strong>, not just this one. They gate code-graph retrieval:
-        the retrieval floor is the pre-rerank seed cutoff, the post-rerank
-        floor the final cutoff after reranking. Raising them returns fewer,
-        higher-confidence matches; lowering them returns more, noisier ones.
-      </p>
-      <div class="ps-form-grid">
-        <label>
-          <span>Retrieval floor (0.0–1.0)</span>
-          <input
-            type="number"
-            min="0"
-            max="1"
-            step="0.01"
-            bind:value={floorRetrieval}
-          />
-        </label>
-        <label>
-          <span>Post-rerank floor (0.0–1.0)</span>
-          <input
-            type="number"
-            min="0"
-            max="1"
-            step="0.01"
-            bind:value={floorPostRerank}
-          />
-        </label>
-      </div>
-      <button
-        class="ps-btn-primary"
-        onclick={saveFloors}
-        disabled={savingFloors}
-      >
-        {savingFloors ? 'Saving…' : 'Save floors'}
-      </button>
-    </div>
+    <!-- The search floors are one value for every project, so they live in
+         Preferences (`CodeGraphFloors.svelte`). -->
+    <p class="ps-hint" data-testid="floors-moved">
+      The code graph search floors apply to all projects and are now in Preferences.
+      <button type="button" class="ps-link-btn" onclick={() => goto('/preferences?section=retrieval')}>Open Retrieval tuning</button>
+    </p>
 
     <div class="ps-section">
       <h4>Snapshot summary</h4>
@@ -607,6 +585,12 @@ Continue?`;
         <div><strong>Secret refs:</strong> {snapshot?.secret_refs.length ?? 0}</div>
       </div>
     </div>
+    {:else}
+      <p class="ps-hint" data-testid="kg-advanced-hint">
+        Collection bindings, the code graph's embedding model, the duplicate scan and a full re-analysis
+        are shown when "Advanced settings" is on.
+      </p>
+    {/if}
   {/if}
 </section>
 
@@ -665,6 +649,7 @@ Continue?`;
   .ps-hint { font-size: 11px; color: #888; }
   /* v0.2.102 W6-J: the duplicate scan block under the KG bindings list. */
   .ps-dupscan { margin-top: 14px; }
+  .ps-dupscan-progress { margin-top: 8px; }
   .ps-dupscan .ps-hint { margin: 8px 0 0; line-height: 1.5; }
   .ps-dupscan ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 4px; }
   .ps-dupscan code { background: rgba(255,255,255,0.05); padding: 1px 5px; border-radius: 3px; font-family: ui-monospace, monospace; }
@@ -676,15 +661,6 @@ Continue?`;
     background: none; border: none; color: rgb(0,191,166); cursor: pointer;
     padding: 0; margin-left: 8px; text-decoration: underline; font-size: 11px;
   }
-  /* v0.2.72 P1: scope note for the machine-global floors section — a subtle
-     amber tint distinguishes "affects all projects" from the per-project
-     controls above it. */
-  .ps-global-note {
-    margin: 0 0 12px; padding: 8px 12px;
-    background: rgba(255,200,80,0.06); border: 1px solid rgba(255,200,80,0.16);
-    border-radius: 4px; color: #d8c9a0; font-size: 11px; line-height: 1.5;
-  }
-  .ps-global-note strong { color: #f0e2b8; }
   /* v0.2.72 P5: the .claude-index checkbox spans both grid columns so its
      longer label wraps cleanly rather than colliding with a sibling cell. */
   .ps-index-claude { grid-column: 1 / -1; }
