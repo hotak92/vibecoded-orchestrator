@@ -5,11 +5,11 @@
   // read by `weaviate_mcp/code_ranking.py`). One value for every project;
   // they used to sit in the project page's "Knowledge and code graph" tab.
   //
-  // NOT the "Codegraph score floor" of `RetrievalTuningPanel` above it: that
-  // is `code_graph_score_floor` in retrieval-tuning.toml, written for the
-  // code added before an edit. The hook that cut by that score was replaced
-  // by exact callers (v0.2.101). Nothing reads that file for the four KG
-  // tiers either; the text below says so. Change it when a reader exists.
+  // The post-rerank floor here supersedes the retired "Codegraph score floor"
+  // slider of `RetrievalTuningPanel` above it (`code_graph_score_floor` in
+  // retrieval-tuning.toml, removed in v0.2.114: the hook that cut by that
+  // score was replaced by exact callers in v0.2.101). The panel above now
+  // holds only the four KG tiers, which do reach search.
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
@@ -85,8 +85,7 @@
     </button>
   {/if}
   <p class="hint">
-    These two floors do work. None of the five sliders in the list above has an effect today, and its
-    “Codegraph score floor” is a different number from these two.
+    These two floors apply to code search; the thresholds above apply to knowledge-graph search.
   </p>
 </section>
 

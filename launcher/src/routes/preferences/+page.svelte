@@ -3090,9 +3090,9 @@
           </div>
         </section>
         {:else if id === 'retrieval'}
-        <!-- v0.2.22 Item #13 (2026-05-20): five saved thresholds that no
-             search or hook reads today (the panel says so), then the code
-             graph search floors, which do work. -->
+        <!-- v0.2.22 Item #13 (2026-05-20), wired in v0.2.114: the four KG
+             score tiers (projected to every project's env on save), then
+             the code graph search floors. -->
         <section class="pr-section">
           <!-- The panel brings its own title and description. -->
           <RetrievalTuningPanel />

@@ -90,8 +90,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the RL reranker, its training status too. The switch on the card keeps a short "?" instead of the long text.
   On a module already installed for every project, Install is now Reinstall: it repairs the install and does not turn
   the module on or off.
+- Preferences > Retrieval tuning shows the four knowledge-graph thresholds of the embedding profile you use, and says
+  which one it is: each embedding model scores matches on its own scale, so the arctic model has its own set of four
+  values, saved beside the default set. "Reset all to defaults" resets the set on screen only. The "Codegraph score
+  floor" slider is removed: it is superseded by the post-rerank floor under "Code graph search floors" on the same
+  page, which already decides which code matches a search returns. A settings file that still holds the old value
+  keeps working; the value is ignored.
+- The knowledge-graph thresholds (`KG_TIER_*` and `KG_TIER_*_ARCTIC`) are now set from Preferences > Retrieval
+  tuning, like the code graph floors: VCO writes them into each project's `.claude/settings.json`, and a value typed
+  there by hand is replaced at the next update of the project's settings (removed when nothing was saved in the
+  panel). A value of your own for one project belongs in that project's `.claude/settings.local.json`, which wins.
 
 ### Fixed
+- Preferences > Retrieval tuning now changes search. The values were saved but nothing used them; a save now reaches
+  every project, and new Claude sessions use them.
 - Updating a module that rebuilds its image no longer shows a static "Fetching updated source" for the whole build:
   the update reports the build's steps the same way the install does.
 - An operation that is cut short (a cancelled task, a crash inside the launcher) is shown in the activity panel as

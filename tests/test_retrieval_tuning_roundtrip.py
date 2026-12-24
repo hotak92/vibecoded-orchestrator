@@ -49,12 +49,17 @@ GET_SCRIPT = SCRIPTS_DIR / "vct_retrieval_tuning_get.sh"
 SET_SCRIPT = SCRIPTS_DIR / "vct_retrieval_tuning_set.sh"
 
 
+# v0.2.114: two sets of four tiers. The retired code_graph_score_floor
+# (superseded by the code-graph post-rerank floor) is no longer a field.
 CALIBRATED_DEFAULTS: dict[str, float] = {
-    "code_graph_score_floor": 0.35,
     "kg_tier_min": 0.42,
     "kg_tier_single_chunk": 0.55,
     "kg_tier_three_chunks": 0.65,
     "kg_tier_full": 0.75,
+    "kg_tier_min_arctic": 0.3,
+    "kg_tier_single_chunk_arctic": 0.45,
+    "kg_tier_three_chunks_arctic": 0.56,
+    "kg_tier_full_arctic": 0.68,
 }
 
 
@@ -114,11 +119,11 @@ class RetrievalTuningRoundTrip(unittest.TestCase):
     def test_set_single_field_preserves_others(self) -> None:
         # Start from defaults.
         _bash_ok(str(SET_SCRIPT), "--reset", env=self.env)
-        # Change only one field.
+        # Change only one field (of the arctic set).
         _bash_ok(
             str(SET_SCRIPT),
-            "--field", "code_graph_score_floor",
-            "--value", "0.5",
+            "--field", "kg_tier_full_arctic",
+            "--value", "0.7",
             env=self.env,
         )
 
@@ -128,10 +133,47 @@ class RetrievalTuningRoundTrip(unittest.TestCase):
             env=self.env,
         )
         parsed = json.loads(body)
-        self.assertAlmostEqual(parsed["code_graph_score_floor"], 0.5)
+        self.assertAlmostEqual(parsed["kg_tier_full_arctic"], 0.7)
         # Other fields untouched.
         self.assertAlmostEqual(parsed["kg_tier_min"], 0.42)
         self.assertAlmostEqual(parsed["kg_tier_full"], 0.75)
+        self.assertAlmostEqual(parsed["kg_tier_three_chunks_arctic"], 0.56)
+        # Deprecated and inert: always its old default, never settable.
+        self.assertAlmostEqual(parsed["code_graph_score_floor"], 0.35)
+
+    def test_set_keeps_a_pre_v02114_file_working(self) -> None:
+        # A file the old panel wrote: the retired key is dropped on the next
+        # write, the saved default-set values survive, the arctic set gets
+        # its defaults.
+        toml_path = Path(self.tmpdir.name) / "retrieval-tuning.toml"
+        toml_path.write_text(
+            "code_graph_score_floor = 0.35\nkg_tier_min = 0.40\n",
+            encoding="utf-8",
+        )
+        _bash_ok(
+            str(SET_SCRIPT), "--field", "kg_tier_full", "--value", "0.8",
+            env=self.env,
+        )
+        body = toml_path.read_text(encoding="utf-8")
+        self.assertNotIn("code_graph_score_floor", body)
+        self.assertIn("kg_tier_min = 0.4\n", body)
+        self.assertIn("kg_tier_full = 0.8\n", body)
+        self.assertIn("kg_tier_min_arctic = 0.3\n", body)
+
+    def test_set_validates_the_arctic_set_on_its_own(self) -> None:
+        _bash_ok(str(SET_SCRIPT), "--reset", env=self.env)
+        result = subprocess.run(
+            [str(SET_SCRIPT), "--field", "kg_tier_three_chunks_arctic", "--value", "0.7"],
+            capture_output=True, text=True, env={**os.environ, **self.env}, check=False,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("kg_tier_full_arctic", result.stderr)
+        # 0.6 is above the arctic min but below the DEFAULT set's single
+        # chunk: valid, the two sets are independent.
+        _bash_ok(
+            str(SET_SCRIPT), "--field", "kg_tier_three_chunks_arctic", "--value", "0.6",
+            env=self.env,
+        )
 
     def test_set_rejects_invariant_violation(self) -> None:
         _bash_ok(str(SET_SCRIPT), "--reset", env=self.env)

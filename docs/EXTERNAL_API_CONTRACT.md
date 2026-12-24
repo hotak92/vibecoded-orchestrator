@@ -54,6 +54,12 @@ Talks to the hub's `GET /api/v1/projects/{id}/config` and returns a typed
   `grpc_port`, `shared_kg_write_disabled`, `shared_kg_read_disabled`,
   `retrieval_tuning`, `schema_version`, …); the nested `EmbeddingModels`,
   `RetrievalTuning` and `ExtraCodegraphPath` dataclasses.
+  `RetrievalTuning` gained `kg_tier_min_arctic` / `kg_tier_single_chunk_arctic` /
+  `kg_tier_three_chunks_arctic` / `kg_tier_full_arctic` in v0.2.114 (additive,
+  after the original five fields, with defaults). Its `code_graph_score_floor`
+  is deprecated and inert since v0.2.114: superseded by the code-graph
+  post-rerank floor (`VCO_CODE_GRAPH_POST_RERANK_FLOOR`), always `0.35`, kept
+  so this contract does not break.
 - The exception hierarchy rooted at `ResolverError`: `HubUnreachable`
   (`HubNotRunning`, `HubNotResponding`), `Unauthorized`, `ServiceMisconfigured`,
   `ProjectNotFound`, `FieldNotFound`, `Forbidden`.

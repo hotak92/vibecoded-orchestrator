@@ -5,7 +5,7 @@
 #
 # vct_retrieval_tuning_get.ps1 — PowerShell sibling of
 # vct_retrieval_tuning_get.sh. Reads global retrieval tuning values
-# (KG tier thresholds + codegraph injection floor) from the launcher
+# (the KG tier thresholds, one set per embedding family) from the launcher
 # hub's /api/v1/projects/<id>/config resolver, falling back to reading
 # <vct_root_dir>/retrieval-tuning.toml directly if the hub is down.
 #
@@ -43,12 +43,21 @@ $ErrorActionPreference = 'Stop'
 # Defaults from knowledge/concepts/score-driven-retrieval-tiers.md.
 # Pinned here AND in the bash + Rust + Svelte siblings — drift caught
 # by the round-trip integration test.
+#
+# v0.2.114: two sets — kg_tier_* (default embedding family) and the same
+# four ending in _arctic. The retired code_graph_score_floor is superseded by
+# the code-graph post-rerank floor (VCO_CODE_GRAPH_POST_RERANK_FLOOR): it is
+# still returned, like the hub's /config answer does, but always at its old
+# default 0.35 and never read from the file — nothing uses it.
 $DefaultTuning = [ordered]@{
-    code_graph_score_floor = 0.35
-    kg_tier_min            = 0.42
-    kg_tier_single_chunk   = 0.55
-    kg_tier_three_chunks   = 0.65
-    kg_tier_full           = 0.75
+    kg_tier_min                 = 0.42
+    kg_tier_single_chunk        = 0.55
+    kg_tier_three_chunks        = 0.65
+    kg_tier_full                = 0.75
+    kg_tier_min_arctic          = 0.30
+    kg_tier_single_chunk_arctic = 0.45
+    kg_tier_three_chunks_arctic = 0.56
+    kg_tier_full_arctic         = 0.68
 }
 
 function Write-VctWarn([string]$Message) {
@@ -76,7 +85,7 @@ function Read-TomlFallback {
 
     if (Test-Path -LiteralPath $tomlPath) {
         # Hand-rolled TOML reader — the spec subset we need is trivial
-        # (5 lines of `name = number`), and PowerShell has no built-in
+        # (a few lines of `name = number`), and PowerShell has no built-in
         # TOML parser. Each line:  ^name = floatlike$.
         try {
             foreach ($line in Get-Content -LiteralPath $tomlPath -ErrorAction Stop) {
@@ -105,6 +114,10 @@ function Read-TomlFallback {
             }
         }
     }
+
+    # Deprecated and inert (see $DefaultTuning above): kept in the answer at its
+    # old default, first as before, and never taken from the file.
+    $tuning.Insert(0, 'code_graph_score_floor', 0.35)
 
     if ($FieldName) {
         if ($tuning.Contains($FieldName)) {

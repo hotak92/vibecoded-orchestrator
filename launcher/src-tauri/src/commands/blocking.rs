@@ -56,3 +56,40 @@ where
         Err(e) => Err(format!("{context}: blocking task join failed: {e}")),
     }
 }
+
+/// Re-project every registered project's env after a MACHINE-GLOBAL setting
+/// changed (the code-graph floors, the retrieval tuning tiers), so new
+/// Claude sessions and the settings.json watcher pick the new values up.
+///
+/// Soft-fail by design: the caller's authoritative write has already
+/// landed, so a projection problem is logged, never returned —
+/// `refresh_all_projects_env_with_db` itself accumulates per-project
+/// warnings/failures instead of erroring, and a join failure is logged
+/// the same way. Runs on the blocking pool (N serial Python
+/// subprocesses), awaited so the GUI's "Saving…" covers it.
+///
+/// `context` names the caller in the log lines.
+pub async fn reproject_all_projects_env<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    context: &'static str,
+) {
+    if let Err(e) = run_with_db_on_blocking_pool(app, context, move |db| {
+        let refresh = crate::commands::projects_v2::refresh_all_projects_env_with_db(db);
+        if !refresh.global_warnings.is_empty() || !refresh.failed.is_empty() {
+            tracing::warn!(
+                "[vct] {}: env re-projection warnings: global={:?} failed={:?}",
+                context,
+                refresh.global_warnings,
+                refresh.failed
+            );
+        }
+    })
+    .await
+    {
+        tracing::warn!(
+            "[vct] warning: {}: env re-projection: {} (write already committed)",
+            context,
+            e
+        );
+    }
+}

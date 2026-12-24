@@ -50,6 +50,17 @@
 # hub-roundtrip write path — the hub is read-only for these values
 # in v0.2.22. A future revision can add a /api/v1/retrieval_tuning
 # PUT endpoint without changing the file format.
+#
+# v0.2.114: the file holds two sets of the four KG tiers — kg_tier_* for
+# the default embedding family and kg_tier_*_arctic for the arctic model —
+# each validated on its own. --reset resets BOTH sets (the launcher panel's
+# reset touches only the active profile's set). Search reads the values from
+# the projected KG_TIER_* / KG_TIER_*_ARCTIC env, which this script does not
+# rewrite: they reach the projects at the next env re-projection (a save in
+# the panel, Preferences → "Re-render env for all projects", or an Update
+# bundle). The retired code_graph_score_floor field is superseded by the
+# code-graph post-rerank floor (Preferences → Code graph search floors); it is
+# not written any more and an old file that has it is read without it.
 
 set -euo pipefail
 
@@ -67,20 +78,26 @@ err() { printf '[vct-retrieval-tuning] %s\n' "$*" >&2; }
 # Ordering MATTERS — we use it both for argv validation and for the
 # rewritten file's stable field order.
 _FIELDS=(
-    code_graph_score_floor
     kg_tier_min
     kg_tier_single_chunk
     kg_tier_three_chunks
     kg_tier_full
+    kg_tier_min_arctic
+    kg_tier_single_chunk_arctic
+    kg_tier_three_chunks_arctic
+    kg_tier_full_arctic
 )
 
 # Defaults from knowledge/concepts/score-driven-retrieval-tiers.md.
 # DO NOT CHANGE without updating Rust + Svelte panel in lockstep.
-_DEFAULT_code_graph_score_floor=0.35
 _DEFAULT_kg_tier_min=0.42
 _DEFAULT_kg_tier_single_chunk=0.55
 _DEFAULT_kg_tier_three_chunks=0.65
 _DEFAULT_kg_tier_full=0.75
+_DEFAULT_kg_tier_min_arctic=0.3
+_DEFAULT_kg_tier_single_chunk_arctic=0.45
+_DEFAULT_kg_tier_three_chunks_arctic=0.56
+_DEFAULT_kg_tier_full_arctic=0.68
 
 usage() {
     cat >&2 <<EOF
@@ -88,8 +105,12 @@ Usage:
   $0 --field NAME --value V
   $0 --reset
 
-Fields: code_graph_score_floor, kg_tier_min, kg_tier_single_chunk,
-        kg_tier_three_chunks, kg_tier_full
+Fields: kg_tier_min, kg_tier_single_chunk, kg_tier_three_chunks,
+        kg_tier_full, and the same four ending in _arctic
+        (the set the arctic embedding model uses)
+
+--reset resets both sets. The projects pick the values up at the next env
+re-projection (Preferences > "Re-render env for all projects").
 
 Exit codes:
   0  success
@@ -119,11 +140,7 @@ toml_path() {
 
 # ── Validate + write (python3 mandatory — TOML in pure bash is fragile) ─
 write_full_block() {
-    local code_graph_score_floor="$1"
-    local kg_tier_min="$2"
-    local kg_tier_single_chunk="$3"
-    local kg_tier_three_chunks="$4"
-    local kg_tier_full="$5"
+    # Arguments: the values in _FIELDS order.
     local target
     target=$(toml_path)
 
@@ -133,31 +150,27 @@ write_full_block() {
     fi
 
     VCT_TUNING_TARGET="$target" \
-    VCT_TUNING_VALUES="${code_graph_score_floor},${kg_tier_min},${kg_tier_single_chunk},${kg_tier_three_chunks},${kg_tier_full}" \
+    VCT_TUNING_FIELDS="$(IFS=,; printf '%s' "${_FIELDS[*]}")" \
+    VCT_TUNING_VALUES="$(IFS=,; printf '%s' "$*")" \
     python3 - <<'PY'
-import os, sys, tempfile
+import math, os, sys, tempfile
 
 target = os.environ['VCT_TUNING_TARGET']
+names = os.environ['VCT_TUNING_FIELDS'].split(',')
 parts = os.environ['VCT_TUNING_VALUES'].split(',')
-if len(parts) != 5:
-    sys.stderr.write('[vct-retrieval-tuning] internal: expected 5 values\n')
+if len(parts) != len(names):
+    sys.stderr.write(f'[vct-retrieval-tuning] internal: expected {len(names)} values\n')
     sys.exit(2)
 try:
-    vals = [float(p) for p in parts]
+    vals = dict(zip(names, (float(p) for p in parts)))
 except ValueError as e:
     sys.stderr.write(f'[vct-retrieval-tuning] non-numeric value: {e}\n')
     sys.exit(2)
 
-(cgf, kt_min, kt_sc, kt_3c, kt_full) = vals
-
 # Range check.
-for name, v in zip(
-    ('code_graph_score_floor', 'kg_tier_min', 'kg_tier_single_chunk',
-     'kg_tier_three_chunks', 'kg_tier_full'),
-    vals,
-):
-    if not (v == v):  # NaN
-        sys.stderr.write(f'[vct-retrieval-tuning] {name} is NaN\n')
+for name, v in vals.items():
+    if not math.isfinite(v):
+        sys.stderr.write(f'[vct-retrieval-tuning] {name} is not finite\n')
         sys.exit(2)
     if not (0.0 <= v <= 1.0):
         sys.stderr.write(
@@ -165,30 +178,17 @@ for name, v in zip(
         )
         sys.exit(2)
 
-# Strict ordering across the four KG tiers.
-if not (kt_min < kt_sc):
-    sys.stderr.write(
-        f'[vct-retrieval-tuning] kg_tier_min ({kt_min}) must be < kg_tier_single_chunk ({kt_sc})\n'
-    )
-    sys.exit(2)
-if not (kt_sc < kt_3c):
-    sys.stderr.write(
-        f'[vct-retrieval-tuning] kg_tier_single_chunk ({kt_sc}) must be < kg_tier_three_chunks ({kt_3c})\n'
-    )
-    sys.exit(2)
-if not (kt_3c < kt_full):
-    sys.stderr.write(
-        f'[vct-retrieval-tuning] kg_tier_three_chunks ({kt_3c}) must be < kg_tier_full ({kt_full})\n'
-    )
-    sys.exit(2)
+# Strict ordering within each set (the two sets are independent).
+base = ['kg_tier_min', 'kg_tier_single_chunk', 'kg_tier_three_chunks', 'kg_tier_full']
+for tier_set in (base, [f'{n}_arctic' for n in base]):
+    for lo, hi in zip(tier_set, tier_set[1:]):
+        if not (vals[lo] < vals[hi]):
+            sys.stderr.write(
+                f'[vct-retrieval-tuning] {lo} ({vals[lo]}) must be < {hi} ({vals[hi]})\n'
+            )
+            sys.exit(2)
 
-body = (
-    f'code_graph_score_floor = {cgf}\n'
-    f'kg_tier_min = {kt_min}\n'
-    f'kg_tier_single_chunk = {kt_sc}\n'
-    f'kg_tier_three_chunks = {kt_3c}\n'
-    f'kg_tier_full = {kt_full}\n'
-)
+body = ''.join(f'{name} = {vals[name]}\n' for name in names)
 
 os.makedirs(os.path.dirname(target), exist_ok=True)
 # Atomic write: tmp + rename. Same posture as the Rust writer.
@@ -216,28 +216,31 @@ PY
 }
 
 # Read the existing TOML (or defaults if absent / unreadable). Pure
-# python3, mirrors the get script's fallback reader. Outputs the 5
+# python3, mirrors the get script's fallback reader. Outputs the
 # values space-separated on stdout in the canonical _FIELDS order.
 read_existing_or_defaults() {
     if ! command -v python3 >/dev/null 2>&1; then
         # No python3: emit defaults verbatim.
-        printf '%s %s %s %s %s\n' \
-            "$_DEFAULT_code_graph_score_floor" \
-            "$_DEFAULT_kg_tier_min" \
-            "$_DEFAULT_kg_tier_single_chunk" \
-            "$_DEFAULT_kg_tier_three_chunks" \
-            "$_DEFAULT_kg_tier_full"
+        local f var out=()
+        for f in "${_FIELDS[@]}"; do
+            var="_DEFAULT_${f}"
+            out+=("${!var}")
+        done
+        printf '%s\n' "${out[*]}"
         return 0
     fi
     VCT_TUNING_PATH="$(toml_path)" python3 - <<'PY'
 import os, sys
 path = os.environ['VCT_TUNING_PATH']
 defaults = {
-    'code_graph_score_floor': 0.35,
     'kg_tier_min': 0.42,
     'kg_tier_single_chunk': 0.55,
     'kg_tier_three_chunks': 0.65,
     'kg_tier_full': 0.75,
+    'kg_tier_min_arctic': 0.3,
+    'kg_tier_single_chunk_arctic': 0.45,
+    'kg_tier_three_chunks_arctic': 0.56,
+    'kg_tier_full_arctic': 0.68,
 }
 parsed = {}
 try:
@@ -253,12 +256,8 @@ if tomllib is not None and os.path.exists(path):
             parsed = tomllib.load(f)
     except Exception:
         parsed = {}
-out = {k: parsed.get(k, defaults[k]) for k in defaults}
-print(
-    f"{out['code_graph_score_floor']} {out['kg_tier_min']} "
-    f"{out['kg_tier_single_chunk']} {out['kg_tier_three_chunks']} "
-    f"{out['kg_tier_full']}"
-)
+# Unknown keys (the retired code_graph_score_floor) are ignored.
+print(' '.join(str(parsed.get(k, defaults[k])) for k in defaults))
 PY
 }
 
@@ -308,12 +307,12 @@ main() {
             err "--reset is mutually exclusive with --field / --value"
             exit 64
         fi
-        write_full_block \
-            "$_DEFAULT_code_graph_score_floor" \
-            "$_DEFAULT_kg_tier_min" \
-            "$_DEFAULT_kg_tier_single_chunk" \
-            "$_DEFAULT_kg_tier_three_chunks" \
-            "$_DEFAULT_kg_tier_full"
+        local f var defaults=()
+        for f in "${_FIELDS[@]}"; do
+            var="_DEFAULT_${f}"
+            defaults+=("${!var}")
+        done
+        write_full_block "${defaults[@]}"
         return $?
     fi
 
@@ -331,8 +330,8 @@ main() {
     existing=$(read_existing_or_defaults)
     local -a vals
     read -r -a vals <<<"$existing"
-    if [[ ${#vals[@]} -ne 5 ]]; then
-        err "internal: existing-values reader returned ${#vals[@]} values, expected 5"
+    if [[ ${#vals[@]} -ne ${#_FIELDS[@]} ]]; then
+        err "internal: existing-values reader returned ${#vals[@]} values, expected ${#_FIELDS[@]}"
         exit 1
     fi
 
@@ -351,7 +350,7 @@ main() {
     fi
     vals[$idx]="$value"
 
-    write_full_block "${vals[0]}" "${vals[1]}" "${vals[2]}" "${vals[3]}" "${vals[4]}"
+    write_full_block "${vals[@]}"
     return $?
 }
 

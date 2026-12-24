@@ -222,6 +222,7 @@ from typing import Any, Callable, Iterable, Mapping, NotRequired, Optional, Type
 
 from vco_lib import infra_declarations as _infra
 from vco_lib import jsonc_edit, settings_refusal
+from vco_lib import retrieval_tuning as _retrieval_tuning
 from vco_lib import service_endpoints as _service_endpoints
 from vco_lib.atomic import atomic_rewrite_text
 from vco_lib.console_text import read_stdin_utf8
@@ -317,6 +318,16 @@ _CANONICAL_KEYS: tuple[str, ...] = (
     # canonical writer. Conditionally emitted — omitted when no app_state row.
     "VCO_CODE_GRAPH_RETRIEVAL_FLOOR",
     "VCO_CODE_GRAPH_POST_RERANK_FLOOR",
+    # v0.2.114: the KG score tiers of Preferences → Retrieval tuning, one set
+    # per embedding family, machine-global, from
+    # ``<vct_root_dir>/retrieval-tuning.toml`` (``vco_lib.retrieval_tuning``).
+    # Consumed by ``claude_mcp_servers/weaviate_mcp/kg_query_core.py``
+    # (``_TIER_THRESHOLDS`` / ``_ARCTIC_TIER_THRESHOLDS``; the active
+    # embedding picks the set). Same Python-canonical-writer split and the
+    # same precedence as the code-graph floors above: emitted only when the
+    # file holds usable values, omitted (so removed from the managed
+    # surfaces) otherwise.
+    *_retrieval_tuning.ENV_KEYS.values(),
     # v0.2.73 Concern-A/C: GLOBAL leg of the two-level RL telemetry gate.
     # Conditionally emitted — omitted when no app_state row (absent global env →
     # resolver treats it as "not globally disabled"; the per-project .claude/env
@@ -2063,6 +2074,12 @@ def project_env_from_db(
         codegraph_post_rerank_floor = _fetch_app_state_str(
             conn, APP_STATE_KEY_CODEGRAPH_POST_RERANK_FLOOR
         )
+        # v0.2.114: the KG score tiers saved by Preferences → Retrieval
+        # tuning (machine-global, like the floors above, but stored in
+        # retrieval-tuning.toml rather than app_state). Empty when the file
+        # is absent or unusable → every KG_TIER_* key OMITTED → search uses
+        # kg_query_core's calibrated defaults.
+        retrieval_tuning_env = _retrieval_tuning.projected_env()
 
         # v0.2.73 Concern-A/C: machine-GLOBAL RL telemetry opt-outs. The GUI's
         # global Preferences toggles write these app_state keys ("true"/"false");
@@ -2279,6 +2296,12 @@ def project_env_from_db(
     # the raw string (already stripped by _fetch_app_state_str).
     _set("VCO_CODE_GRAPH_RETRIEVAL_FLOOR", codegraph_retrieval_floor)
     _set("VCO_CODE_GRAPH_POST_RERANK_FLOOR", codegraph_post_rerank_floor)
+    # v0.2.114: KG score tiers, both sets (KG_TIER_* and KG_TIER_*_ARCTIC);
+    # kg_query_core.resolve_tier_thresholds picks the set of the active
+    # embedding profile. Emitted only when retrieval-tuning.toml holds usable
+    # values (see where `retrieval_tuning_env` is read above).
+    for _rt_key in _retrieval_tuning.ENV_KEYS.values():
+        _set(_rt_key, retrieval_tuning_env.get(_rt_key))
     # v0.2.73 Concern-A/C: GLOBAL leg of the two-level RL telemetry gate. Emitted
     # only when the app_state row is present (absent → OMITTED → resolver treats
     # the missing global env as "not globally disabled"). Raw string projected

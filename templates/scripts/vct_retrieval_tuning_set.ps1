@@ -39,6 +39,17 @@
 # writer. Headless callers update the file directly; the hub re-reads
 # on every /config response (no in-memory cache for these values), so
 # the next resolver call observes the change immediately.
+#
+# v0.2.114: the file holds two sets of the four KG tiers — kg_tier_* for
+# the default embedding family and kg_tier_*_arctic for the arctic model —
+# each validated on its own. -Reset resets BOTH sets (the launcher panel's
+# reset touches only the active profile's set). Search reads the values from
+# the projected KG_TIER_* / KG_TIER_*_ARCTIC env, which this script does not
+# rewrite: they reach the projects at the next env re-projection (a save in
+# the panel, Preferences → "Re-render env for all projects", or an Update
+# bundle). The retired code_graph_score_floor field is superseded by the
+# code-graph post-rerank floor (Preferences → Code graph search floors); it is
+# not written any more and an old file that has it is read without it.
 
 [CmdletBinding(DefaultParameterSetName = 'Field')]
 param(
@@ -60,12 +71,21 @@ $ErrorActionPreference = 'Stop'
 # Calibrated defaults — must match the Rust struct, the Svelte panel,
 # the bash sibling, and the get.ps1 fallback. DO NOT CHANGE.
 $DefaultTuning = [ordered]@{
-    code_graph_score_floor = 0.35
-    kg_tier_min            = 0.42
-    kg_tier_single_chunk   = 0.55
-    kg_tier_three_chunks   = 0.65
-    kg_tier_full           = 0.75
+    kg_tier_min                 = 0.42
+    kg_tier_single_chunk        = 0.55
+    kg_tier_three_chunks        = 0.65
+    kg_tier_full                = 0.75
+    kg_tier_min_arctic          = 0.30
+    kg_tier_single_chunk_arctic = 0.45
+    kg_tier_three_chunks_arctic = 0.56
+    kg_tier_full_arctic         = 0.68
 }
+
+# The two sets, each in tier order (strictly increasing).
+$TierSets = @(
+    @('kg_tier_min', 'kg_tier_single_chunk', 'kg_tier_three_chunks', 'kg_tier_full'),
+    @('kg_tier_min_arctic', 'kg_tier_single_chunk_arctic', 'kg_tier_three_chunks_arctic', 'kg_tier_full_arctic')
+)
 
 function Write-VctWarn([string]$Message) {
     [Console]::Error.WriteLine("[vct-retrieval-tuning] $Message")
@@ -135,20 +155,17 @@ function Test-TuningInvariant {
             return $false
         }
     }
-    if (-not ($Tuning['kg_tier_min'] -lt $Tuning['kg_tier_single_chunk'])) {
-        Write-VctWarn ("kg_tier_min ({0}) must be < kg_tier_single_chunk ({1})" `
-            -f $Tuning['kg_tier_min'], $Tuning['kg_tier_single_chunk'])
-        return $false
-    }
-    if (-not ($Tuning['kg_tier_single_chunk'] -lt $Tuning['kg_tier_three_chunks'])) {
-        Write-VctWarn ("kg_tier_single_chunk ({0}) must be < kg_tier_three_chunks ({1})" `
-            -f $Tuning['kg_tier_single_chunk'], $Tuning['kg_tier_three_chunks'])
-        return $false
-    }
-    if (-not ($Tuning['kg_tier_three_chunks'] -lt $Tuning['kg_tier_full'])) {
-        Write-VctWarn ("kg_tier_three_chunks ({0}) must be < kg_tier_full ({1})" `
-            -f $Tuning['kg_tier_three_chunks'], $Tuning['kg_tier_full'])
-        return $false
+    # Strict ordering within each set (the two sets are independent).
+    foreach ($set in $TierSets) {
+        for ($i = 0; $i -lt $set.Count - 1; $i++) {
+            $lo = $set[$i]
+            $hi = $set[$i + 1]
+            if (-not ([double]$Tuning[$lo] -lt [double]$Tuning[$hi])) {
+                Write-VctWarn ("{0} ({1}) must be < {2} ({3})" `
+                    -f $lo, $Tuning[$lo], $hi, $Tuning[$hi])
+                return $false
+            }
+        }
     }
     return $true
 }
@@ -199,8 +216,12 @@ Usage:
   vct_retrieval_tuning_set.ps1 -Field NAME -Value V
   vct_retrieval_tuning_set.ps1 -Reset
 
-Fields: code_graph_score_floor, kg_tier_min, kg_tier_single_chunk,
-        kg_tier_three_chunks, kg_tier_full
+Fields: kg_tier_min, kg_tier_single_chunk, kg_tier_three_chunks,
+        kg_tier_full, and the same four ending in _arctic
+        (the set the arctic embedding model uses)
+
+-Reset resets both sets. The projects pick the values up at the next env
+re-projection (Preferences > "Re-render env for all projects").
 
 Exit codes:
   0  success

@@ -318,6 +318,13 @@ const MCP_RELEVANT_ENV_KEYS: &[&str] = &[
     "KG_TIER_SINGLE_CHUNK",
     "KG_TIER_THREE_CHUNKS",
     "KG_TIER_FULL",
+    // v0.2.114: the arctic set of the same four tiers. Both sets are now
+    // projected from Preferences → Retrieval tuning (retrieval-tuning.toml),
+    // so a save must reload a running MCP for either embedding family.
+    "KG_TIER_MIN_ARCTIC",
+    "KG_TIER_SINGLE_CHUNK_ARCTIC",
+    "KG_TIER_THREE_CHUNKS_ARCTIC",
+    "KG_TIER_FULL_ARCTIC",
     "KG_HYBRID_ALPHA",
     "KG_HYBRID_CHUNK_BUDGET",
     // v0.2.75 P3f: over-fetch multiplier (fetch N×limit from Weaviate before
