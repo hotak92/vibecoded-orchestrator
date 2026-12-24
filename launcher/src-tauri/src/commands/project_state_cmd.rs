@@ -594,26 +594,24 @@ const MCP_PERMISSION_SUBJECT: &str = "@project";
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ProjectMcpPermission {
     pub server_id: String,
+    /// What Claude Code honours: false iff the name is in
+    /// `~/.claude.json projects[<path>].disabledMcpServers`.
     pub enabled: bool,
-    /// True iff the launcher has an explicit `project_permissions` row
-    /// for this (project, server). When false, `enabled` is reporting
-    /// the default state and the GUI should NOT render an active-toggle
-    /// indicator beyond the regular on/off switch.
+    /// True iff the launcher has its OWN "off" record (a
+    /// `project_permissions` row) for this (project, server). It normally is
+    /// the opposite of `enabled`; when it is not, the list was changed
+    /// outside the launcher and the GUI says so.
     pub explicit: bool,
 }
 
 /// List the per-project enable/disable state for every MCP server the
 /// caller is interested in. Caller passes the canonical list of server
-/// IDs (typically the keys from `get_mcp_servers()` + any custom servers
-/// from `~/.claude.json`); the backend looks up each one and reports
-/// the resolved state.
+/// IDs (the keys from `get_mcp_servers()` + the project's registry rows);
+/// the backend looks up each one and reports the resolved state.
 ///
 /// Rationale for caller-supplied IDs: the `mcp_servers` source-of-truth
 /// is `OrchestratorConfig.mcp_servers` (in `~/.vct/orchestrator.json`)
-/// + `~/.claude.json` for custom user-added servers — both live OUTSIDE
-/// this DB. Asking the caller to pass IDs keeps this command pure-DB
-/// (no JSON file probes) and lets the GUI render `<list of all servers>
-/// + <toggle for each>` in one round trip without a second API call.
+/// plus the project's registry rows; the GUI already holds both when it asks.
 #[command]
 pub async fn list_project_mcp_permissions(
     project_id: String,
@@ -1432,12 +1430,8 @@ pub async fn set_project_codegraph_binding(
 
 // ─── Tests ──────────────────────────────────────────────────────────────
 //
-// These tests cover the 0.2.x backlog #5 per-project MCP toggle. They
-// exercise the DB-only path so they run in any environment (no keychain,
-// no Tauri runtime). The two commands are pure wrappers over the
-// `project_permissions` table; tests target the resolution logic in
-// `list_project_mcp_permissions` and the upsert/delete semantics in
-// `set_project_mcp_permission`.
+// The per-project MCP toggle tests drive the `*_with_claude_json` cores
+// with an in-memory DB and a temp file, never the real `~/.claude.json`.
 
 #[cfg(test)]
 mod ensure_target_tests {
@@ -2159,35 +2153,15 @@ mod tests {
         );
     }
 
-    /// Replicate `list_project_mcp_permissions`'s DB-only logic (the
-    /// #[command] requires Tauri State, but the inner work is just
-    /// `list_project_permissions` + an in-memory join).
-    fn list_mcp_perms(db: &Db, project_id: &str, server_ids: &[&str]) -> Vec<ProjectMcpPermission> {
-        let rows = db.list_project_permissions(project_id).unwrap();
-        server_ids
-            .iter()
-            .map(|sid| {
-                let row = rows.iter().find(|r| {
-                    r.kind == "mcp_server" && r.subject == MCP_PERMISSION_SUBJECT && r.value == *sid
-                });
-                let (enabled, explicit) = match row {
-                    Some(r) => {
-                        let enabled = r
-                            .config
-                            .get("enabled")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(true);
-                        (enabled, true)
-                    }
-                    None => (true, false),
-                };
-                ProjectMcpPermission {
-                    server_id: sid.to_string(),
-                    enabled,
-                    explicit,
-                }
-            })
-            .collect()
+    /// [`list_project_mcp_permissions`]'s core against a given file.
+    fn list_mcp_perms_in(
+        db: &Db,
+        project_id: &str,
+        server_ids: &[&str],
+        claude_json: &Path,
+    ) -> Result<Vec<ProjectMcpPermission>, String> {
+        let ids: Vec<String> = server_ids.iter().map(|s| s.to_string()).collect();
+        list_project_mcp_permissions_with_claude_json(db, project_id, &ids, claude_json)
     }
 
     /// Default: no rows in `project_permissions` → every requested server
@@ -2196,35 +2170,35 @@ mod tests {
     /// enabled, identical to pre-fix behaviour.
     #[test]
     fn list_mcp_permissions_defaults_to_enabled_when_no_rows() {
-        let db = make_db();
-        seed_project(&db, "pdef", "Default");
+        let (db, project_dir, tmp, claude_json) = mcp_toggle_fixture("pdef");
 
-        let perms = list_mcp_perms(&db, "pdef", &["weaviate-kg", "ollama", "playwright"]);
+        let ids = ["weaviate-kg", "ollama", "playwright"];
+        let perms = list_mcp_perms_in(&db, "pdef", &ids, &claude_json).unwrap();
         assert_eq!(perms.len(), 3);
         for p in &perms {
             assert!(p.enabled, "{} must default-enabled", p.server_id);
             assert!(!p.explicit, "{} must be marked non-explicit", p.server_id);
         }
+        std::fs::remove_dir_all(&project_dir).ok();
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     /// Disable one server → that row reports `enabled: false, explicit: true`;
     /// the other servers still default to enabled.
     #[test]
     fn disable_one_server_leaves_others_default_enabled() {
-        let db = make_db();
-        seed_project(&db, "ponly", "OnlyOne");
-
-        // Disable playwright.
-        db.add_project_permission(
+        let (db, project_dir, tmp, claude_json) = mcp_toggle_fixture("ponly");
+        set_project_mcp_permission_with_claude_json(
+            &db,
             "ponly",
-            MCP_PERMISSION_SUBJECT,
-            "mcp_server",
             "playwright",
-            &serde_json::json!({ "enabled": false }),
+            false,
+            &claude_json,
         )
         .unwrap();
 
-        let perms = list_mcp_perms(&db, "ponly", &["weaviate-kg", "ollama", "playwright"]);
+        let ids = ["weaviate-kg", "ollama", "playwright"];
+        let perms = list_mcp_perms_in(&db, "ponly", &ids, &claude_json).unwrap();
         let by_id: std::collections::HashMap<_, _> =
             perms.iter().map(|p| (p.server_id.as_str(), p)).collect();
         assert!(by_id["weaviate-kg"].enabled);
@@ -2233,6 +2207,8 @@ mod tests {
         assert!(!by_id["ollama"].explicit);
         assert!(!by_id["playwright"].enabled);
         assert!(by_id["playwright"].explicit);
+        std::fs::remove_dir_all(&project_dir).ok();
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     /// Re-enabling DELETES the row so the (project, server) pair falls
@@ -2241,41 +2217,59 @@ mod tests {
     /// flipped to `config.enabled=true`.
     #[test]
     fn enabling_back_deletes_the_row() {
-        let db = make_db();
-        seed_project(&db, "pflip", "Flip");
-
-        // Disable, then re-enable.
-        db.add_project_permission(
-            "pflip",
-            MCP_PERMISSION_SUBJECT,
-            "mcp_server",
-            "playwright",
-            &serde_json::json!({ "enabled": false }),
-        )
-        .unwrap();
-        // Row exists post-disable.
-        let rows = db.list_project_permissions("pflip").unwrap();
-        assert!(rows
-            .iter()
-            .any(|r| r.kind == "mcp_server" && r.value == "playwright"));
-
-        // Now re-enable using the same DELETE-by-key path the command takes.
-        db.delete_project_permission_by_key(
-            "pflip",
-            MCP_PERMISSION_SUBJECT,
-            "mcp_server",
-            "playwright",
-        )
-        .unwrap();
-
-        // Row gone — explicit=false again.
-        let rows = db.list_project_permissions("pflip").unwrap();
-        assert!(!rows
-            .iter()
-            .any(|r| r.kind == "mcp_server" && r.value == "playwright"));
-        let perms = list_mcp_perms(&db, "pflip", &["playwright"]);
+        let (db, project_dir, tmp, claude_json) = mcp_toggle_fixture("pflip");
+        let has_row = |db: &Db| {
+            db.list_project_permissions("pflip")
+                .unwrap()
+                .iter()
+                .any(|r| r.kind == "mcp_server" && r.value == "playwright")
+        };
+        for enabled in [false, true] {
+            set_project_mcp_permission_with_claude_json(
+                &db,
+                "pflip",
+                "playwright",
+                enabled,
+                &claude_json,
+            )
+            .unwrap();
+            assert_eq!(has_row(&db), !enabled);
+        }
+        let perms = list_mcp_perms_in(&db, "pflip", &["playwright"], &claude_json).unwrap();
         assert!(perms[0].enabled);
         assert!(!perms[0].explicit, "row must be gone, not just flipped");
+        std::fs::remove_dir_all(&project_dir).ok();
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The list answers with what Claude Code honours, also when the file was
+    /// changed outside the launcher, and never guesses when it cannot read it.
+    #[test]
+    fn list_mcp_permissions_reads_the_file_claude_code_honours() {
+        let (db, project_dir, tmp, claude_json) = mcp_toggle_fixture("pread");
+        set_project_mcp_permission_with_claude_json(&db, "pread", "notes-api", false, &claude_json)
+            .unwrap();
+        let read = |db: &Db| {
+            list_mcp_perms_in(db, "pread", &["notes-api", "playwright"], &claude_json).map(|v| {
+                v.into_iter()
+                    .map(|p| (p.enabled, p.explicit))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(read(&db).unwrap(), [(false, true), (true, false)]);
+
+        // Claude Code turns one on and the other off by itself.
+        let key = crate::mcp_registration::project_key_for_claude_json(&project_dir);
+        let body = serde_json::json!({
+            "projects": { key: { "disabledMcpServers": ["playwright"] } }
+        });
+        std::fs::write(&claude_json, body.to_string()).unwrap();
+        assert_eq!(read(&db).unwrap(), [(true, true), (false, false)]);
+
+        std::fs::write(&claude_json, "{ not json").unwrap();
+        assert!(read(&db).is_err(), "an unreadable file is not \"all on\"");
+        std::fs::remove_dir_all(&project_dir).ok();
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     /// v0.2.101: the per-project toggle must reach Claude Code. It writes the
@@ -2684,26 +2678,26 @@ mod tests {
     /// scoped on `project_id`, not on the server_id alone.
     #[test]
     fn disabling_for_one_project_does_not_affect_another() {
-        let db = make_db();
-        seed_project(&db, "pA_iso", "A");
+        let (db, project_dir, tmp, claude_json) = mcp_toggle_fixture("pA_iso");
         seed_project(&db, "pB_iso", "B");
-
-        db.add_project_permission(
+        set_project_mcp_permission_with_claude_json(
+            &db,
             "pA_iso",
-            MCP_PERMISSION_SUBJECT,
-            "mcp_server",
             "playwright",
-            &serde_json::json!({ "enabled": false }),
+            false,
+            &claude_json,
         )
         .unwrap();
 
         // pA sees disabled+explicit, pB still sees default-enabled.
-        let a = list_mcp_perms(&db, "pA_iso", &["playwright"]);
-        let b = list_mcp_perms(&db, "pB_iso", &["playwright"]);
+        let a = list_mcp_perms_in(&db, "pA_iso", &["playwright"], &claude_json).unwrap();
+        let b = list_mcp_perms_in(&db, "pB_iso", &["playwright"], &claude_json).unwrap();
         assert!(!a[0].enabled);
         assert!(a[0].explicit);
         assert!(b[0].enabled);
         assert!(!b[0].explicit);
+        std::fs::remove_dir_all(&project_dir).ok();
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     /// Re-disabling an already-disabled row is idempotent — UPSERT
@@ -2740,9 +2734,8 @@ mod tests {
     /// requires Tauri State). Asserts the populate-from-disk produces
     /// the same result as if the command itself were invoked.
     ///
-    /// Pattern mirrors `list_mcp_perms` above (same constraint: Tauri
-    /// State is not constructible in unit tests; replicate the logic
-    /// directly against the Db.)
+    /// Tauri State is not constructible in unit tests, so the logic is
+    /// replicated directly against the Db.
     fn rescan_logic(db: &Db, project_id: &str) -> Result<RescanReport, String> {
         let project = db
             .get_project(project_id)
