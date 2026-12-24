@@ -111,7 +111,8 @@
   } from '$lib/module-enable';
   import { listen as tauriListen, tauriAvailable } from '$lib/tauri';
   // v0.2.106: what turning the RL reranker on does (opt-in, owner 2026-11-12).
-  import { rlOptInExplainer } from '$lib/rl-scoring-default';
+  import { RL_RERANKER_MODULE_ID, rlOptInExplainer } from '$lib/rl-scoring-default';
+  import RlRerankerStatusPanel from './RlRerankerStatusPanel.svelte';
   // v0.2.97 (lane V): the hub polls each module's `runtime.health_check`;
   // the tile shows the result as a pill (unknown is never shown as down).
   import {
@@ -206,7 +207,6 @@
   // Long descriptions are clamped to a few lines so one verbose module does
   // not stretch its whole row; "Show more" opens that module alone in a
   // centred dialog with the full text, leaving the grid untouched.
-  const DESC_CLAMP_CHARS = 180;
   let descModule = $state<ModuleCatalogEntry | null>(null);
   const tier = $derived($license.cache?.orchestrator_tier ?? 'free');
 
@@ -873,7 +873,7 @@
   `enableState === undefined` means the read failed: render disabled and say
   so, rather than guessing a position (a guessed position is the lie).
 -->
-{#snippet enableCascadeControl(m: ModuleCatalogEntry, tileLicenseGated: boolean)}
+{#snippet enableCascadeControl(m: ModuleCatalogEntry, tileLicenseGated: boolean, inDialog = false)}
   {@const enableState = enableStates[m.id]}
   <!-- v0.2.100 W5R-02: while the module's effect is LOCKED (the RL scoring
        lock, served by the backend as `lock_reason`) no position is
@@ -903,6 +903,18 @@
           {MODULE_TRI_CHOICE_LABELS[choice]}
         </button>
       {/each}
+      {#if !inDialog && rlOptInExplainer(m.id)}
+        <!-- The long opt-in explanation used to sit in the card and made it
+             several times taller than its neighbours; it lives in the
+             Details dialog now, and its first words on hover. -->
+        <button
+          type="button"
+          class="mc-enable-info"
+          title={rlOptInExplainer(m.id)}
+          aria-label="How {m.name} works for this project"
+          onclick={() => (descModule = m)}
+        >?</button>
+      {/if}
     </div>
     <p class="mc-enable-line">
       {#if enableState === undefined}
@@ -917,7 +929,7 @@
         >
       {/if}
     </p>
-    {#if rlOptInExplainer(m.id)}
+    {#if inDialog && rlOptInExplainer(m.id)}
       <p class="mc-enable-line" data-testid="mc-enable-opt-in">{rlOptInExplainer(m.id)}</p>
     {/if}
   </div>
@@ -1189,21 +1201,11 @@
             </div>
           </div>
           <p class="card-desc clamped">{m.description || 'No description provided.'}</p>
-          {#if (m.description ?? '').length > DESC_CLAMP_CHARS}
-            <button type="button" class="desc-toggle" onclick={() => (descModule = m)} aria-haspopup="dialog">
-              Show more
-            </button>
-          {/if}
           <!-- v0.2.100 (WP-08, F-W1-03): the backend's catalog warning (module
                no longer in the catalog, or versions that cannot be ordered) —
                set by `modules.rs`, never rendered before. -->
           {#if m.catalog_warning}
             <p class="card-catalog-warning" data-testid="catalog-warning">{m.catalog_warning}</p>
-          {/if}
-          {#if m.compatibility_hosts.length}
-            <p class="card-hosts">
-              Hosts: {m.compatibility_hosts.join(', ')}
-            </p>
           {/if}
           {#if display.kind === 'errored'}
             <!-- v0.2.35 (Agent J): error/broken tile — explicit
@@ -1240,13 +1242,13 @@
           {/if}
           <div class="card-footer">
             {#if display.kind === 'bundled'}
-              <!-- Bug 16: launcher itself — no Install/Uninstall -->
-              <span class="status-badge status-badge-bundled">Bundled</span>
+              <!-- Bug 16: launcher itself — no Install/Uninstall. The head
+                   badge already says "Bundled"; the footer says what that
+                   means for the user. -->
+              <span class="card-footer-note">Ships with VCO, nothing to set.</span>
             {:else if display.kind === 'included'}
-              <!-- Bug 16: KG / Code Graph — shipped with orchestrator -->
-              <span class="status-badge status-badge-included"
-                >Included with {display.parent_id}</span
-              >
+              <!-- Bug 16: KG / Code Graph — shipped with orchestrator. The
+                   head badge says "Included"; the parent is in Details. -->
               {#if display.cta_route}
                 <button
                   class="btn-3d btn-3d-ghost btn-3d-sm"
@@ -1437,14 +1439,20 @@
               </button>
             {:else}
               <!-- display.kind === 'available' && !needs_license -->
+              {@const repairOnly = showsProjectSettingControl(m)}
               <button
-                class="btn-3d btn-3d-primary btn-3d-sm"
+                class="btn-3d btn-3d-sm"
+                class:btn-3d-primary={!repairOnly}
+                class:btn-3d-ghost={repairOnly}
                 onclick={() => handleInstall(m)}
                 disabled={installing || !project}
-                aria-label="Install {m.name}"
+                aria-label="{repairOnly ? 'Reinstall' : 'Install'} {m.name}"
+                title={repairOnly
+                  ? 'Already installed for every project. Reinstall repairs a damaged install; it does not turn the module on or off.'
+                  : undefined}
                 data-testid="btn-install"
               >
-                Install
+                {repairOnly ? 'Reinstall' : 'Install'}
               </button>
               {#if showsProjectSettingControl(m)}
                 <!-- v0.2.91 decision #23 (F-3): a GLOBAL-scope module that IS
@@ -1458,6 +1466,14 @@
                 {@render enableCascadeControl(m, moduleIsLicenseGated(m, $license.cache))}
               {/if}
             {/if}
+            <button
+              type="button"
+              class="card-details-btn"
+              onclick={() => (descModule = m)}
+              aria-haspopup="dialog"
+            >
+              Details
+            </button>
           </div>
         </div>
       {/each}
@@ -1521,7 +1537,33 @@
       <p class="card-meta"><span class="mono">v{descModule?.version}</span> · {descModule?.category}</p>
     {/snippet}
     {#snippet body()}
-      <p class="desc-dialog-text">{descModule?.description}</p>
+      {@const dm = descModule}
+      {#if dm}
+        <p class="desc-dialog-text">{dm.description || 'No description provided.'}</p>
+        <dl class="desc-dialog-info">
+          {#if dm.compatibility_hosts.length}
+            <dt>Hosts</dt>
+            <dd>{dm.compatibility_hosts.join(', ')}</dd>
+          {/if}
+          {#if dm.kind === 'subcomponent' && dm.parent_id}
+            <dt>Included with</dt>
+            <dd>{dm.parent_id}</dd>
+          {/if}
+        </dl>
+        <!-- The same per-project control the card shows (a global module
+             installed on this host, or one with its own install row here),
+             with its full explanation, which the card no longer carries. -->
+        {#if scope === 'project' && project && (showsProjectSettingControl(dm) || (getInstalledRow(dm) && installedTileUsesCascade(dm)))}
+          <h3 class="desc-dialog-sub">For {project.name}</h3>
+          {@render enableCascadeControl(dm, moduleIsLicenseGated(dm, $license.cache), true)}
+        {/if}
+        {#if scope === 'project' && project && dm.id === RL_RERANKER_MODULE_ID}
+          <!-- The reranker's training status, the same panel its config page
+               shows (weights, last training, data collected, the gate). -->
+          <h3 class="desc-dialog-sub">Training</h3>
+          <RlRerankerStatusPanel projectId={project.id} />
+        {/if}
+      {/if}
     {/snippet}
     {#snippet footer()}
       <button type="button" class="btn-3d btn-3d-sm" onclick={() => (descModule = null)}>Close</button>
@@ -1878,11 +1920,6 @@
     color: var(--color-purple, #b29bff);
     border: 1px solid rgba(123, 95, 255, 0.3);
   }
-  .status-badge-included {
-    background: rgba(0, 191, 166, 0.08);
-    color: var(--color-teal);
-    border: 1px solid rgba(0, 191, 166, 0.25);
-  }
 
   .card-meta {
     font-size: 11px;
@@ -1899,8 +1936,8 @@
   .card-desc.clamped {
     flex: 0 0 auto;
     display: -webkit-box;
-    -webkit-line-clamp: 4;
-    line-clamp: 4;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
@@ -1915,23 +1952,26 @@
     color: var(--color-light, #e8ecf8);
     white-space: pre-line;
   }
-  .desc-toggle {
-    align-self: flex-start;
-    margin-top: -4px;
-    padding: 0;
-    background: none;
-    border: none;
-    color: var(--color-teal);
+  .desc-dialog-info {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 4px 14px;
+    margin: 14px 0 0;
     font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
   }
-
-  .card-hosts {
-    font-size: 10px;
-    color: var(--color-muted);
+  .desc-dialog-info dt {
+    color: var(--color-mid);
+  }
+  .desc-dialog-info dd {
+    margin: 0;
+  }
+  .desc-dialog-sub {
+    margin: 18px 0 8px;
+    font-size: 11px;
+    font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.5px;
+    color: var(--color-mid);
   }
 
   .card-error {
@@ -1992,12 +2032,36 @@
     overflow-y: auto;
   }
 
+  /* The footer sits at the bottom of every card (the description no longer
+     grows), and wraps: the per-project control takes a whole line, which it
+     could not do in a row that never wrapped. Details is always last. */
   .card-footer {
+    margin-top: auto;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding-top: 6px;
+    gap: 8px 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .card-footer-note {
+    font-size: 11px;
+    color: var(--color-mid);
+  }
+  .card-details-btn {
+    margin-left: auto;
+    padding: 0;
+    background: none;
+    border: none;
+    color: var(--color-teal);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .card-details-btn:focus-visible,
+  .mc-enable-info:focus-visible {
+    outline: 2px solid var(--color-teal);
+    outline-offset: 2px;
   }
 
   /* In-flight install: the two progress lines take the footer's width. */
@@ -2047,7 +2111,24 @@
   }
   .mc-enable-seg {
     display: inline-flex;
+    align-items: center;
     gap: 4px;
+  }
+  .mc-enable-info {
+    width: 18px;
+    height: 18px;
+    margin-left: 4px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--color-mid);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .mc-enable-info:hover {
+    color: var(--color-light);
   }
   .mc-enable-btn {
     background: rgba(255, 255, 255, 0.05);
