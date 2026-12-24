@@ -60,16 +60,24 @@ pub struct KgGrant {
     pub level: String, // "read" | "write" | "none"
 }
 
-/// The level `rows` (one project's `kg_list_access`) give for a collection.
-/// Weaviate capitalises the class of a bound name, so a row may differ from
-/// the class only in case; an exact row decides first. `None` = no row.
+/// Do both names mean one Weaviate class? Weaviate capitalises the first
+/// letter of a class, so a record may differ there and nowhere else: a name
+/// that differs in the case of another letter can be another install's notes.
+fn same_class(a: &str, b: &str) -> bool {
+    let (mut a, mut b) = (a.chars(), b.chars());
+    match (a.next(), b.next()) {
+        (Some(x), Some(y)) => x.eq_ignore_ascii_case(&y) && a.as_str() == b.as_str(),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// The level `rows` (one project's `kg_list_access`) give for a collection
+/// ([`same_class`]); an exact row decides first. `None` = no row.
 fn access_level_of<'a>(rows: &'a [(String, String)], collection: &str) -> Option<&'a str> {
     rows.iter()
         .find(|(name, _)| name == collection)
-        .or_else(|| {
-            rows.iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(collection))
-        })
+        .or_else(|| rows.iter().find(|(name, _)| same_class(name, collection)))
         .map(|(_, level)| level.as_str())
 }
 
@@ -1542,13 +1550,13 @@ fn apply_access_changes(db: &Db, collection: &str, changes: &[KgGrant]) -> Resul
                 c.level, c.project_id, collection
             ));
         }
-        // Every row that names this collection, whatever its case: one left
+        // Every row that names this collection ([`same_class`]): one left
         // behind would keep the access that was just taken away.
         let mut names: Vec<String> = db
             .kg_list_access(&c.project_id)?
             .into_iter()
             .map(|(name, _)| name)
-            .filter(|name| name.eq_ignore_ascii_case(collection))
+            .filter(|name| same_class(name, collection))
             .collect();
         if names.is_empty() {
             names.push(collection.to_string());
@@ -1570,7 +1578,11 @@ pub async fn kg_set_collection_access_mode(
     db: State<'_, Db>,
 ) -> Result<(), String> {
     if req.mode == "changes" {
-        apply_access_changes(&db, &req.collection, &req.changes)?;
+        let applied = apply_access_changes(&db, &req.collection, &req.changes);
+        // First, and also after a failure: part of it may be stored, and the
+        // running sessions must know about what is.
+        refresh_env_after_access_change(app).await;
+        applied?;
         db.audit(
             "kg_collection_access_mode_set",
             Some(&req.owner_project_id),
@@ -1580,7 +1592,6 @@ pub async fn kg_set_collection_access_mode(
                 "changes": req.changes,
             }),
         )?;
-        refresh_env_after_access_change(app).await;
         return Ok(());
     }
     if !matches!(
@@ -1674,6 +1685,7 @@ pub async fn kg_set_collection_access_mode(
         };
         db.kg_set_access(&p.id, &req.collection, level)?;
     }
+    refresh_env_after_access_change(app).await;
     db.audit(
         "kg_collection_access_mode_set",
         Some(&req.owner_project_id),
@@ -1683,7 +1695,6 @@ pub async fn kg_set_collection_access_mode(
             "project_count": req.project_ids.len(),
         }),
     )?;
-    refresh_env_after_access_change(app).await;
     Ok(())
 }
 
@@ -2644,6 +2655,26 @@ mod tests {
                 some("read"),
                 None
             ],
+        );
+    }
+
+    /// A grant for one collection never opens another whose name differs in
+    /// the case of a letter inside: that can be another install's notes.
+    #[test]
+    fn a_grant_does_not_open_a_collection_with_a_similar_name() {
+        let db = Db::open_in_memory().unwrap();
+        seed_owners(&db);
+        db.kg_set_access("p2", "VibecodedNotes_KnowledgeGraph", "read")
+            .unwrap();
+        let read = |name: &str| super::require_kg_read(&db, "p2", name);
+        assert!(read("VibecodedNotes_KnowledgeGraph").is_ok());
+        assert!(read("vibecodedNotes_KnowledgeGraph").is_ok(), "one class");
+        assert!(read("VibeCodedNotes_KnowledgeGraph").is_err());
+        let c = "VibeCodedNotes_KnowledgeGraph";
+        super::apply_access_changes(&db, c, &[grant("p2", "none")]).unwrap();
+        assert!(
+            read("VibecodedNotes_KnowledgeGraph").is_ok(),
+            "and changing one leaves the other"
         );
     }
 
