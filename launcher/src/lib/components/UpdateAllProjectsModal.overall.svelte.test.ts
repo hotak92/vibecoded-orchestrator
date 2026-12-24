@@ -320,3 +320,86 @@ describe('UpdateAllProjectsModal: run in background', () => {
     expect(document.querySelector('.ua-title')?.textContent).toContain('Update all projects');
   });
 });
+
+describe('UpdateAllProjectsModal: the report lists projects, their lines on demand', () => {
+  function row(
+    id: string,
+    name: string,
+    over: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      project_id: id,
+      project_name: name,
+      status: 'succeeded',
+      error: null,
+      warnings: [],
+      notices: ['Code graph: nothing queued', 'Knowledge sync: nothing needed'],
+      summary: null,
+      ...over,
+    };
+  }
+
+  async function openReport(rows: Record<string, unknown>[]) {
+    h.updateAll.mockResolvedValue({
+      updated: rows,
+      total_succeeded: rows.filter((r) => r.status === 'succeeded').length,
+      total_failed: rows.filter((r) => r.status === 'failed').length,
+      total_skipped: rows.filter((r) => r.status === 'skipped').length,
+    });
+    app = mount(UpdateAllProjectsModal, {
+      target: document.body,
+      props: { open: true, autoStart: true, projectIds: rows.map((r) => String(r.project_id)) },
+    });
+    await settle();
+  }
+
+  const names = () =>
+    [...document.querySelectorAll('.ua-rows .ua-row-name')].map((n) => n.textContent?.trim());
+  const chip = (label: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>('.ua-filters .ua-chip')].find((c) =>
+      c.textContent?.startsWith(label),
+    )!;
+
+  it('opens on the projects that need attention, with counts on every filter', async () => {
+    await openReport([
+      row('a', 'my-shop'),
+      row('b', 'travel-app', { warnings: ['bundled skill x has no model'] }),
+      row('c', 'notes-api', { status: 'skipped', skip_reason: 'bundle already current', notices: [] }),
+    ]);
+    expect(chip('Needs attention').getAttribute('aria-pressed')).toBe('true');
+    expect(chip('Needs attention').textContent).toContain('1');
+    expect(chip('All').textContent).toContain('3');
+    expect(chip('Skipped').textContent).toContain('1');
+    expect(names()).toEqual(['travel-app']);
+
+    chip('All').click();
+    flushSync();
+    expect(names()).toEqual(['my-shop', 'travel-app', 'notes-api']);
+  });
+
+  it('a clean run opens on All, and a project lines stay closed until its name is clicked', async () => {
+    await openReport([row('a', 'my-shop'), row('b', 'travel-app')]);
+    expect(chip('All').getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelectorAll('.ua-row-notice').length).toBe(0);
+
+    const toggle = document.querySelector<HTMLButtonElement>('.ua-row-toggle')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    toggle.click();
+    flushSync();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const notices = [...document.querySelectorAll('.ua-row-notice')].map((n) => n.textContent);
+    expect(notices).toEqual(['Code graph: nothing queued', 'Knowledge sync: nothing needed']);
+
+    toggle.click();
+    flushSync();
+    expect(document.querySelectorAll('.ua-row-notice').length).toBe(0);
+  });
+
+  it('a filter with no project says so', async () => {
+    await openReport([row('a', 'my-shop')]);
+    chip('Failed').click();
+    flushSync();
+    expect(names()).toEqual([]);
+    expect(document.querySelector('.ua-rows-empty')?.textContent).toContain('No project in this filter');
+  });
+});

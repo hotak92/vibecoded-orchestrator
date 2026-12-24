@@ -71,6 +71,14 @@
   } from '$lib/types/launcher';
 
   import type { UpdateAllOutcome } from '$lib/bundle-staleness';
+  import {
+    REPORT_FILTERS,
+    defaultFilter,
+    detailCount,
+    filterCounts,
+    matchesFilter,
+    type ReportFilter,
+  } from './update-all-report-filter';
 
   // `onFinished` fires exactly once per run, when the modal reaches its
   // `done` phase — on success, on a partial run, and when the run itself
@@ -176,6 +184,26 @@
   }
   let stopOnError = $state(true);
   let report = $state<UpdateAllReport | null>(null);
+  // Done-phase list: one line per project plus a filter; a project's lines
+  // open on demand (update-all-report-filter.ts). `reportFilter` null = the
+  // default for this report (the problems when there are any, else all).
+  let reportFilter = $state<ReportFilter | null>(null);
+  let expandedRows = $state<Set<string>>(new Set());
+  const counts = $derived(
+    filterCounts(report?.updated ?? [], (id) => staleFor(id).length),
+  );
+  const activeFilter = $derived(reportFilter ?? defaultFilter(counts));
+  const shownRows = $derived(
+    (report?.updated ?? []).filter((r) =>
+      matchesFilter(r, activeFilter, staleFor(r.project_id).length),
+    ),
+  );
+  function toggleRow(projectId: string) {
+    const next = new Set(expandedRows);
+    if (next.has(projectId)) next.delete(projectId);
+    else next.add(projectId);
+    expandedRows = next;
+  }
   let runError = $state<string | null>(null);
 
   const projectCount = $derived(projectIds ? projectIds.length : $projects.projects.length);
@@ -407,6 +435,8 @@
           : { stop_on_error: stopOnError },
       );
       report = r;
+      reportFilter = null;
+      expandedRows = new Set();
       finishRun('completed');
       // MAJOR-2: only the BOUNDARY listener is done (no more started/finished
       // events will come). The two sub-event listeners stay ALIVE — kg-sync /
@@ -685,70 +715,110 @@
           <strong>{report.total_failed}</strong> failed,
           <strong>{report.total_skipped}</strong> skipped.
         </p>
-        <ul class="ua-rows">
-          {#each report.updated as r (r.project_id)}
-            {@const stale = staleFor(r.project_id)}
-            <li class="ua-row ua-row-{r.status}">
-              <span class="ua-row-icon">{statusIcon(r.status)}</span>
-              <span class="ua-row-name">{r.project_name}</span>
-              <span class="ua-row-status">{statusLabel(r.status)}</span>
-              {#if r.skip_reason}
-                <span class="ua-row-skip-reason">{r.skip_reason}</span>
-              {/if}
-              {#if r.error}
-                <details class="ua-row-error-details">
-                  <summary class="ua-row-error-summary">
-                    <span class="ua-disclosure-caret" aria-hidden="true">▸</span>
-                    Failed — show error
-                  </summary>
-                  <pre class="ua-row-error-body">{r.error}</pre>
-                </details>
-              {/if}
-              {#if r.warnings.length > 0}
-                <details class="ua-row-warnings-details">
-                  <summary class="ua-row-warnings-summary">
-                    <span class="ua-disclosure-caret" aria-hidden="true">▸</span>
-                    {r.warnings.length} warning{r.warnings.length === 1 ? '' : 's'}
-                    — show details
-                  </summary>
-                  <ul class="ua-warnings-list">
-                    {#each r.warnings as w, i (i)}
-                      <li
-                        class="ua-warning-item"
-                        class:ua-warning-error={isErrorWarning(w)}
-                        class:ua-warning-info={!isErrorWarning(w)}
-                      >
-                        {w}
-                      </li>
-                    {/each}
-                  </ul>
-                </details>
-              {/if}
-              {#each r.notices ?? [] as n, i (i)}
-                <!-- v0.2.103 (plan item 17): informational notice, e.g. the
-                     one-time "Created a local git repository (no remote, nothing committed)". -->
-                <div class="ua-row-notice">{n}</div>
-              {/each}
-              {#if stale.length > 0}
-                <!-- Gap A: a derived collection is stale with no data-preserving
-                     migration. Surface the REAL interactive resolve, not a toast. -->
-                <div class="ua-row-resync">
-                  <span class="ua-resync-text">
-                    ⚠ {stale.length} collection{stale.length === 1 ? '' : 's'}
-                    need{stale.length === 1 ? 's' : ''} re-sync
-                  </span>
-                  <button
-                    class="ua-resync-btn"
-                    onclick={() => openResolve(r.project_id, r.project_name)}
-                    title="Open the Regenerate / Keep-previous / Defer choice for this project"
-                  >
-                    Resolve
-                  </button>
-                </div>
-              {/if}
-            </li>
+        <div class="ua-filters" role="group" aria-label="Show projects">
+          {#each REPORT_FILTERS as f (f.id)}
+            <button
+              type="button"
+              class="ua-chip ua-chip-{f.id}"
+              class:ua-chip-on={activeFilter === f.id}
+              aria-pressed={activeFilter === f.id}
+              onclick={() => (reportFilter = f.id)}
+            >
+              {f.label}<span class="ua-chip-n">{counts[f.id]}</span>
+            </button>
           {/each}
-        </ul>
+        </div>
+        {#if shownRows.length === 0}
+          <p class="ua-rows ua-rows-empty">No project in this filter.</p>
+        {:else}
+          <ul class="ua-rows">
+            {#each shownRows as r (r.project_id)}
+              {@const stale = staleFor(r.project_id)}
+              {@const details = detailCount(r)}
+              {@const isOpen = expandedRows.has(r.project_id)}
+              <li
+                class="ua-row ua-row-{r.status}"
+                class:ua-row-warned={r.status === 'succeeded' && r.warnings.length > 0}
+              >
+                <span class="ua-row-icon">
+                  {r.status === 'succeeded' && r.warnings.length > 0 ? '!' : statusIcon(r.status)}
+                </span>
+                {#if details > 0}
+                  <button
+                    type="button"
+                    class="ua-row-toggle"
+                    aria-expanded={isOpen}
+                    onclick={() => toggleRow(r.project_id)}
+                  >
+                    <span class="ua-disclosure-caret" class:ua-caret-open={isOpen} aria-hidden="true">▸</span>
+                    <span class="ua-row-name">{r.project_name}</span>
+                  </button>
+                {:else}
+                  <span class="ua-row-name">{r.project_name}</span>
+                {/if}
+                <span class="ua-row-meta">
+                  {#if r.warnings.length > 0}
+                    <span class="ua-badge ua-badge-warn">
+                      {r.warnings.length} warning{r.warnings.length === 1 ? '' : 's'}
+                    </span>
+                  {/if}
+                  {#if (r.notices?.length ?? 0) > 0}
+                    <span class="ua-badge ua-badge-note">
+                      {r.notices?.length} note{r.notices?.length === 1 ? '' : 's'}
+                    </span>
+                  {/if}
+                  <span class="ua-row-status">{statusLabel(r.status)}</span>
+                </span>
+                {#if isOpen}
+                  <div class="ua-row-details">
+                    {#if r.skip_reason}
+                      <span class="ua-row-skip-reason">{r.skip_reason}</span>
+                    {/if}
+                    {#if r.error}
+                      <pre class="ua-row-error-body">{r.error}</pre>
+                    {/if}
+                    {#if r.warnings.length > 0}
+                      <ul class="ua-warnings-list">
+                        {#each r.warnings as w, i (i)}
+                          <li
+                            class="ua-warning-item"
+                            class:ua-warning-error={isErrorWarning(w)}
+                            class:ua-warning-info={!isErrorWarning(w)}
+                          >
+                            {w}
+                          </li>
+                        {/each}
+                      </ul>
+                    {/if}
+                    {#each r.notices ?? [] as n, i (i)}
+                      <!-- v0.2.103 (plan item 17): informational notice, e.g. the
+                           one-time "Created a local git repository (no remote, nothing committed)". -->
+                      <div class="ua-row-notice">{n}</div>
+                    {/each}
+                  </div>
+                {/if}
+                {#if stale.length > 0}
+                  <!-- Gap A: a derived collection is stale with no data-preserving
+                       migration. Surface the REAL interactive resolve, not a toast.
+                       Always visible: it is an action, not a detail. -->
+                  <div class="ua-row-resync">
+                    <span class="ua-resync-text">
+                      ⚠ {stale.length} collection{stale.length === 1 ? '' : 's'}
+                      need{stale.length === 1 ? 's' : ''} re-sync
+                    </span>
+                    <button
+                      class="ua-resync-btn"
+                      onclick={() => openResolve(r.project_id, r.project_name)}
+                      title="Open the Regenerate / Keep-previous / Defer choice for this project"
+                    >
+                      Resolve
+                    </button>
+                  </div>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
         {#if probing}
           <p class="ua-hint ua-probing">Checking projects for collections that need re-syncing…</p>
         {/if}
@@ -947,32 +1017,108 @@
     letter-spacing: 0.4px;
     color: var(--color-mid, #aaa);
   }
-  .ua-row-skip-reason {
+  /* Done-phase filter chips (update-all-report-filter.ts). */
+  .ua-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 10px;
+  }
+  .ua-chip {
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--color-mid, #aaa);
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .ua-chip:hover {
+    color: var(--color-text, #e8ecf4);
+  }
+  .ua-chip:focus-visible,
+  .ua-row-toggle:focus-visible {
+    outline: 2px solid rgb(0, 191, 166);
+    outline-offset: 2px;
+  }
+  .ua-chip-n {
+    font-weight: 700;
+    margin-left: 4px;
+  }
+  .ua-chip-on {
+    border-color: rgb(0, 191, 166);
+    color: rgb(0, 191, 166);
+    background: rgba(0, 191, 166, 0.1);
+  }
+  .ua-chip-attention.ua-chip-on,
+  .ua-chip-warnings.ua-chip-on {
+    border-color: #ffc800;
+    color: #ffc800;
+    background: rgba(255, 200, 0, 0.08);
+  }
+  .ua-chip-failed.ua-chip-on {
+    border-color: var(--color-pink, #f99);
+    color: var(--color-pink, #f99);
+    background: rgba(255, 79, 160, 0.08);
+  }
+  .ua-rows-empty {
+    padding: 18px;
+    text-align: center;
+    color: var(--color-mid, #aaa);
+    font-size: 12px;
+  }
+  .ua-row-warned .ua-row-icon {
+    color: #ffc800;
+    background: rgba(255, 200, 0, 0.13);
+  }
+  .ua-row-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .ua-row-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ua-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .ua-badge-warn {
+    color: #ffc800;
+    background: rgba(255, 200, 0, 0.12);
+  }
+  .ua-badge-note {
+    color: var(--color-mid, #aaa);
+    background: rgba(255, 255, 255, 0.06);
+  }
+  /* A project's lines, opened from its name: they span the name and status
+     columns of the row grid, one under the other. */
+  .ua-row-details {
     grid-column: 2 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-bottom: 2px;
+  }
+  .ua-row-skip-reason {
     font-size: 11px;
     color: var(--color-mid, #aaa);
   }
-  /* Expandable error disclosure (v0.2.73): full error text on demand,
-     keyboard-accessible via native <details>/<summary>. */
-  .ua-row-error-details {
-    grid-column: 2 / -1;
-    margin-top: 4px;
-    font-size: 11px;
-  }
-  .ua-row-error-summary {
-    color: var(--color-pink, #f99);
-    background: rgba(255, 79, 160, 0.06);
-    padding: 4px 6px;
-    border-radius: 3px;
-    cursor: pointer;
-    list-style: none;
-    user-select: none;
-  }
-  .ua-row-error-summary::-webkit-details-marker {
-    display: none;
-  }
   .ua-row-error-body {
-    margin: 4px 0 0;
+    margin: 0;
     padding: 6px 8px;
     font-size: 11px;
     color: var(--color-pink, #f99);
@@ -981,34 +1127,21 @@
     white-space: pre-wrap;
     word-break: break-word;
   }
-
-  /* Expandable warnings disclosure (v0.2.73): the actual warning strings,
-     info/error-tinted via `isErrorWarning` (mirrors warning-severity.ts). */
-  .ua-row-warnings-details {
-    grid-column: 2 / -1;
-    margin-top: 4px;
-    font-size: 11px;
-  }
-  .ua-row-warnings-summary {
-    color: #ffc800;
-    cursor: pointer;
-    list-style: none;
-    user-select: none;
-  }
-  .ua-row-warnings-summary::-webkit-details-marker {
-    display: none;
-  }
   .ua-disclosure-caret {
     display: inline-block;
     transition: transform 0.15s ease;
-    margin-right: 2px;
     font-size: 9px;
+    color: var(--color-mid, #aaa);
   }
-  details[open] > summary .ua-disclosure-caret {
+  .ua-caret-open {
     transform: rotate(90deg);
   }
+  /* Notices sit in `.ua-row-details`, which spans the name and status
+     columns of the row grid. They used to be direct grid children with a
+     `flex-basis` (no effect in a grid), so two notices landed side by side,
+     the first squeezed into the 24px icon column. */
   .ua-row-notice {
-    flex-basis: 100%;
+    word-break: break-word;
     padding: 4px 6px;
     border-radius: 3px;
     font-size: 11px;
