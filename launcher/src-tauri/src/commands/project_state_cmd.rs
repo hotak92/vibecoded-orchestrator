@@ -2547,7 +2547,15 @@ mod tests {
             ] {
                 std::fs::write(&claude_json, before.to_string()).unwrap();
                 assert!(toggle(&db, "pundo", "notes-api", enabled, &claude_json).is_err());
-                assert_eq!(read_json(&claude_json), before);
+                let after = read_json(&claude_json);
+                // The entry is as it was. On Windows "off" may also stand
+                // under the other drive-letter spelling, with the same names.
+                assert_eq!(after["projects"][&key], before["projects"][&key]);
+                let off = |json| crate::mcp_registration::current_disabled_mcps(json, &project_dir);
+                assert_eq!(off(&after), off(&before));
+                if !cfg!(windows) {
+                    assert_eq!(after, before);
+                }
             }
         }
         std::fs::remove_dir_all(&project_dir).ok();
