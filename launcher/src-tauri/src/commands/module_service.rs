@@ -5384,12 +5384,41 @@ mod tests {
 
     impl Drop for RealPodmanResumeFixture {
         fn drop(&mut self) {
-            // Idempotent: a missing container (no podman, or the start
-            // failed) is a silent no-op. Runs before `_state` drops, so the
-            // bind-mounted scratch dir outlives the container.
-            let _ = std::process::Command::new("podman")
-                .args(["rm", "-f", &self.container_name()])
-                .output();
+            // Remove the container through the runtime the code under test
+            // really used: `start_container_for_module` resolves it with
+            // `detect_container_runtime`, which is docker on a Docker-only
+            // host. A hard-coded `podman rm -f` was a no-op there, so the
+            // container (restart policy `unless-stopped`, its scratch state
+            // dir gone) crash-looped on the host after the suite ended.
+            // The async resolver runs on its own thread with its own
+            // runtime: `drop` may run inside a tokio test's runtime, where
+            // a nested `block_on` panics. Both runtime names follow as a
+            // fallback for a resolver that fails. Idempotent: a missing
+            // container or binary is a silent no-op. Runs before `_state`
+            // drops, so the bind-mounted scratch dir outlives the container.
+            let name = self.container_name();
+            let mut runtimes: Vec<String> = Vec::new();
+            if let Ok(Ok(rt)) = std::thread::spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.block_on(super::detect_container_runtime()))
+            })
+            .join()
+            {
+                runtimes.push(rt);
+            }
+            for fallback in ["podman", "docker"] {
+                if !runtimes.iter().any(|r| r == fallback) {
+                    runtimes.push(fallback.to_string());
+                }
+            }
+            for runtime in &runtimes {
+                let _ = std::process::Command::new(runtime)
+                    .args(["rm", "-f", &name])
+                    .output();
+            }
         }
     }
 
