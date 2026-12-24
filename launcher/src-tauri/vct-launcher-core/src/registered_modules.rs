@@ -34,32 +34,98 @@ pub fn user_claude_json() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".claude.json"))
 }
 
-/// The `~/.claude.json` `projects` map key for a project folder.
+/// The `~/.claude.json` `projects` key to CREATE for a project folder.
 ///
-/// Claude Code keys the map by the path the session was OPENED in — the
-/// literal, as-entered folder path, not a symlink-resolved/canonicalized
-/// one (confirmed against Claude Code's own `disabledMcpServers` write on
-/// this machine, which sits under the literal project path). Keying by
-/// `fs::canonicalize` produced a physical path Claude Code never reads
-/// whenever the folder is reached through a symlink, silently voiding the
-/// per-project opt-out — so the key is the stored path AS GIVEN, and this
-/// ONE function is used by the writer and every reader so the two sides
-/// cannot drift apart.
+/// Claude Code keys the map by the path the session was OPENED in: the
+/// literal, as-entered folder path, not a symlink-resolved/canonicalized one.
+/// Keying by `fs::canonicalize` produced a physical path Claude Code never
+/// reads whenever the folder is reached through a symlink. On Windows it
+/// writes that path with forward slashes, whatever the launcher stored.
+///
+/// Only for creating an entry: an existing one may be spelled differently, so
+/// readers and writers find it through [`matching_project_keys`].
 pub fn project_key_for_claude_json(project_folder: &Path) -> String {
-    project_folder.to_string_lossy().to_string()
+    let path = project_folder.to_string_lossy();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    }
 }
 
-/// The project's current `disabledMcpServers` names in a parsed `~/.claude.json`.
-pub fn disabled_mcps(root: &Value, project_folder: &Path) -> Vec<String> {
-    root.get("projects")
-        .and_then(|p| p.get(project_key_for_claude_json(project_folder)))
-        .and_then(|e| e.get("disabledMcpServers"))
+/// True iff `key` names `folder`. POSIX: exact match. Windows: separators and
+/// letter case are ignored (Claude Code writes both `c:/x` and `C:/x`).
+pub fn is_key_of_folder(key: &str, folder: &str, windows: bool) -> bool {
+    if !windows {
+        return key == folder;
+    }
+    let norm = |p: &str| p.replace('\\', "/").to_lowercase();
+    norm(key) == norm(folder)
+}
+
+/// True iff Claude Code never reads this key: on Windows, one spelled with
+/// backslashes. Older launcher versions wrote those.
+pub fn is_leftover_key(key: &str, windows: bool) -> bool {
+    windows && key.contains('\\')
+}
+
+/// The keys a folder needs for a choice to hold however it is opened. On
+/// Windows Claude Code looks up the drive letter as the session was opened
+/// (`c:/x` from VS Code, `C:/x` from a terminal), so that is both; with one
+/// alone the launcher would say "off" while the other kind runs the server.
+pub fn keys_to_create(key: &str, windows: bool) -> Vec<String> {
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(drive), Some(':')) if windows && drive.is_ascii_alphabetic() => vec![
+            format!("{}{}", drive.to_ascii_lowercase(), &key[1..]),
+            format!("{}{}", drive.to_ascii_uppercase(), &key[1..]),
+        ],
+        _ => vec![key.to_string()],
+    }
+}
+
+/// Every key of the `projects` map that names this folder: the ONE home of
+/// the matching, for the reader and the writer.
+pub fn matching_project_keys(
+    projects: &serde_json::Map<String, Value>,
+    project_folder: &Path,
+) -> Vec<String> {
+    let folder = project_folder.to_string_lossy();
+    projects
+        .keys()
+        .filter(|key| is_key_of_folder(key, &folder, cfg!(windows)))
+        .cloned()
+        .collect()
+}
+
+/// The `disabledMcpServers` names of one `projects` entry.
+pub fn disabled_names(entry: &Value) -> Vec<String> {
+    entry
+        .get("disabledMcpServers")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect()
+}
+
+/// The names turned off for a project in a parsed `~/.claude.json`: the union
+/// over every spelling of the folder that Claude Code reads. A leftover
+/// backslash key is not part of it, because a name found only there is a
+/// server Claude Code still runs.
+pub fn disabled_mcps(root: &Value, project_folder: &Path) -> Vec<String> {
+    let Some(projects) = root.get("projects").and_then(|p| p.as_object()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = matching_project_keys(projects, project_folder)
+        .iter()
+        .filter(|key| !is_leftover_key(key, cfg!(windows)))
+        .flat_map(|key| disabled_names(&projects[key.as_str()]))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// One present, registered module and where it is switched on.

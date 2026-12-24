@@ -42,7 +42,7 @@
     try {
       collections = await invoke<KgCollectionAccess[]>('kg_list_collections', { projectId });
       if (!selected || !collections.some((c) => c.name === selected && c.access !== 'none')) {
-        const first = defaultCollection(collections);
+        const first = defaultCollection(collections, projectId);
         if (first) onBrowse(first);
       }
     } catch (e) {

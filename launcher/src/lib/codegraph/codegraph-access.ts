@@ -15,6 +15,18 @@ export async function readersOf(invoke: Invoke, ownerId: string): Promise<Set<st
   return new Set(matrix.readable_by.map((p) => p.id));
 }
 
+/** The grants to write when an access dialog is saved: only the projects
+ *  whose answer changed, so an untouched grant is never rewritten. */
+export function accessChanges(
+  before: ReadonlySet<string>,
+  after: ReadonlySet<string>,
+): Array<{ projectId: string; level: 'read' | 'none' }> {
+  return [
+    ...[...after].filter((id) => !before.has(id)).map((id) => ({ projectId: id, level: 'read' as const })),
+    ...[...before].filter((id) => !after.has(id)).map((id) => ({ projectId: id, level: 'none' as const })),
+  ];
+}
+
 /** Write only what the user changed; every other grant is left alone. */
 export async function saveReaders(
   invoke: Invoke,
@@ -22,14 +34,13 @@ export async function saveReaders(
   before: ReadonlySet<string>,
   after: ReadonlySet<string>,
 ): Promise<void> {
-  const changed = [...new Set([...before, ...after])].filter((id) => before.has(id) !== after.has(id));
   await Promise.all(
-    changed.map((id) =>
+    accessChanges(before, after).map(({ projectId, level }) =>
       invoke('codegraph_grant_access', {
         req: {
           grantor_project_id: ownerId,
-          grantee_project_id: id,
-          access_level: after.has(id) ? 'read' : 'none',
+          grantee_project_id: projectId,
+          access_level: level,
         },
       }),
     ),

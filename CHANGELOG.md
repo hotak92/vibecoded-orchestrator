@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.113] - 2026-12-23
+## [0.2.113] - 2026-12-24
 
 ### Added
 
@@ -164,7 +164,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compression stayed off without a word. A refusal now says why.
 - **Code Graph → "Assign access…" no longer takes away access you had given.** The dialog always showed every project
   unticked, and Save then revoked the access of all of them. It now shows who has access, writes only what you change,
-  and keeps Save off when the current access cannot be read.
+  and keeps Save off when the current access cannot be read. It also finds the owner of a project whose name has dashes
+  or spaces.
+- **Knowledge Graph → "Access…" starts from what is stored.** It always opened on "This project only", for a collection
+  and for a note, and Save could take away access you had given. It now shows who can read it, writes only what you
+  change, and asks for an explicit choice when you pick many notes at once.
+- **Windows: turning an MCP server off for one project works.** The choice was written under a spelling of the project's
+  path that Claude Code does not read, so the server kept running; the next update puts existing choices right. On every
+  system the switch now changes only its own server, so one you turned off in Claude Code itself stays off.
+- The Knowledge Graph page opens on the project's notes; for many projects it opened on their documents.
 - The guards for `rm`, `kill` and secrets see the command behind `env -u NAME`, `env -C folder` and `env -S "…"`, and more
   ways to print the whole environment are refused.
 - Windows: with PowerShell 7 from the Microsoft Store, VCO's scripts that restart themselves (the container start, Remote

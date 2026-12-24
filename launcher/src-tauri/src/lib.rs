@@ -279,6 +279,19 @@ fn cli_register_default_mcps(install_root: &std::path::Path) -> i32 {
     // machine's `service_endpoints` rows'. No env var is read.
     let ports = mcp_registration::machine_service_ports();
 
+    if let Some(db) = db_handle.as_ref() {
+        match mcp_registration::honour_unread_opt_outs(db, &mcp_registration::user_claude_json()) {
+            Ok(done) => {
+                for what in done {
+                    // [vct-print-contract] CLI output — see handle_cli_args() above.
+                    println!("[vct]   MCP server switched off as chosen: {}", what);
+                }
+            }
+            // [vct-print-contract] CLI output — see handle_cli_args() above.
+            Err(e) => eprintln!("[vct] per-project MCP switches not checked: {}", e),
+        }
+    }
+
     match mcp_registration::register_default_orchestrator_mcps(
         install_root,
         ports,

@@ -105,6 +105,12 @@
   let assignSaving = $state(false);
   let assignError = $state<string | null>(null);
 
+  /** By the owner's id: the prefix can spell the name differently. */
+  function ownerOf(s: CodegraphProjectSummary) {
+    return assignAllProjects.find((p) => p.id === s.owner_project_id);
+  }
+  const otherProjects = $derived(assignAllProjects.filter((p) => p.id !== assignModalFor?.owner_project_id));
+
   async function openAssign(s: CodegraphProjectSummary) {
     // Open the modal regardless of which project is currently "active"
     // in the launcher. The cross-project access dropdown was previously
@@ -123,7 +129,7 @@
     assignBefore = null;
     try {
       assignAllProjects = await invoke<Array<{ id: string; name: string }>>('list_projects_v2');
-      const owner = assignAllProjects.find((p) => p.name === s.project_name);
+      const owner = ownerOf(s);
       if (!owner) {
         assignError = `No project record found for codegraph prefix "${s.prefix}". The Weaviate collection exists but the launcher DB has no matching project — recreate the project to manage access.`;
         return;
@@ -152,7 +158,7 @@
       // Resolve owner from the card (NOT from acting) — the user can
       // manage access on any of their codegraphs from this dashboard
       // regardless of which project is currently "active".
-      const owner = assignAllProjects.find((p) => p.name === assignModalFor!.project_name);
+      const owner = ownerOf(assignModalFor);
       if (!owner) {
         assignError = `No project record found for "${assignModalFor.project_name}".`;
         return;
@@ -340,7 +346,7 @@
         <p class="cg-modal-error">{assignError}</p>
       {/if}
       <ul class="cg-modal-list">
-        {#each assignAllProjects.filter((p) => p.name !== assignModalFor?.project_name) as p (p.id)}
+        {#each otherProjects as p (p.id)}
           <li>
             <label>
               <input
@@ -353,7 +359,7 @@
             </label>
           </li>
         {/each}
-        {#if assignAllProjects.filter((p) => p.name !== assignModalFor?.project_name).length === 0}
+        {#if otherProjects.length === 0}
           <li class="cg-modal-empty">
             No other projects to grant access to.
           </li>
@@ -364,7 +370,7 @@
         <button
           class="cg-btn cg-btn-primary"
           onclick={saveAssign}
-          disabled={assignSaving || !assignBefore || assignAllProjects.filter((p) => p.name !== assignModalFor?.project_name).length === 0}
+          disabled={assignSaving || !assignBefore || otherProjects.length === 0}
         >
           {assignSaving ? 'Saving…' : 'Save'}
         </button>
