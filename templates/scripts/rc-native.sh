@@ -5,6 +5,8 @@
 # rc-native.sh — Claude Code Remote Control as a detached native-auth
 # background server (POSIX sibling of rc-native.ps1; same commands, same
 # state layout, same messages).
+# v0.2.113: only the .ps1 asks _lib/powershell-host.ps1 which PowerShell to start
+# (a Microsoft Store PowerShell 7 has its own way in); bash has no such case.
 #
 # Runs `claude remote-control` (server mode) with the gateway's routing
 # env vars stripped from its environment, detached via setsid, and prints

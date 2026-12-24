@@ -126,10 +126,14 @@ class TestWindowsTemplateExecForm:
             if event == "PreToolUse" and tail == ["pretooluse"]
         }
         assert pre_matchers == {"Bash", "PowerShell", "Read", "ScheduleWakeup|CronCreate"}
-        # Every non-wait-guard hook takes zero extra args after the script path.
-        for event, matcher, h in _iter_hooks(doc):
-            if not h["args"][5].endswith("/wait-guard.ps1"):
-                assert len(h["args"]) == 6, (event, matcher, h["args"])
+        # The only other hook with a mode: at SessionStart (v0.2.113) the alert
+        # delivery repeats the stopped subagents; its other events pass none.
+        extra = [
+            (event, h["args"][5].rsplit("/", 1)[1], h["args"][6:])
+            for event, _matcher, h in _iter_hooks(doc)
+            if h["args"][6:] and not h["args"][5].endswith("/wait-guard.ps1")
+        ]
+        assert extra == [("SessionStart", "agent-alerts-deliver.ps1", ["session-start"])]
 
     def test_linux_template_remains_shell_form(self) -> None:
         doc = _load(LINUX_TPL)
@@ -784,6 +788,26 @@ class TestFinding1BundleVersionPreflight:
             if e.condition_id == doctor.CID_CLAUDE_CODE_BELOW_MIN
         ]
         assert after_entries == []
+
+    def test_the_same_unknown_version_does_not_rewrite_the_ledger(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The row says since WHEN: each update used to stamp it anew."""
+        import dataclasses
+
+        from vco_lib import bundle_settings_io as bsi
+
+        monkeypatch.setattr(claude_cli, "probe_claude_version", lambda **_kw: None)
+        real = bsi._exec_form_preflight_entry
+        template = json.loads(
+            (REPO_ROOT / "templates" / "settings.json.windows.template").read_text(encoding="utf-8"))
+        seen = []
+        for day in ("2026-01-01", "2026-01-02"):
+            monkeypatch.setattr(bsi, "_exec_form_preflight_entry", lambda v, r, day=day: (
+                dataclasses.replace(real(v, r), detected_at=f"{day}T00:00:00Z")))
+            bsi._preflight_exec_form_template(template, root=tmp_path, dry_run=False)
+            seen.append([e.detected_at for e in DeferralReport.read(tmp_path).entries])
+        assert seen == [["2026-01-01T00:00:00Z"]] * 2
 
     def test_bundle_update_unknown_version_keeps_shell_form_and_emits_deferral(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

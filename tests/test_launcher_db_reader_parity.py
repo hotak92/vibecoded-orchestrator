@@ -88,14 +88,10 @@ def test_read_app_state_key_uses_readonly_uri(install_module):
     assert func_start > 0, "launcher_db_writer.read_app_state_key not found"
     func_end = writer_src.find("\ndef ", func_start + 1)
     body = writer_src[func_start:func_end]
-    # Body MUST use mode=ro URI form (the readonly + immutable pattern).
-    assert "mode=ro" in body, (
-        "read_app_state_key must use the `file:?mode=ro&immutable=1` "
-        "URI form for non-blocking access (CORRECT-2)."
-    )
-    assert "uri=True" in body, (
-        "sqlite3.connect must be called with uri=True to honor the "
-        "mode=ro URI form."
+    # The read goes through the ONE read-only open (mode=ro URI).
+    assert "_open_db_readonly(" in body, (
+        "read_app_state_key must open launcher.db through "
+        "launcher_db_reader._open_db_readonly (CORRECT-2)."
     )
     # The OLD blocking pattern (just timeout=5.0 without URI) must NOT appear
     # in the read path — neither in the canonical home nor re-introduced in

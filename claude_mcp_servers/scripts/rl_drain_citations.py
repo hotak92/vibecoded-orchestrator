@@ -20,7 +20,9 @@ every staged pending file belonging to the session it:
      delete) so it keeps accumulating into subsequent turns.
   5. At/above the gate: computes the citation via the shared
      ``citation_compute.compute_citation`` (one home with the MCP monitor),
-     writes the event, then deletes the pending file (one-shot).
+     writes the event, hands the citation to the project's reranker model
+     when reranking is on (``rl_client.learner_feed``, shared with the MCP
+     monitor), then deletes the pending file (one-shot).
   6. NO scoring deadline (v0.2.102 W6-RL2, owner rulings R7-3 / R7-4). A
      file waits for its OWN chat's end: the final-window (terminal /
      soft-label) floors apply only when that chat has really ended — a
@@ -152,6 +154,7 @@ def _score_payload(
     compute_fn,
     token_count_fn,
     load_ctx=None,
+    learn_fn=None,
 ) -> "tuple[str, str]":
     """Score ONE claimed pending payload against an already-loaded answer
     transcript — the one scoring path, shared by every drain pass and the
@@ -176,6 +179,10 @@ def _score_payload(
     never read in full. A full read that fails leaves the file
     (``"unreadable_payload"``); one whose ctx is not an object is
     ``("skipped", "bad_payload")`` exactly as an eager read would be.
+
+    ``learn_fn(task_id, ctx, result)`` (v0.2.113): called once the citation
+    was written; never raises and never changes the outcome
+    (``learner_feed.DrainFeed.send``).
     """
     from claude_mcp_servers.rl_client.answer_window import (
         TranscriptChanged,
@@ -312,6 +319,8 @@ def _score_payload(
         # Compute soft-failed (no embedding service / no signal). The drain
         # leaves the file for retry; only the collector ever gives up on it.
         return "left", "compute_failed"
+    if learn_fn is not None:
+        learn_fn(task_id, ctx, result)
     return "computed", fire_reason
 
 
@@ -418,12 +427,14 @@ def drain_session(
     same task that landed during the compute (review R7-1: one event).
 
     Returns a summary dict: ``{computed, left, skipped, readopted, finalized,
-    finalized_unscored, collected, collected_scored, collected_unscored}``
+    finalized_unscored, collected, collected_scored, collected_unscored,
+    sent_to_reranker}``
     (``readopted`` = stale claims handed back; ``finalized`` = ended
     sessions' files scored, ``finalized_unscored`` = ended sessions' files
     that can never score, removed and recorded in
     ``.claude/logs/rl-citations-unscored.jsonl``; ``collected`` = abandoned
-    files removed, ``collected_scored`` of them scored first).
+    files removed, ``collected_scored`` of them scored first;
+    ``sent_to_reranker`` = scored citations the project's model took).
     """
     from claude_mcp_servers.rl_client.answer_window import (
         load_transcript_skeleton,
@@ -454,6 +465,7 @@ def drain_session(
         drain_state_dir,
         staged_transcript,
     )
+    from claude_mcp_servers.rl_client.learner_feed import DrainFeed
 
     started = time.time()
     if compute_fn is None:
@@ -471,7 +483,9 @@ def drain_session(
     gate = _gate_tokens()
     summary = {"computed": 0, "left": 0, "skipped": 0, "readopted": 0,
                "finalized": 0, "finalized_unscored": 0,
-               "collected": 0, "collected_scored": 0, "collected_unscored": 0}
+               "collected": 0, "collected_scored": 0, "collected_unscored": 0,
+               "sent_to_reranker": 0}
+    feed = DrainFeed(project_root)
     known = transcript_path or ""
 
     # RL-DRAIN (v0.2.107, A-024): each transcript is read as its persisted
@@ -582,6 +596,7 @@ def drain_session(
             session_id=str(payload.get("session_id") or "") or owner or session_id,
             gate=gate, compute_fn=compute_fn, token_count_fn=token_count_fn,
             load_ctx=functools.partial(read_pending, _claimed),
+            learn_fn=feed.send,
         )
         return None if outcome == "computed" else reason
 
@@ -758,6 +773,7 @@ def drain_session(
                 session_id=session_id, gate=gate,
                 compute_fn=compute_fn, token_count_fn=token_count_fn,
                 load_ctx=functools.partial(read_pending, claimed),
+                learn_fn=feed.send,
             )
             if outcome == "computed":
                 summary["computed"] += 1
@@ -880,6 +896,7 @@ def drain_session(
         source_fn=_collector_source, score_fn=_score_final, counts=gc_counts)
     summary["collected_scored"] = gc_counts.get("scored", 0)
     summary["collected_unscored"] = gc_counts.get("unscored", 0)
+    summary["sent_to_reranker"] = feed.sent
     sweep_drain_state(state_dir)
     return summary
 
@@ -968,7 +985,8 @@ def sweep_drain_state(state_dir, *, idle_s: "float | None" = None,
     has advanced for the abandoned-file bound (``RL_CITATION_ABANDONED_DAYS``;
     a later drain just indexes it again) — together with its key's request
     markers and lock; and a key's markers / lock left with no skeleton for
-    that long. A lock some drain holds is never removed. Returns the count of
+    that long; and the "already sent to the reranker" marker of a citation
+    older than the bound. A lock some drain holds is never removed. Returns the count of
     files removed. Never raises."""
     from pathlib import Path
 
@@ -977,6 +995,7 @@ def sweep_drain_state(state_dir, *, idle_s: "float | None" = None,
         skeleton_index_transcript,
     )
     from claude_mcp_servers.rl_client.citation_pending import abandoned_after_seconds
+    from claude_mcp_servers.rl_client.learner_feed import SENT_SUFFIX
     from vco_lib.atomic import LockTimeout, exclusive_file_lock
 
     if state_dir is None:
@@ -1017,6 +1036,8 @@ def sweep_drain_state(state_dir, *, idle_s: "float | None" = None,
         return 0
     indexed = set()
     for p in entries:
+        if p.name.endswith(SENT_SUFFIX) and _old(p) and _take(p):
+            removed += 1
         if not p.name.endswith(SKELETON_INDEX_SUFFIX):
             continue
         key = p.name[: -len(SKELETON_INDEX_SUFFIX)]

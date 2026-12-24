@@ -18,7 +18,7 @@
 # partial migration.
 #
 # Env vars:
-#   WEAVIATE_URL  — defaults to http://localhost:${WEAVIATE_PORT:-8081};
+#   WEAVIATE_URL  — defaults to http://127.0.0.1:${WEAVIATE_PORT:-8081};
 #                   WEAVIATE_URL wins outright when set
 #
 # Requires: bash, curl, jq (skipped with a clear message if jq is missing).
@@ -35,9 +35,19 @@
 
 set -uo pipefail
 
-WEAVIATE_URL="${WEAVIATE_URL:-http://localhost:${WEAVIATE_PORT:-8081}}"
+WEAVIATE_URL="${WEAVIATE_URL:-http://127.0.0.1:${WEAVIATE_PORT:-8081}}"
 
-if ! command -v curl >/dev/null 2>&1; then
+# Weaviate on this machine is never asked through a proxy; one the user runs
+# elsewhere keeps the environment's (vco_lib/service_probe_http.py has the rule).
+curl() {
+    if [[ "$WEAVIATE_URL" =~ ^https?://(localhost|127(\.[0-9]+){3}|\[::1\])([:/]|$) ]]; then
+        command curl --noproxy '*' "$@"
+    else
+        command curl "$@"
+    fi
+}
+
+if ! type -P curl >/dev/null 2>&1; then
     echo "[migrate-dev-props] curl not found on PATH; skipping migration." >&2
     exit 0
 fi
@@ -65,7 +75,8 @@ fi
 # `_Development$` only — extending to the three-suffix alternation closes
 # the gap that produced 30 false-positive partial_fan_out_schema_missing
 # MCP telemetry events on shared KG + diagram collections.
-COLLECTIONS="$(echo "$SCHEMA_JSON" | jq -r '.classes[]?.class | select(test("(_KnowledgeGraph|_Development|_Diagrams)$"))' 2>/dev/null || true)"
+# (jq writes CR LF on Windows.)
+COLLECTIONS="$(echo "$SCHEMA_JSON" | jq -r '.classes[]?.class | select(test("(_KnowledgeGraph|_Development|_Diagrams)$"))' 2>/dev/null | tr -d '\r' || true)"
 
 if [ -z "$COLLECTIONS" ]; then
     echo "[migrate-dev-props] No *_Development / *_KnowledgeGraph / *_Diagrams collections found; nothing to migrate."
@@ -82,7 +93,7 @@ for COLL in $COLLECTIONS; do
         ANY_ERROR=1
         continue
     fi
-    EXISTING_PROPS="$(echo "$COLL_SCHEMA" | jq -r '.properties[]?.name' 2>/dev/null || true)"
+    EXISTING_PROPS="$(echo "$COLL_SCHEMA" | jq -r '.properties[]?.name' 2>/dev/null | tr -d '\r' || true)"
 
     for PROP in created updated valid_from valid_until; do
         if printf '%s\n' "$EXISTING_PROPS" | grep -qx "$PROP"; then

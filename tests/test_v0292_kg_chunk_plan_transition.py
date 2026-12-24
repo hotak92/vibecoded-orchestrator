@@ -55,6 +55,10 @@ OLD_PRESET = (4600, 8192, 8192)
 # Same fake family as tests/test_v0289_kg_sync_scope_routing.py.
 
 
+#: The wrapper of this system's shell in a printed command.
+_WRAPPER = ".ps1" if os.name == "nt" else ""
+
+
 class _FakeProp:
     def __init__(self, name: str):
         self.name = name
@@ -669,11 +673,11 @@ class DeferralRemedyTextTests(unittest.TestCase):
             content = (
                 folder / ".claude" / "context" / "UPDATE_DEFERRED.md"
             ).read_text(encoding="utf-8")
-            self.assertIn(".claude/scripts/kg-sync --all", content)
+            self.assertIn(f".claude/scripts/kg-sync{_WRAPPER} --all", content.replace("\\", "/"))
             # v0.2.92 (BLOCKER-2): --from-resolver, and the folder as the
             # analyzer's positional repo_path (absolute wrapper path, no `cd`).
             self.assertIn(
-                ".claude/scripts/code-graph-analyze", content,
+                ".claude/scripts/code-graph-analyze", content.replace("\\", "/"),
             )
             # v0.2.106: the code-graph half re-walks instead of dropping the
             # five Code* classes first (nothing is deleted before its new

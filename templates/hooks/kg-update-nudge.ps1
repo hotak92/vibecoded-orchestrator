@@ -21,6 +21,8 @@
 # Parity-touch 2026-05-08: bash shebang of sibling .sh switched from #!/bin/bash
 # to #!/usr/bin/env bash for macOS portability. PS1 has no shebang to change;
 # this comment is the parity-required modification.
+# Parity-touch 2026-12-23: the .sh hands the metrics file to its Python in the
+# environment (a Windows path inside the program text lost its backslashes).
 #!/usr/bin/env pwsh
 # KG-update nudge — PowerShell sibling of kg-update-nudge.sh
 # Same v10.1 logic; cross-OS sibling for Windows. Both shells delegate to

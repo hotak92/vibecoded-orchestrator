@@ -807,7 +807,8 @@ async def main():
                 # seen-store dedup key and the reads-ledger suppression both
                 # read the header). The summary tier is the cheapest render
                 # that carries the needed fields; its body is dropped.
-                entry = _format_result_by_tier(r, "summary", sidecar_db=None, coll=coll)
+                # (coll=None: the body is dropped, so none is fetched.)
+                entry = _format_result_by_tier(r, "summary", sidecar_db=None, coll=None)
                 if entry is None:
                     continue
                 line = _titles_line(entry, score)
@@ -914,4 +915,7 @@ async def main():
 
 
 if __name__ == "__main__":
+    from vco_lib.console_text import harden_stdio
+
+    harden_stdio()
     asyncio.run(main())

@@ -332,7 +332,7 @@ def test_ps1_creates_worktree_from_real_payload(tmp_path: Path) -> None:
     assert out_path.parent == (repo / ".claude" / "worktrees").resolve()
     assert out_path.name.startswith("agent-ps-create-"), out
     assert out_path.is_dir()
-    assert str(out_path) in _worktree_paths(repo)
+    assert out_path in [Path(p) for p in _worktree_paths(repo)]  # git prints `/`
 
 
 @needs_ps

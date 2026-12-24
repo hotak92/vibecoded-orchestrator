@@ -424,6 +424,7 @@ def _run_main_with_stats(tmp_path: Path, stats: dict, extra_argv: list):
         spec = importlib.util.spec_from_file_location("acg", r"{_ANALYZER_PATH}")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        from vco_lib.console_text import harden_stdio; harden_stdio()  # as the script's own entry does
         C = mod.CodeGraphAnalyzer
         C.connect = lambda self: (setattr(self, "client", object()) or True)
         C.close = lambda self: None
@@ -563,6 +564,7 @@ def test_as_extra_path_flag_reaches_analyze_repository(tmp_path):
         spec = importlib.util.spec_from_file_location("acg", r"{_ANALYZER_PATH}")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        from vco_lib.console_text import harden_stdio; harden_stdio()  # as the script's own entry does
         C = mod.CodeGraphAnalyzer
         C.connect = lambda self: (setattr(self, "client", object()) or True)
         C.close = lambda self: None

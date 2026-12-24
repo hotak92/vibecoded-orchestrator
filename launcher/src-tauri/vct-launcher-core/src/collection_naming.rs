@@ -52,8 +52,12 @@
 //! candidate names only; the hub layers its probe on top of the candidates
 //! we return, byte-identically to its prior inline derivation.
 
+use std::collections::HashMap;
+use std::path::Path;
+
 use crate::db::access::sanitize_kg_collection_local;
 use crate::db::Db;
+use crate::project_naming::canonical_class_prefix;
 
 /// The `_KnowledgeGraph` suffix that marks a canonical primary KG name.
 pub const KG_SUFFIX: &str = "_KnowledgeGraph";
@@ -204,9 +208,110 @@ pub fn sanitize_collection_prefix(slug: &str) -> String {
     result
 }
 
+/// The collections the registered projects USE (their bindings, which a rename
+/// in the launcher leaves alone), so that a new project does not get one of
+/// them through its name. The ONE rule of "+ Add Project" (which refuses such
+/// a name) and "Add several…" (which proposes another).
+#[derive(Debug, Default)]
+pub struct TakenCollections {
+    /// Lower-cased collection or code-graph prefix → the project using it.
+    /// Weaviate class names must differ by more than case.
+    kg: HashMap<String, String>,
+    code: HashMap<String, String>,
+}
+
+impl TakenCollections {
+    pub fn read(db: &Db) -> Result<Self, String> {
+        let mut out = Self::default();
+        for p in db.list_projects()? {
+            let kg = resolve_kg_collection(db, Some(&p.id), &p.name);
+            out.kg.insert(kg.to_lowercase(), p.name.clone());
+            let prefix = match db.get_project_codegraph_binding(&p.id)? {
+                Some(b) => Some(b.collection_prefix),
+                None => canonical_class_prefix(&p.name).ok(),
+            };
+            if let Some(prefix) = prefix {
+                out.code.insert(prefix.to_lowercase(), p.name);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The project whose knowledge graph or code graph a new project called
+    /// `name` would share.
+    pub fn owner(&self, name: &str) -> Option<&str> {
+        let kg = format!("{}{}", sanitize_kg_collection_local(name), KG_SUFFIX).to_lowercase();
+        let code = canonical_class_prefix(name).ok().map(|p| p.to_lowercase());
+        self.kg
+            .get(&kg)
+            .or_else(|| code.and_then(|c| self.code.get(&c)))
+            .map(String::as_str)
+    }
+
+    /// Count `name` as used from now on.
+    pub fn take(&mut self, name: &str) {
+        let kg = format!("{}{}", sanitize_kg_collection_local(name), KG_SUFFIX).to_lowercase();
+        self.kg.insert(kg, name.to_string());
+        if let Ok(prefix) = canonical_class_prefix(name) {
+            self.code.insert(prefix.to_lowercase(), name.to_string());
+        }
+    }
+
+    /// A project name for `folder` that leads to collections of its own: the
+    /// folder's name, with its parent's before it, or a numbered one. A name
+    /// without a leading ASCII letter has no collection of its own (the
+    /// sanitizer answers its `vct` sentinel for every one of them), so it is
+    /// never proposed.
+    pub fn free_name(&self, folder: &Path) -> String {
+        let leaf = folder
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| folder.to_string_lossy().into_owned());
+        let parent = folder
+            .parent()
+            .and_then(Path::file_name)
+            .map(|n| format!("{}-{}", n.to_string_lossy(), leaf));
+        // Starts with a letter and carries its number: one is always free.
+        let numbered = (2..).map(|n| format!("project-{n}-{leaf}"));
+        std::iter::once(leaf.clone())
+            .chain(parent)
+            .chain(numbered)
+            .find(|name| sanitize_kg_collection_local(name) != "vct" && self.owner(name).is_none())
+            .unwrap_or(leaf)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_name_is_compared_with_the_collections_in_use() {
+        let db = Db::open_in_memory().unwrap();
+        // Renamed in the launcher from "Api" to "Shop": the collections stay.
+        seed_primary_binding(&db, "p1", "Shop", "Api_KnowledgeGraph");
+        // Never got a binding: its name decides.
+        db.insert_project("p2", "2048", "/x/2048", ProjectHost::Base, "s2")
+            .unwrap();
+        let mut taken = TakenCollections::read(&db).unwrap();
+        assert_eq!(taken.owner("api"), Some("Shop"));
+        assert_eq!(taken.owner("shop"), Some("Shop"), "its code graph");
+        assert_eq!(taken.owner("文"), Some("2048"), "both have no letter");
+        assert_eq!(taken.owner("web"), None);
+        assert_eq!(taken.free_name(Path::new("/code/client/api")), "client-api");
+        taken.take("client-api");
+        assert_eq!(
+            taken.free_name(Path::new("/other/client/api")),
+            "project-2-api"
+        );
+    }
+
+    #[test]
+    fn a_name_without_a_leading_letter_is_never_proposed() {
+        let taken = TakenCollections::default();
+        assert_eq!(taken.free_name(Path::new("/games/2048")), "games-2048");
+        assert_eq!(taken.free_name(Path::new("/文/字")), "project-2-字");
+    }
     use crate::db::models::ProjectHost;
     use crate::db::Db;
 

@@ -24,6 +24,7 @@
   import type { ProjectHost, ProjectView } from '$lib/types/launcher';
   import Dropdown from '$lib/components/Dropdown.svelte';
   import DialogRoot from '$lib/components/DialogRoot.svelte';
+  import SafeAddOption from '$lib/components/SafeAddOption.svelte';
   import AdoptProjectModal from '$lib/components/AdoptProjectModal.svelte';
   // v0.2.106: the delete row action opens the ONE shared Remove flow —
   // no second confirm dialog or invoke copy lives here.
@@ -863,30 +864,7 @@
           {/if}
         </div>
 
-        <!-- v0.2.63 "Safe add": per-add opt-in (default OFF). Protects a
-             possibly-committed project-root .env and keeps VCO files out of
-             the repo's commits. -->
-        <div class="form-group">
-          <label class="safe-add-row">
-            <input
-              type="checkbox"
-              bind:checked={safeAdd}
-              disabled={creating}
-              aria-describedby="safe-add-hint"
-            />
-            <span class="safe-add-label">Safe add</span>
-          </label>
-          <p
-            class="form-hint"
-            id="safe-add-hint"
-            title="Don't merge VCO config into this project's existing .env — write a reference + a deferral for the project's agent to resolve, and keep VCO files out of your commits via .git/info/exclude (not .gitignore)."
-          >
-            Don't merge VCO config into this project's existing
-            <code>.env</code> — write a <code>.env.vco.reference</code> + a
-            deferral for the project's agent to resolve, and keep VCO files out
-            of your commits.
-          </p>
-        </div>
+        <SafeAddOption bind:checked={safeAdd} disabled={creating} />
 
         {#if createError}
           <div class="msg msg-error">{createError}</div>
@@ -1293,34 +1271,6 @@
     font-size: 11px;
     color: var(--color-muted);
     margin-top: 4px;
-  }
-
-  /* v0.2.63 "Safe add" checkbox row. Overrides the default
-     `.form-group label` (block + uppercase) so the checkbox sits inline with
-     its label like a normal toggle. */
-  .safe-add-row {
-    display: flex !important;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 0 !important;
-    cursor: pointer;
-    text-transform: none !important;
-    letter-spacing: normal !important;
-  }
-  .safe-add-row input[type='checkbox'] {
-    width: 15px;
-    height: 15px;
-    accent-color: var(--color-teal, #00bfa6);
-    cursor: pointer;
-  }
-  .safe-add-label {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--color-text);
-  }
-  .form-hint code {
-    font-family: 'JetBrains Mono', 'Fira Code', monospace;
-    font-size: 10px;
   }
 
   /* Bug 20: orchestrator state panel inside project-create modal.

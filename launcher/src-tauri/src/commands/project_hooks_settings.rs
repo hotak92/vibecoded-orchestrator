@@ -1604,6 +1604,7 @@ mod tests {
     use super::*;
     use std::path::Path;
     use vct_launcher_core::db::models::ProjectHost;
+    use vct_launcher_core::db::project_hooks_settings::hook_item_command_text;
 
     /// The repo root, from this crate's manifest dir (`launcher/src-tauri`).
     fn repo_root() -> PathBuf {
@@ -1716,11 +1717,7 @@ mod tests {
                         .iter()
                         .filter_map(|g| g.get("hooks").and_then(JsonValue::as_array))
                         .flatten()
-                        .filter_map(|h| {
-                            h.get("command")
-                                .and_then(JsonValue::as_str)
-                                .map(str::to_string)
-                        })
+                        .filter_map(hook_item_command_text)
                         .collect()
                 })
                 .unwrap_or_default()
@@ -2853,8 +2850,26 @@ mod tests {
 
     // ─── W6-HTAB: a carried disable gets its own row ────────────────────
 
-    /// The shipped drain command (both templates spell it this way on Linux).
+    /// The drain command as this system's settings template ships it: the
+    /// carry check reads that template, and a `.sh` hook is not a `.ps1` one.
+    #[cfg(not(windows))]
     const DRAIN: &str = r#"bash "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/stop-drain-citations.sh""#;
+    #[cfg(windows)]
+    const DRAIN: &str = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ${CLAUDE_PROJECT_DIR}/.claude/hooks/stop-drain-citations.ps1";
+
+    /// [`DRAIN`] as a settings.json entry: exec form (`args`) on Windows.
+    fn drain_item() -> JsonValue {
+        let mut item = serde_json::json!({"type": "command"});
+        if cfg!(windows) {
+            let mut words = DRAIN.split(' ');
+            item["command"] = words.next().into();
+            item["args"] = words.collect::<Vec<_>>().into();
+        } else {
+            item["command"] = DRAIN.into();
+        }
+        assert_eq!(hook_item_command_text(&item).as_deref(), Some(DRAIN));
+        item
+    }
 
     /// A settings.json where the drain runs on NO event (the user disabled
     /// it on Stop before v0.2.102 shipped it on SubagentStop + SessionEnd).
@@ -2872,10 +2887,13 @@ mod tests {
 "#;
 
     fn park_drain_on_stop(f: &Fixture) {
+        let mut item = drain_item();
+        item["timeout"] = 30.into();
+        item["async"] = true.into();
         let blob = serde_json::json!({
             "schema": 1, "event": "Stop", "matcher": "", "group_index": 0,
             "hook_index": 1,
-            "item": {"type": "command", "command": DRAIN, "timeout": 30, "async": true},
+            "item": item,
             "group_removed": false, "group_extra": {}, "group_key_index": null,
             "event_index": null, "hooks_key_index": null
         })
@@ -2966,10 +2984,8 @@ mod tests {
     async fn a_hook_still_running_on_another_event_gets_no_carried_row() {
         // LEAVE-ALONE. Disabled on Stop but running on SubagentStop: the user
         // turned off ONE event, so nothing is carried and nothing is written.
-        let body = format!(
-            r#"{{"hooks": {{"SubagentStop": [{{"hooks": [{{"type": "command", "command": {}}}]}}]}}}}"#,
-            serde_json::to_string(DRAIN).unwrap()
-        );
+        let body =
+            serde_json::json!({"hooks": {"SubagentStop": [{"hooks": [drain_item()]}]}}).to_string();
         let f = Fixture::with_settings(&body);
         park_drain_on_stop(&f);
 

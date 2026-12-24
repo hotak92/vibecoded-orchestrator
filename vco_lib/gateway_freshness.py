@@ -81,13 +81,13 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 from vco_lib import boot_service, gateway_ensure
 from vco_lib.gateway_package import GATEWAY_PACKAGE_REL
+from vco_lib.service_probe_http import open_url
 
 __all__ = [
     "CURRENT",
@@ -336,7 +336,7 @@ def probe_health(port: int, timeout: float = HEALTH_TIMEOUT_S) -> Optional[dict]
     """
     url = f"http://{GATEWAY_HOST}:{int(port)}/health"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 — loopback only
+        with open_url(url, timeout=timeout) as resp:  # noqa: S310 — loopback only
             if resp.status >= 400:
                 return None
             payload = json.loads(resp.read().decode("utf-8"))

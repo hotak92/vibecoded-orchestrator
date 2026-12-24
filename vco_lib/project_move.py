@@ -82,6 +82,7 @@ import argparse
 import json
 import ntpath
 import os
+import posixpath
 import subprocess
 import sys
 import time
@@ -312,7 +313,9 @@ def path_compare_key(
         # claimed to match "the Python home".
         text = ntpath.normpath(text.replace("/", "\\"))
         return text.rstrip("\\").casefold() or "\\"
-    normalised = os.path.normcase(os.path.normpath(text))
+    # A named POSIX shape follows POSIX rules whatever the host.
+    rules = os.path if platform is None else posixpath
+    normalised = rules.normcase(rules.normpath(text))
     if _case_insensitive_fs(platform):
         normalised = normalised.casefold()
     return normalised
@@ -344,7 +347,7 @@ def _parts(path: "str | Path", *, platform: Optional[str] = None) -> tuple[str, 
     already dropped ``.`` and this side did not.
     """
     key = path_compare_key(path, platform=platform)
-    sep = "\\" if (platform or sys.platform).startswith("win") else os.sep
+    sep = "\\" if (platform or sys.platform).startswith("win") else "/"
     raw = key.replace("/", sep).split(sep) if sep == "\\" else key.split(sep)
     return tuple(p for p in raw if p and p != ".")
 
@@ -1613,6 +1616,13 @@ def execute_post_flip(
             _run_kg_sync(plan, dst, runner=runner)
         except Exception as exc:  # noqa: BLE001
             result.warnings.append(f"kg-sync parity pass did not complete: {exc}")
+
+    # The one-time note on folders left out of the code graph names paths.
+    from vco_lib.codegraph_left_out import moved
+    from vco_lib.codegraph_project_prefix import resolve_for_project_id
+
+    moved(resolve_for_project_id(plan.project_id, fallback=plan.project_name or plan.project_id,
+                                 db_path=db_path), src, dst)
 
     # VERIFY scans.
     result.stale_file_hits = list(scan_files_for_path(dst, plan.src))

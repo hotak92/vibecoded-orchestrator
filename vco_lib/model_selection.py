@@ -16,8 +16,8 @@ which PROVIDERS are reachable at render time and renders only their rows:
 
 Provider reachability REUSES the model gateway's own key resolution —
 ``model_router.secrets.VendorKeyResolver`` over ``model_router.vendors.VENDORS``
-(key NAMES from the vendor rows, values through ``vco_lib.agent_secrets.get``
-with the gateway's own scope rules). There is no third key lookup here, and
+(key NAMES from the vendor rows, presence through
+``vco_lib.agent_secrets.is_present`` with the gateway's own scope rules). There is no third key lookup here, and
 no key VALUE ever reaches a message, a log or the rendered markdown: only
 booleans leave the probe.
 
@@ -308,7 +308,19 @@ def vendor_key_state_probe() -> KeyStateProbe:
     # DEBUG here (a fresh install printed one per vendor). The fault worth a
     # warning — a key that resolved before and no longer does — is reported
     # by reachable_providers from the last-known record.
-    resolver = VendorKeyResolver(miss_log_level=logging.DEBUG)
+    #
+    # NAME-LEVEL (v0.2.113): the resolver runs its ordinary rules (which
+    # names, which scope, what a miss means) over a getter that only asks
+    # whether a key is there, so no vendor key value is fetched to render a
+    # table. ``result.key`` below is that getter's word, never a key.
+    def present_word(key: str, *, project: Optional[str] = None) -> str:
+        # Imported on first use, like the resolver's own getter: building the
+        # probe must work under an interpreter without ``requests``.
+        from vco_lib.agent_secrets import is_present
+
+        return "present" if is_present(key, project=project) else ""
+
+    resolver = VendorKeyResolver(getter=present_word, miss_log_level=logging.DEBUG)
 
     def probe(vendor_id: str) -> KeyState:
         result = resolver.resolve(VENDORS[vendor_id])

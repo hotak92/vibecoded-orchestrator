@@ -277,7 +277,7 @@ def install_project_level_templates(
                     record_user_section_created(folder, raw_text, parts[1])
                     if setup_pending is not None:
                         _emit_setup_deferral(folder, setup_pending)
-            out["live_created"].append(str(live_rel))
+            out["live_created"].append(live_rel.as_posix())
             # Don't write the reference sidecar in this case — the live
             # file IS the reference at this moment, so a sidecar is
             # redundant. A future install run (after the user edits the
@@ -310,7 +310,7 @@ def install_project_level_templates(
                     out["symlink_redirects"].append((ref_target, _redirect))
             except OSError:
                 continue
-        out["reference_written"].append(str(ref_rel))
+        out["reference_written"].append(ref_rel.as_posix())
 
         # Compare existing vs reference. "Meaningfully differs" =
         # anything beyond whitespace + trailing-newline normalisation
@@ -330,7 +330,7 @@ def install_project_level_templates(
         # VCO's OWN injected regions from BOTH sides, THEN normalise
         # whitespace) lives in `vco_lib.template_divergence`.
         if meaningfully_differs(existing_text, reference_text):
-            out["diverged"].append(str(live_rel))
+            out["diverged"].append(live_rel.as_posix())
 
     return out
 

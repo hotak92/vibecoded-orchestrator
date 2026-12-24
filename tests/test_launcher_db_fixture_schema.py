@@ -185,7 +185,7 @@ def test_seeded_project_round_trips_through_the_real_reader(tmp_path, monkeypatc
 def test_no_test_hand_rolls_the_projects_table():
     offenders: list[str] = []
     for path in (REPO_ROOT / "tests").rglob("*.py"):
-        rel = str(path.relative_to(REPO_ROOT))
+        rel = path.relative_to(REPO_ROOT).as_posix()
         if rel in MIGRATION_TEST_ALLOWLIST or path == Path(__file__).resolve():
             continue
         if any(part in {"__pycache__", "fixtures"} for part in path.parts):

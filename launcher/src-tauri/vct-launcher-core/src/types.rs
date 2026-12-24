@@ -47,38 +47,6 @@ pub struct DownloadProgress {
     pub stage: String,
 }
 
-// --- Orchestrator tier ---
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum OrchestratorTier {
-    Free,
-    Pro,
-    Mao,
-}
-
-impl OrchestratorTier {
-    // v0.2.54 Track H (P0-5): `from_apps` was REMOVED. It derived the
-    // tier from the Supabase `profiles.apps` list the frontend passed in
-    // — but license-key activation (the canonical ActivationModal →
-    // keychain → /validate-tier → `tier_cache` flow) never writes to
-    // `profiles.apps`, so every Pro customer who activated via license
-    // key was classified Free by the dashboard. Tier resolution now
-    // reads `db.get_tier_cache()` (the same row `license_get_tier`
-    // serves) and ranks slugs via `licensing::tier_rank`.
-
-    /// Lowercase wire slug for this tier — same string serde emits
-    /// (`#[serde(rename_all = "lowercase")]`), usable with
-    /// `licensing::tier_rank` without a serialization round-trip.
-    pub fn as_slug(&self) -> &'static str {
-        match self {
-            OrchestratorTier::Free => "free",
-            OrchestratorTier::Pro => "pro",
-            OrchestratorTier::Mao => "mao",
-        }
-    }
-}
-
 // --- MCP server config ---
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,8 +60,6 @@ pub struct McpServerConfig {
     pub command: String,
     pub args: Vec<String>,
     pub env: HashMap<String, String>,
-    /// Minimum tier required to use this MCP
-    pub min_tier: OrchestratorTier,
     /// Port this server listens on (for health check)
     pub port: Option<u16>,
     /// Whether this MCP can be user-configured (vs system-managed)
@@ -133,24 +99,28 @@ pub enum McpSettingType {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrchestratorConfig {
     pub install_path: String,
-    pub tier: OrchestratorTier,
-    pub auto_update_enabled: bool,
     pub rl_retrieval_enabled: bool,
     pub mcp_servers: Vec<McpServerConfig>,
-    pub telemetry_enabled: bool,
-    pub telemetry_anonymous_usage: bool,
+    /// The dashboard's two telemetry switches of v0.2.112 and earlier. They
+    /// changed nothing: the real switches are `VCT_TELEMETRY` and the consent
+    /// in `~/.vibecoded/config.json`. Read ONLY by
+    /// `dashboard::honour_legacy_telemetry_off`, which carries a saved OFF to
+    /// the real switch once and then drops both keys from the file. A saved ON
+    /// was the default, never a consent: it turns nothing on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_anonymous_usage: Option<bool>,
 }
 
 impl Default for OrchestratorConfig {
     fn default() -> Self {
         Self {
             install_path: String::new(),
-            tier: OrchestratorTier::Free,
-            auto_update_enabled: false,
             rl_retrieval_enabled: false,
             mcp_servers: default_mcp_servers(),
-            telemetry_enabled: true,
-            telemetry_anonymous_usage: true,
+            telemetry_enabled: None,
+            telemetry_anonymous_usage: None,
         }
     }
 }
@@ -165,7 +135,6 @@ fn default_mcp_servers() -> Vec<McpServerConfig> {
             command: "claude_mcp_servers/weaviate_mcp/server.py".to_string(),
             args: vec![],
             env: HashMap::new(),
-            min_tier: OrchestratorTier::Free,
             port: None, // Runs as stdio MCP, not HTTP
             configurable: true,
             settings: HashMap::from([
@@ -215,7 +184,6 @@ fn default_mcp_servers() -> Vec<McpServerConfig> {
                 &crate::bundled_versions::playwright_mcp_pin(None),
             ),
             env: HashMap::new(),
-            min_tier: OrchestratorTier::Free, // Available to all tiers
             port: None, // stdio-based MCP, no HTTP port
             configurable: false, // No user-editable settings on day one (can be added later)
             settings: HashMap::new(),
@@ -255,19 +223,13 @@ mod tests {
         }
     }
 
-    /// Shape contract for the two remaining default MCPs: stdio, free tier,
+    /// Shape contract for the two remaining default MCPs: stdio,
     /// default-enabled, and a non-empty command.
     #[test]
     fn default_mcp_servers_have_expected_shape() {
         let servers = default_mcp_servers();
         for entry in &servers {
             assert!(entry.enabled, "{} should be default-enabled", entry.id);
-            assert_eq!(
-                entry.min_tier,
-                OrchestratorTier::Free,
-                "{} should be free-tier",
-                entry.id
-            );
             assert!(
                 entry.port.is_none(),
                 "{} is stdio MCP, port must be None",

@@ -303,17 +303,17 @@ def discover_candidates(declared: Sequence[str],
     return tuple(out)
 
 
-#: ``name -> "present" | "absent" | "unavailable"``. Name-level: the value a
-#: probe may read in-process is never returned, printed or stored.
+#: ``name -> "present" | "absent" | "unavailable"``. Name-level: no value is
+#: fetched, returned, printed or stored.
 NameProbe = Callable[[str], str]
 
 
 def _default_probe() -> NameProbe:
-    """Probe a NAME through the gateway's own chain (``agent_secrets.get`` in
-    the gateway's secret scope). The value stays inside this function: only
-    the presence word leaves it. A store that could not be asked is
-    ``unavailable`` — a miss is a miss, never a guess."""
-    from vco_lib.agent_secrets import get as _get
+    """Probe a NAME through the gateway's own chain
+    (``agent_secrets.is_present`` in the gateway's secret scope): the value is
+    never fetched. A store that could not be asked is ``unavailable`` — a miss
+    is a miss, never a guess."""
+    from vco_lib.agent_secrets import is_present
     from vco_lib.gateway_package import ensure_importable
 
     ensure_importable()
@@ -328,7 +328,7 @@ def _default_probe() -> NameProbe:
 
     def probe(name: str) -> str:
         try:
-            present = bool((_get(name, project=scope) or "").strip())
+            present = is_present(name, project=scope)
         except Exception as exc:  # noqa: BLE001 — every resolver error is an answer
             return "unavailable" if _is_store_unavailable(exc) else "absent"
         return "present" if present else "absent"

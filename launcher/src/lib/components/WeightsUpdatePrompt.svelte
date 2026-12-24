@@ -270,7 +270,6 @@
     {#snippet header()}
       <div class="header">
         <h2>RL Reranker — new global model available</h2>
-        <span class="badge">Pro</span>
       </div>
     {/snippet}
     {#snippet body()}
@@ -399,14 +398,6 @@
     flex: 1;
     margin: 0;
     font-size: 17px;
-  }
-  .badge {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 8px;
-    border-radius: 8px;
-    background: var(--color-purple, #8b5cf6);
-    color: var(--color-bg, #0f1115);
   }
   .body {
     display: flex;

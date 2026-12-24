@@ -252,14 +252,14 @@ jobs:
           cargo test --locked --lib -p vct-hub -- gateway_watchdog local_models_native --test-threads=1
 
   # v0.2.112: the same unit suites, NATIVELY on Windows. Until this job
-  # existed nothing ran `cargo test` on Windows, which is how 20 tests of
-  # these two crates came to be red on a real Windows machine (POSIX-shim
+  # existed nothing ran `cargo test` on Windows, which is how 20 tests of the
+  # core and hub crates came to be red on a real Windows machine (POSIX-shim
   # fixtures, `Command` Debug output, host-state assumptions) while every
   # CI run was green. Pinned by tests/test_ci_windows_rust_leg.py.
   #
-  #   * Scope: `--lib` of vct-launcher-core and vct-hub ONLY. The launcher
-  #     crate (Tauri) has its own Windows triage pending and is added here
-  #     when it is green.
+  #   * Scope: `--lib` of vct-launcher-core, vct-hub and, since v0.2.113, the
+  #     launcher crate (vct-launcher-temp). Tauri embeds the built front end
+  #     at compile time, so a placeholder page stands in for it here.
   #   * Same crate cache as the Linux job (`workspaces` key), same venv +
   #     `VCT_VENV` shape as the Linux `rust` job: a checkout venv with
   #     vco_lib installed, which every real install has. Without it the
@@ -297,10 +297,14 @@ jobs:
           .venv/Scripts/pip install --quiet -r requirements.txt
           .venv/Scripts/pip install --quiet --no-deps -e .
           .venv/Scripts/python -c 'import vco_lib, vco_lib.hooks_settings; print(vco_lib.__file__)'
-      - name: cargo test --lib (vct-launcher-core + vct-hub)
+      - name: Front-end placeholder (Tauri embeds ../build at compile time)
+        run: |
+          mkdir -p ../build
+          echo '<html></html>' > ../build/index.html
+      - name: cargo test --lib (vct-launcher-core + vct-hub + vct-launcher-temp)
         env:
           VCT_VENV: ${{ github.workspace }}/.venv
-        run: cargo test -p vct-launcher-core -p vct-hub --lib
+        run: cargo test -p vct-launcher-core -p vct-hub -p vct-launcher-temp --lib --no-fail-fast
 
   # PR-4 (2026-05-06): regression guard for the audit class
   # "developer machine paths leak into shipped launcher binary".
@@ -570,6 +574,62 @@ jobs:
       - name: pytest
         run: pytest tests/ -q -n auto --dist loadfile --durations=50
 
+
+  python-windows-shards:
+    # v0.2.113: the same suite on a real Windows. tests/common/windows_shell.py gives a test's `bash` Git's bash
+    # and makes its `#!` fakes startable; what a test cannot do on Windows carries a skip with its reason
+    # (tests/test_v02103_win_skip_sibling_guard.py counts them). Gating, no retry, no expected failures.
+    name: Python (pytest, Windows) shard ${{ matrix.shard }}/8
+    runs-on: windows-latest
+    timeout-minutes: 150  # one shard was at 85 % after 90 (2026-12-23)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      VCO_TEST_SHARD: ${{ matrix.shard }}/8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      # In a venv, as on every user's machine: the runner's own Python has no Scripts/python.exe, so what a test
+      # hands over as "the VCO venv" was none. Outside the checkout, which must have no .venv of its own.
+      - name: Make the venv
+        run: |
+          python -m venv "$RUNNER_TEMP/vco-venv"
+          cygpath -w "$RUNNER_TEMP/vco-venv/Scripts" >> "$GITHUB_PATH"
+      - name: Install runtime + dev deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+          pip install -e ".[codegraph-ts]"
+      - name: Install the optional code-graph parsers
+        run: python -m vco_lib.codegraph_parsers install --all
+      - name: pytest
+        run: python -m pytest tests/ -q -n auto --dist loadfile --durations=30 -o faulthandler_timeout=900 -o faulthandler_exit_on_timeout=true --junitxml=junit-windows.xml
+      - name: Keep the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pytest-windows-${{ matrix.shard }}
+          path: junit-windows.xml
+
+  python-windows:
+    name: Python (pytest, Windows)
+    needs: python-windows-shards
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every Windows pytest shard passed
+        run: |
+          echo "shards: ${{ needs.python-windows-shards.result }}"
+          test "${{ needs.python-windows-shards.result }}" = "success"
 
   python:
     # The required check (ruleset "enforce PR + tests on main" names `Python (pytest)`): green only when

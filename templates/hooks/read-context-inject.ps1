@@ -6,6 +6,7 @@
 # (PLAN-V02101 section C2): stdin -> the ONE router (surface `read`) ->
 # Emit-AdditionalContext envelope. Every decision lives in the router;
 # see the .sh sibling for the full rationale. MUST MATCH it.
+# Registered PostToolUse(Read), timeout 30 in both settings templates.
 
 # Scrub sensitive env vars before any subprocess spawning
 # (list MUST MATCH _lib/scrub-env.ps1; enforced by the scrub parity gate).

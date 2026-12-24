@@ -57,6 +57,8 @@ import sys
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
+from vco_lib.console_text import read_stdin_utf8
+
 __all__ = [
     "BASH_TOOL",
     "POWERSHELL_TOOL",
@@ -1499,7 +1501,7 @@ def _cli_main(argv: Optional[List[str]] = None) -> int:
     if not argv or argv[0] != "translate":
         sys.stderr.write("usage: python -m vco_lib.powershell_command translate  (stdin: command)\n")
         return 2
-    sys.stdout.write(to_bash_equivalent(sys.stdin.read()) + "\n")
+    sys.stdout.write(to_bash_equivalent(read_stdin_utf8()) + "\n")
     return 0
 
 

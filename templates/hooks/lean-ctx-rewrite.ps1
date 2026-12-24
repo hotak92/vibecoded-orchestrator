@@ -215,6 +215,12 @@ $alPath = Join-Path $PSScriptRoot "_lib/lean-ctx-allowlist.txt"
 $teePath = Join-Path $PSScriptRoot "_lib/lean-ctx-tee.ps1"
 if (-not (Test-Path -LiteralPath $alPath)) { exit 0 }
 if (-not (Test-Path -LiteralPath $teePath)) { exit 0 }
+# v0.2.113: the wrapper runs the command with the bash that runs the Bash tool.
+# None found (or the lib missing) -> raw, no compression.
+$toolBashLib = Join-Path $PSScriptRoot "_lib/tool-bash.ps1"
+if (-not (Test-Path -LiteralPath $toolBashLib)) { exit 0 }
+. $toolBashLib
+if (-not (Get-VcoToolBash)) { exit 0 }
 
 # 4. Allow-list decision. Every failure arm exits 0 with NO stdout → the
 #    original command runs raw under the normal permission flow.
@@ -344,7 +350,8 @@ try {
     [System.IO.File]::WriteAllText($cmdFile, $cmd)
 } catch { exit 0 }
 
-function Q([string]$s) { "'" + $s.Replace("'", "''") + "'" }
+# Quoted for bash, which runs the rewritten command.
+function Q([string]$s) { "'" + $s.Replace("'", "'\''") + "'" }
 $wrapped = "powershell -NoProfile -ExecutionPolicy Bypass -File {0} {1} {2} {3} {4}" -f `
     (Q $teePath), (Q $LeanCtxBin), (Q $rawDir), (Q $cmdFile), (Q $leanCtxTtl)
 

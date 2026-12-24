@@ -174,10 +174,8 @@ switch ($Command) {
 
         # The interpreter to relaunch the wrapper with (the same PowerShell
         # host that is running this script).
-        $psExe = (Get-Process -Id $PID).Path
-        if ([string]::IsNullOrEmpty($psExe)) {
-            $psExe = Join-Path $PSHOME 'powershell.exe'
-        }
+        . (Join-Path $PSScriptRoot "../hooks/_lib/powershell-host.ps1")
+        $psExe = Get-VcoPowerShellHost
 
         # Inner command line, run by cmd.exe: cmd performs the `>> log 2>&1`
         # redirection and relays the wrapper's stdin pipe to claude.

@@ -80,7 +80,7 @@ def test_absolute_path_outside_any_worktree_is_stored_as_is(
     _patch_server_for_store(monkeypatch, main, coll)
     other = tmp_path / "elsewhere" / "n.md"
     res = _store(_server(), file_path=str(other))
-    assert res["file_path"] == str(other)
+    assert Path(res["file_path"]) == other
     assert "path_note" not in res
 
 

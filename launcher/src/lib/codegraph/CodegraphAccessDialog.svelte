@@ -13,8 +13,8 @@
   import DialogRoot from '$lib/components/DialogRoot.svelte';
   import { invoke } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
-  import type { CodegraphAccessMatrix, ProjectRef } from '$lib/types/project-state';
-  import { accessChanges } from './codegraph-scope';
+  import type { ProjectRef } from '$lib/types/project-state';
+  import { accessChanges, readersOf } from './codegraph-access';
 
   interface Props {
     owner: ProjectRef;
@@ -38,8 +38,7 @@
 
   onMount(async () => {
     try {
-      const matrix = await invoke<CodegraphAccessMatrix>('codegraph_list_access', { projectId: ownerId });
-      granted = new Set(matrix.readable_by.map((p) => p.id));
+      granted = await readersOf(invoke, ownerId);
       checked = granted;
     } catch (e) {
       error = `The current access could not be read, so it cannot be changed now: ${message(e)}`;

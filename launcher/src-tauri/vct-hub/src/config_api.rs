@@ -564,8 +564,8 @@ struct ProjectConfigResponse {
     /// was walked from, and that root is mixed into the row's UUID, so after
     /// a move the old root's rows are a second, stale copy of the same files
     /// that nothing rewrites and `--prune-stale` may not judge. Consumer:
-    /// `vco_lib.codegraph_source_purge` removes them — but only once the
-    /// destination holds rows of its own, so a graph is never emptied by the
+    /// `vco_lib.codegraph_source_purge` removes them — but only once a
+    /// whole-repo walk of the destination has completed, so a graph is never emptied by the
     /// move itself. `None` (JSON `null`) when the DB read failed, exactly
     /// like `code_graph_extra_paths_gone`: the client then purges nothing.
     /// Additive; an older hub omits it and the Python parser reads unknown.
@@ -1063,7 +1063,7 @@ async fn project_config(
     //
     // v0.2.97: resolved through the ONE machine resolver the launcher's
     // project env projection (`populate`) also calls — the launcher.db
-    // `service_endpoints` row, else `http://localhost:8081`. No env var is
+    // `service_endpoints` row, else `http://127.0.0.1:8081`. No env var is
     // read: a hub started from one project's hook inherits that project's
     // projected `WEAVIATE_URL`.
     let probe_weaviate_url =
@@ -1286,9 +1286,8 @@ async fn project_config(
 
     // 11. Claude session-transcript directory (v0.2.31). Computed from
     // the canonical (post-dunce-canonicalisation) project_path. Pure
-    // function — the slug rule mirrors Anthropic's Claude Code rule:
-    // `/` + `_` + `.` → `-`. See `claude_session_dir_for` doc-comment
-    // for the rationale + open questions (space / unicode).
+    // function — the folder rule is Claude Code's own; see
+    // `claude_session_dir_for`.
     let claude_session_dir = claude_session_dir_for(StdPath::new(&project_path))
         .to_string_lossy()
         .into_owned();
@@ -1802,6 +1801,27 @@ fn sanitize_diagrams_class_prefix(project_name: &str) -> String {
     pascal
 }
 
+/// Claude Code cuts a longer transcript folder name here and appends a hash.
+const SESSION_DIR_NAME_MAX: usize = 200;
+
+/// Claude Code's hash of a path: `h = h * 31 + unit` as a signed 32-bit
+/// number, its absolute value in base 36.
+fn session_dir_hash(units: &[u16]) -> String {
+    let hash = units.iter().fold(0i32, |h, &unit| {
+        h.wrapping_mul(31).wrapping_add(i32::from(unit))
+    });
+    let mut rest = hash.unsigned_abs();
+    let mut digits = Vec::new();
+    loop {
+        digits.push(char::from_digit(rest % 36, 36).unwrap_or('0'));
+        rest /= 36;
+        if rest == 0 {
+            break;
+        }
+    }
+    digits.iter().rev().collect()
+}
+
 /// Compute Claude Code's session-jsonl directory for a workspace.
 ///
 /// Rust counterpart of :func:`vco_lib.project_config.claude_session_dir_for`.
@@ -1809,12 +1829,9 @@ fn sanitize_diagrams_class_prefix(project_name: &str) -> String {
 /// hub-resolved value disagrees with the MCP fallback, defeating the
 /// purpose of routing the lookup through the hub in the first place.
 ///
-/// Verified rule (against ``~/.claude/projects/`` on Linux, 2026-05-23,
-/// against Claude Code 2.1.143):
-///
-///   * ``/`` → ``-``  (path separator)
-///   * ``_`` → ``-``  (e.g. ``project_a`` → ``project-a``)
-///   * ``.`` → ``-``  (e.g. ``.claude/worktrees`` → ``-claude-worktrees``)
+/// The rule is Claude Code's own (read from its CLI bundle, 2.1.312): every
+/// UTF-16 unit that is not an ASCII letter or digit becomes ``-``; a name over
+/// 200 characters is cut there and gets ``-`` plus a base-36 hash of the path.
 ///
 /// Returns ``~/.claude/projects/<slug>/`` as a ``PathBuf``. The returned
 /// path may not exist on disk yet for a fresh workspace; callers must
@@ -1829,13 +1846,22 @@ fn sanitize_diagrams_class_prefix(project_name: &str) -> String {
 /// emits a non-empty value rather than panicking.
 fn claude_session_dir_for(workspace_path: &StdPath) -> PathBuf {
     let workspace_str = workspace_path.to_string_lossy();
-    let slug: String = workspace_str
-        .chars()
-        .map(|c| match c {
-            '/' | '_' | '.' => '-',
-            other => other,
+    let units: Vec<u16> = workspace_str
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&workspace_str)
+        .encode_utf16()
+        .collect();
+    let mut slug: String = units
+        .iter()
+        .map(|&u| match u8::try_from(u) {
+            Ok(b) if b.is_ascii_alphanumeric() => char::from(b),
+            _ => '-',
         })
         .collect();
+    if slug.len() > SESSION_DIR_NAME_MAX {
+        slug.truncate(SESSION_DIR_NAME_MAX);
+        slug = format!("{slug}-{}", session_dir_hash(&units));
+    }
     vct_launcher_core::paths::user_home_dir()
         .unwrap_or_else(|| PathBuf::from(""))
         .join(".claude")
@@ -2125,6 +2151,49 @@ mod tests {
             dir.file_name().unwrap().to_str().unwrap(),
             "-home-user-code-vibecoded-orchestrator",
         );
+    }
+
+    /// v0.2.113: a Windows workspace kept its `\` and `:`, so its transcripts
+    /// were never found. Same table as `test_a_windows_workspace` in
+    /// `tests/test_project_config.py`.
+    #[test]
+    fn claude_session_dir_handles_a_windows_workspace() {
+        for (path, slug) in [
+            (r"C:\Users\u", "C--Users-u"),
+            (r"C:\VCO\my_proj.x", "C--VCO-my-proj-x"),
+            (r"\\?\C:\VCO\my proj", "C--VCO-my-proj"),
+        ] {
+            let dir = claude_session_dir_for(StdPath::new(path));
+            assert!(dir.ends_with(slug), "{path} -> {}", dir.display());
+        }
+    }
+
+    /// v0.2.113: names computed with the CLI's own function under node. Same
+    /// table as `test_claude_codes_own_rule` in `tests/test_project_config.py`.
+    #[test]
+    fn claude_session_dir_follows_claude_codes_own_rule() {
+        let long = |tail: &str| format!("/home/u/{tail}");
+        for (path, slug) in [
+            (long("a@b+(c) & d,e"), "-home-u-a-b--c----d-e".to_string()),
+            (long("caff\u{e8}\u{1f600}"), "-home-u-caff---".to_string()),
+            (
+                long(&"x".repeat(192)),
+                format!("-home-u-{}", "x".repeat(192)),
+            ),
+            (
+                long(&"x".repeat(193)),
+                format!("-home-u-{}-f3o52b", "x".repeat(192)),
+            ),
+            (
+                long(&"\u{e9}_y".repeat(80)),
+                format!("-home-u-{}-f6o9rv", "--y".repeat(64)),
+            ),
+        ] {
+            assert!(
+                claude_session_dir_for(StdPath::new(&path)).ends_with(&slug),
+                "{path}"
+            );
+        }
     }
 
     #[test]
@@ -5058,7 +5127,7 @@ kg_tier_full = 0.8
     /// SE-4 harness guard, hub side: a `/config` harness that seeds NO row
     /// still never names a real local port — the resolver's guard answers
     /// the sentinel for an in-memory DB. Red with the guard removed (the
-    /// served URLs become `http://localhost:8081` / `:11435` / `:11440`).
+    /// served URLs become `http://127.0.0.1:8081` / `:11435` / `:11440`).
     #[tokio::test]
     async fn an_unseeded_config_harness_serves_only_the_sentinel() {
         let _guard = vct_launcher_core::test_env::state_dir_guard();

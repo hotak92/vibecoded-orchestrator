@@ -617,6 +617,12 @@ def record_edit_outcome_from_argv(argv: Sequence[str], *, project_root: str,
         except ValueError:
             return 0
 
+    try:
+        from vco_lib.wait_guard import forget_file_checks  # noqa: PLC0415
+
+        forget_file_checks(fields.get("session", ""), fields.get("agent", ""), fields.get("file", ""))
+    except Exception as exc:  # noqa: BLE001 — the row matters more
+        sys.stderr.write("post-edit-outcome: repeat checks not reset: %r\n" % (exc,))
     return record_edit_outcome(
         project_root=project_root, session_id=fields.get("session", "") or "default",
         agent_id=fields.get("agent", ""), tool_name=fields.get("tool", ""),

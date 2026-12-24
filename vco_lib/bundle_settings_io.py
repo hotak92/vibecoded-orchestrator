@@ -33,6 +33,7 @@ from vco_lib.hooks_settings import render_settings_hooks_as_shell_form
 from vco_lib.mcp_scan_rules import retired_settings_allow_patterns
 from vco_lib.parked_hooks import ParkedHooksState
 from vco_lib.settings_merge import smart_merge_settings
+from vco_lib.settings_provenance import delivered_deny_rules
 
 __all__ = ["CID_CLAUDE_CODE_BELOW_MIN", "REFUSAL_SURFACE", "STATUS_EDIT_REFUSED",
            "STATUS_UNPARSEABLE", "fresh_settings_from_template",
@@ -158,7 +159,8 @@ def _preflight_exec_form_template(
         return template_data
     if not dry_run and root is not None:
         try:
-            deferral_emit.emit(root, _exec_form_preflight_entry(version_text, root))
+            deferral_emit.emit(root, _exec_form_preflight_entry(version_text, root),
+                                keep_first_detected=True)
         except Exception:  # noqa: BLE001 — never block settings merge on ledger I/O
             pass
     return render_settings_hooks_as_shell_form(template_data)
@@ -280,6 +282,7 @@ def merge_settings_template(
         # create path starts from the template, which no longer ships the
         # retired pattern.
         retired_allow=retired_settings_allow_patterns(),
+        delivered_deny=delivered_deny_rules(root),
     )
     if merged == existing:
         if not dry_run:  # nothing is owed any more: a recorded refusal is over

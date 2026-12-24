@@ -414,6 +414,86 @@ pub fn create_verified_bundle(
         .ok_or_else(|| "git_bundle_backup reported success without a path".to_string())
 }
 
+/// Bound on one `vco_lib.update_autostash` verb: a few git steps (each bounded
+/// at 600 s on the Python side) and under 8 s of retry waits.
+const UPDATE_AUTOSTASH_TIMEOUT: Duration = Duration::from_secs(1260);
+
+/// v0.2.113: what a git operation's `--autostash` kept is put back, or
+/// reported (`python -m vco_lib.update_autostash settle`, the one home).
+/// `before_tip`: the stash tip before the operation (`none` = empty stash);
+/// `created`: the autostash commit git named. `late`: some time has passed, so
+/// what the stash does not list is reported, not applied. Blocking (bounded), like the
+/// two verbs below: an async caller runs them through `spawn_blocking`.
+pub fn update_autostash_settle(
+    repo: &Path,
+    before_tip: Option<&str>,
+    created: Option<&str>,
+    late: bool,
+) -> Result<serde_json::Value, String> {
+    let python = vco_lib_python()?;
+    let mut cmd = Command::new(&python).silent();
+    cmd.arg("-m")
+        .arg("vco_lib.update_autostash")
+        .arg("settle")
+        .arg("--folder")
+        .arg(repo)
+        .arg("--json");
+    if let Some(tip) = before_tip {
+        cmd.arg("--before-tip").arg(tip);
+    }
+    if let Some(sha) = created {
+        cmd.arg("--created").arg(sha);
+    }
+    if late {
+        cmd.arg("--late");
+    }
+    run_update_autostash(cmd, &python, repo)
+}
+
+/// Drop exactly the stash entry `sha` (`update_autostash drop`).
+pub fn update_autostash_drop(repo: &Path, sha: &str) -> Result<serde_json::Value, String> {
+    let python = vco_lib_python()?;
+    let mut cmd = Command::new(&python).silent();
+    cmd.arg("-m")
+        .arg("vco_lib.update_autostash")
+        .arg("drop")
+        .arg("--folder")
+        .arg(repo)
+        .arg("--sha")
+        .arg(sha)
+        .arg("--json");
+    run_update_autostash(cmd, &python, repo)
+}
+
+/// List what is kept and refresh the ledger (`update_autostash report`).
+pub fn update_autostash_report(repo: &Path) -> Result<serde_json::Value, String> {
+    let python = vco_lib_python()?;
+    let mut cmd = Command::new(&python).silent();
+    cmd.arg("-m")
+        .arg("vco_lib.update_autostash")
+        .arg("report")
+        .arg("--folder")
+        .arg(repo)
+        .arg("--json");
+    run_update_autostash(cmd, &python, repo)
+}
+
+fn run_update_autostash(
+    cmd: Command,
+    python: &Path,
+    repo: &Path,
+) -> Result<serde_json::Value, String> {
+    run_vco_lib_json_with_timeout(
+        cmd,
+        python,
+        Some(repo),
+        repo,
+        "",
+        UPDATE_AUTOSTASH_TIMEOUT,
+        |out, err| parse_ok_reply_named("restoring your local changes", out, err),
+    )
+}
+
 /// v0.2.97: the env objects of each folder's JSON env surfaces
 /// (`claude_settings_json`, `vscode_settings_json`), read by the ONE JSONC
 /// reader — `python -m vco_lib.env_projection_check read-env`. The launcher's
@@ -901,6 +981,33 @@ pub fn apply_project_env_template(
         .arg(project_folder);
     cmd.args(env_template_flags(root, ports));
     run_vco_lib_json(cmd, &python, root, project_folder, "", parse_ok_reply)
+}
+
+/// VCO's one commit in a local-only repository it created
+/// (`python -m vco_lib.local_repo_first_commit`): the state it prints
+/// (`committed` / `not_applicable` / `skipped`).
+pub fn make_local_repo_first_commit(
+    root: Option<&Path>,
+    project_folder: &Path,
+) -> Result<String, String> {
+    let python = vco_lib_python()?;
+    let mut cmd = Command::new(&python).silent();
+    cmd.arg("-m")
+        .arg("vco_lib.local_repo_first_commit")
+        .arg("--folder")
+        .arg(project_folder);
+    let done = run_vco_lib_collect(
+        cmd,
+        &python,
+        root,
+        project_folder,
+        "",
+        VCO_LIB_SHORT_VERB_TIMEOUT,
+    )?;
+    if !done.success {
+        return Err(String::from_utf8_lossy(&done.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&done.stdout).trim().to_string())
 }
 
 /// v0.2.97: the Safe-add twin of [`apply_project_env_template`] —
@@ -1445,9 +1552,9 @@ pub(crate) fn test_child_state_dir() -> std::path::PathBuf {
             None => configured.map(std::path::PathBuf::from).unwrap_or_else(|| {
                 panic!("{not_scratch}: and the floor check found nothing configured")
             }),
-            Some(why) => panic!(
-                "{not_scratch}; and it is not the test-isolation floor either: {why}"
-            ),
+            Some(why) => {
+                panic!("{not_scratch}; and it is not the test-isolation floor either: {why}")
+            }
         }
     })
 }
@@ -1951,7 +2058,8 @@ mod tests {
         // No `env_lock()` here: `test_child_state_dir` reaches `state_dir_floor_problem`,
         // which takes that lock itself and it is NOT reentrant. The suite runs single-threaded
         // (`RUST_TEST_THREADS = 1`), so no other test mutates the variable meanwhile.
-        let floor = std::env::var_os("VCT_STATE_DIR").expect("this test binary starts on the floor");
+        let floor =
+            std::env::var_os("VCT_STATE_DIR").expect("this test binary starts on the floor");
         if Path::new(&floor).starts_with(std::env::temp_dir()) {
             return; // an exported scratch value: the temp-dir branch decides
         }
@@ -2099,7 +2207,7 @@ mod env_template_tests {
         // PR-3: a launcher-resolved non-default port reaches the file.
         assert_eq!(
             assignments(&text, "WEAVIATE_URL"),
-            ["http://localhost:18081"]
+            ["http://127.0.0.1:18081"]
         );
         // Bug 33 scaffold: optional keys are commented placeholders only.
         assert!(text.contains("# OPENAI_API_KEY=\n") && text.contains("# GITHUB_TOKEN=\n"));
@@ -2138,7 +2246,7 @@ mod env_template_tests {
         assert_eq!(assignments(&first, "OPENAI_API_KEY"), ["sk-user"]);
         assert_eq!(
             assignments(&first, "CODE_EMBED_URL"),
-            ["http://localhost:11440"]
+            ["http://127.0.0.1:11440"]
         );
         assert!(first.contains("# GITHUB_TOKEN=\n") && !first.contains("<project>\n"));
         assert_eq!(

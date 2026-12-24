@@ -65,6 +65,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
+from vco_lib.codegraph_source_text import read_source
 from vco_lib.codegraph_defs import RustModDecl, extract_rust_module_declarations
 
 #: Directories never part of a crate's module tree.
@@ -156,7 +157,7 @@ def _declarations(path: Path, key: Tuple[int, int]) -> Optional[List[RustModDecl
     if cached is not None and cached[0] == key:
         return cached[1]
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
+        text = read_source(path).text or ""
     except OSError:
         decls = None
     else:

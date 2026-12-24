@@ -93,9 +93,11 @@ pub fn user_home_dir() -> Option<PathBuf> {
 /// (v0.2.61, Option H B1 fix).
 ///
 /// The launcher's background finetune task (`run_finetune_then_rotate_async`)
-/// CREATES this file when it kicks `/finetune` and REMOVES it on exit
-/// (success OR failure). The hub's boot resume sweep CONSULTS it before
-/// recreating a running global container: if the sentinel is present the
+/// CREATES this file when it kicks `/finetune`, writes the job's id into it,
+/// and REMOVES it when the job ended. It stops watching after 5 minutes; a job
+/// still training then keeps its file, and the hub asks the container about the
+/// id (`vct-hub`'s `finetune_liveness`). The hub's boot resume sweep CONSULTS
+/// it before recreating a running global container: if the sentinel is present the
 /// recreate (which would `podman rm -f` the container and kill the in-flight
 /// training job) is DEFERRED — the hub instead schedules a background
 /// re-check that performs the re-mint once the job finishes.

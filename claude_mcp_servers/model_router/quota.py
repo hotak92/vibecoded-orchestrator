@@ -43,6 +43,7 @@ Nothing here names a vendor: the display name arrives from the registry row.
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -81,6 +82,12 @@ _RESET_KEYS = (
     "retry_after",
     "next_reset",
 )
+
+#: The hints that are PACING advice — "wait this long between attempts" — and
+#: not the time a window resets. A vendor sends ``Retry-After: 30`` with a
+#: weekly window that is hours from resetting (Kimi, 2026-12-22), so a short
+#: one is never repeated to the user as a reset time.
+_PACING_HINTS = ("retry-after", "retry_after")
 
 _MAX_DEPTH = 6
 
@@ -215,6 +222,19 @@ def _find_reset_value(
     )
 
 
+def _stated_reset(body: bytes, headers: Mapping[str, str] | None) -> Any:
+    """The raw value the vendor gave as a RESET, pacing hints left out."""
+    lowered = {k.lower(): v for k, v in (headers or {}).items()}
+    for name in _RESET_HEADERS:
+        if name not in _PACING_HINTS and _render_hint(lowered.get(name)):
+            return lowered[name]
+    keys = tuple(k for k in _RESET_KEYS if k not in _PACING_HINTS)
+    payload = _as_json(body)
+    if payload is None:
+        return None
+    return _search_json(payload, keys, lambda value: bool(_render_hint(value)))
+
+
 def _as_json(body: bytes) -> Any:
     """The body as a JSON document, or ``None``. Never raises."""
     if not body:
@@ -267,9 +287,30 @@ def find_reset_hint(
     Best-effort in the strict sense used in this codebase: when nothing can be
     confirmed the answer is ``None`` and the message simply omits the clause.
     A guessed reset time would be worse than no reset time — the user would
-    come back at the wrong hour and conclude the gateway lies.
+    come back at the wrong hour and conclude the gateway lies. A SHORT
+    ``retry-after`` is such a guess (:data:`_PACING_HINTS`) and is answered by
+    :func:`find_wait_hint` instead; one longer than :data:`_LONG_RESET_S` can
+    only be the window itself and counts as its reset.
     """
-    return _render_hint(_find_reset_value(body, headers))
+    stated = _stated_reset(body, headers)
+    if stated is not None:
+        return _render_hint(stated)
+    value = _find_reset_value(body, headers)
+    distance = _reset_distance_s(value)
+    if distance is not None and 0 <= distance <= _LONG_RESET_S:
+        return None
+    return _render_hint(value)
+
+
+def find_wait_hint(
+    body: bytes, headers: Mapping[str, str] | None = None,
+) -> Optional[str]:
+    """The vendor's short "wait before the next attempt" (``30s``), or
+    ``None`` when it stated a reset (:func:`find_reset_hint`) or nothing."""
+    if find_reset_hint(body, headers) is not None:
+        return None
+    distance = _reset_distance_s(_find_reset_value(body, headers))
+    return None if distance is None or distance <= 0 else f"{math.ceil(distance)}s"
 
 
 def _reset_distance_s(value: Any) -> Optional[float]:
@@ -476,6 +517,8 @@ def quota_message(
     *,
     status: int,
     classification: str,
+    wait_hint: Optional[str] = None,
+    windows: "Sequence[tuple[str, float, float]]" = (),
 ) -> str:
     """The user-facing sentence. Names the vendor, the remedy, and the bill.
 
@@ -486,8 +529,24 @@ def quota_message(
     keyword-only and have no defaults on purpose — a default here would let a
     caller claim exhaustion by omission, which is the defect this argument
     exists to remove.
+
+    ``windows`` — ``(label, percent used, reset epoch)`` of the full windows
+    the gateway last read for this key — are the best answer to "when?" and
+    replace the vendor's own words. With neither a window nor a stated reset,
+    ``wait_hint`` is given for what it is: the pause the vendor asks for.
     """
+    if windows:
+        return (
+            f"{vendor_display_name} quota exhausted (HTTP {status}): "
+            f"{_windows_text(windows)} — pick a Claude model with /model, or "
+            "try again after it (this request was not billed to Anthropic)"
+        )
     resets = f", resets {reset_hint}" if reset_hint else ""
+    if not reset_hint and wait_hint:
+        resets = (
+            f"; it did not say when the limit resets, only to wait {wait_hint} "
+            "between attempts"
+        )
     if classification == CLASS_EXHAUSTED:
         headline = f"{vendor_display_name} quota exhausted"
         remedy = "pick a Claude model with /model"
@@ -506,6 +565,8 @@ def quota_error_body(
     *,
     status: int,
     classification: str,
+    wait_hint: Optional[str] = None,
+    windows: "Sequence[tuple[str, float, float]]" = (),
 ) -> dict:
     """Anthropic-shaped error envelope, so the client renders the text."""
     return {
@@ -517,9 +578,19 @@ def quota_error_body(
                 reset_hint,
                 status=status,
                 classification=classification,
+                wait_hint=wait_hint,
+                windows=windows,
             ),
         },
     }
+
+
+def _windows_text(windows: "Sequence[tuple[str, float, float]]") -> str:
+    """``5h 100% used, resets 2026-…Z`` per window, comma separated."""
+    return ", ".join(
+        f"{label} {percent:.0f}% used, resets {_utc_iso(resets)}"
+        for label, percent, resets in windows
+    )
 
 
 def exhausted_message(
@@ -541,10 +612,7 @@ def exhausted_message(
     clock time here, never the ``in Ns`` a delay renders as, because a reader
     must be able to come back at the right hour.
     """
-    listed = ", ".join(
-        f"{label} {percent:.0f}% used, resets {_utc_iso(resets)}"
-        for label, percent, resets in windows
-    )
+    listed = _windows_text(windows)
     # The key serves again when the LAST full window resets: with one window
     # that is its own reset, and it is stated twice on purpose — the second
     # time as the exact moment a retry can succeed.
@@ -585,6 +653,7 @@ __all__ = [
     "exhausted_error_body",
     "exhausted_message",
     "find_reset_hint",
+    "find_wait_hint",
     "is_quota_refusal",
     "quota_error_body",
     "quota_evidence_fields",

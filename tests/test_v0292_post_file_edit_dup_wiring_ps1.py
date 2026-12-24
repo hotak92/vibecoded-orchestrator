@@ -32,6 +32,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -114,7 +115,7 @@ def _run_hook(exe: str, project: Path, edited: Path) -> subprocess.CompletedProc
     env = os.environ.copy()
     env["CLAUDE_PROJECT_DIR"] = str(project)
     env.pop("VCT_DISABLE_HOOKS", None)
-    env.pop("VCT_VENV", None)
+    env["VCT_VENV"] = str(Path(sys.executable).parent.parent)
     payload = {"tool_input": {"file_path": str(edited)}}
     return subprocess.run(
         [exe, *PWSH_BASE_FLAGS, "-File", str(HOOK_PS1)],
@@ -295,3 +296,20 @@ def test_both_hooks_apply_the_same_scan_filter_including_the_refusal_shape():
         f"{_SCAN_FILTER!r} exactly once (parity with "
         f"route-touched-path.sh:{sh_hits[0]}); found at lines {ps1_hits}"
     )
+
+
+def test_the_report_of_a_real_python_scan_is_read_as_utf8(tmp_path):
+    """The scan prints UTF-8; the detached PowerShell read it in the OEM code
+    page, so the filter matched nothing. Only Windows can show the old fault."""
+    exe = _require_pwsh()
+    project = _stage_project(tmp_path)
+    scan = tmp_path / "scan.py"
+    scan.write_text(
+        "from vco_lib.console_text import harden_stdio\n"
+        "harden_stdio(platform='win32')\n"
+        "print('\u26a0\ufe0f possible dup: caf\u00e9 ~ other (0.97)')\n", encoding="utf-8")
+    (project / ".claude" / "scripts" / "kg-duplicates.ps1").write_text(
+        f"$env:PYTHONPATH = '{REPO}'\n& '{sys.executable}' '{scan}'\n", encoding="utf-8")
+    result = _run_hook(exe, project, project / "knowledge" / "node.md")
+    assert result.returncode == 0, result.stderr
+    assert "possible dup: caf\u00e9" in _await_report(project)

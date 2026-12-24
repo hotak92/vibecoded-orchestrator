@@ -26,7 +26,7 @@
 # vco_lib/inject_intent.py. MUST MATCH read-context-inject.ps1.
 #
 # Constraints:
-# - Registered PostToolUse(Read), timeout 10 in settings.json.template —
+# - Registered PostToolUse(Read), timeout 30 in settings.json.template —
 #   ABOVE the router's 6 s inner budget so the router, not the harness,
 #   is what bounds a cold run.
 # - No `if` filter (§C2): Read frequency is modest and the code-vs-docs

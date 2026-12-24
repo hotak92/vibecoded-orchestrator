@@ -34,13 +34,18 @@ a short window, one reviewer pass should cover them"):
   never taken over, however old its heartbeat (a laptop that slept
   mid-review wakes up still holding it).
 * **the queue** — ``.claude/state/kg_reviewer.queue.json``: the commits
-  waiting for a pass, oldest first, each with its failed-pass count. A
+  waiting for a pass, oldest first, each with its failed-pass count and, for
+  a commit of a repository INSIDE the project folder, that repository
+  (``repo``, project-relative; absent = the project's own). Two repositories
+  never collide: an entry is known by :func:`commit_key`. A
   commit leaves it only when a pass that covered it SUCCEEDED (:func:`ack`)
   — a crash or a failed pass leaves it queued (M2) — or by a LOGGED drop:
   a reviewer commit (never reviewed), a sha git can no longer read, a
-  commit whose passes failed :data:`MAX_ATTEMPTS` times, the oldest
-  entries past :data:`MAX_QUEUE`, or a pass skipped because no reviewer
-  rung was available (each covered commit gets its own line). Every
+  commit whose passes failed :data:`MAX_ATTEMPTS` times, or the oldest
+  entries past :data:`MAX_QUEUE`. A commit no model could review (every
+  reviewer rung unavailable, or the model that started refused on quota) is
+  queued too, and
+  counts no failed pass: a later commit's run covers it. Every
   read-modify-write runs under its own short kernel lock.
 
 The run-side loop that uses this state lives in
@@ -69,7 +74,7 @@ from vco_lib.atomic import (
 )
 
 __all__ = ["lock_path", "queue_path", "ReviewLock", "AcquireResult",
-           "ACQUIRED", "BUSY", "ERROR", "acquire", "QueueItem", "enqueue",
+           "ACQUIRED", "BUSY", "ERROR", "acquire", "QueueItem", "commit_key", "enqueue",
            "peek", "ack", "record_failure", "report_error",
            "DEFAULT_STALE_S", "HEARTBEAT_S", "MAX_QUEUE", "MAX_ATTEMPTS"]
 
@@ -377,6 +382,18 @@ class QueueItem:
     sha: str
     attempts: int = 0
     queued: float = 0.0
+    #: the repository's project-relative path ("" = the project's own).
+    repo: str = ""
+
+    @property
+    def key(self) -> str:
+        return commit_key(self.repo, self.sha)
+
+
+def commit_key(repo: str, sha: str) -> str:
+    """The name of one commit across the project's repositories: the bare sha
+    for the project's own (what every earlier queue file holds)."""
+    return f"{repo}:{sha}" if repo else sha
 
 
 def _load_queue(project_root: "str | Path") -> List[QueueItem]:
@@ -396,14 +413,18 @@ def _load_queue(project_root: "str | Path") -> List[QueueItem]:
     for it in items:
         if isinstance(it, dict) and isinstance(it.get("sha"), str) and it["sha"]:
             out.append(QueueItem(it["sha"], int(it.get("attempts") or 0),
-                                 float(it.get("queued") or 0.0)))
+                                 float(it.get("queued") or 0.0),
+                                 str(it.get("repo") or "")))
     return out
 
 
 def _save_queue(project_root: "str | Path", items: List[QueueItem]) -> None:
     atomic_write_json(queue_path(project_root),
-                      {"v": 1, "items": [{"sha": i.sha, "attempts": i.attempts,
-                                          "queued": i.queued} for i in items]},
+                      {"v": 1, "items": [
+                          {"sha": i.sha, "attempts": i.attempts,
+                           "queued": i.queued,
+                           **({"repo": i.repo} if i.repo else {})}
+                          for i in items]},
                       indent=2, fsync=False, mode=0o600)
 
 
@@ -423,16 +444,17 @@ def _mutate(project_root: "str | Path",
 
 
 def enqueue(project_root: "str | Path", sha: str,
-            log: Optional[Log] = None) -> bool:
-    """Append one commit (a FULL sha) to the queue, de-duplicated; past
+            log: Optional[Log] = None, *, repo: str = "") -> bool:
+    """Append one commit (a FULL sha, of ``repo``) to the queue,
+    de-duplicated; past
     :data:`MAX_QUEUE` the oldest entries are dropped, each logged.
     ``False`` (logged) when the queue cannot be written. Never raises."""
     log = log or _noop_log
     sha = sha.strip()
 
     def _add(items: List[QueueItem]) -> List[QueueItem]:
-        if not any(i.sha == sha for i in items):
-            items.append(QueueItem(sha, 0, time.time()))
+        if not any(i.key == commit_key(repo, sha) for i in items):
+            items.append(QueueItem(sha, 0, time.time(), repo))
         while len(items) > MAX_QUEUE:
             gone = items.pop(0)
             log(f"review queue over {MAX_QUEUE} commits - DROPPED the oldest, "
@@ -460,25 +482,33 @@ def peek(project_root: "str | Path", log: Optional[Log] = None
         return None
 
 
+def _shown(key: str) -> str:
+    """A :func:`commit_key` for a log line (its sha shortened)."""
+    repo, _sep, sha = key.rpartition(":")
+    return f"{repo}:{sha[:12]}" if repo else sha[:12]
+
+
 def ack(project_root: "str | Path", shas: "List[str]",
         log: Optional[Log] = None, *, why: str = "") -> bool:
-    """Remove ``shas`` from the queue: their pass succeeded, or ``why``
-    names the reason they are dropped (logged per sha). Never raises."""
+    """Remove ``shas`` (:func:`commit_key` names) from the queue: their pass
+    succeeded, or ``why`` names the reason they are dropped (logged per
+    commit). Never raises."""
     log = log or _noop_log
     drop = set(shas)
     if not drop:
         return True
     if why:
         for sha in shas:
-            log(f"review queue: dropped {sha[:12]} - {why}")
+            log(f"review queue: dropped {_shown(sha)} - {why}")
     return _mutate(project_root,
-                   lambda items: [i for i in items if i.sha not in drop],
+                   lambda items: [i for i in items if i.key not in drop],
                    log, f"remove {len(drop)} commit(s)")
 
 
 def record_failure(project_root: "str | Path", shas: "List[str]",
                    log: Optional[Log] = None) -> bool:
-    """Count one failed pass for each of ``shas`` (they stay queued); one
+    """Count one failed pass for each of ``shas`` (:func:`commit_key` names;
+    they stay queued); one
     reaching :data:`MAX_ATTEMPTS` is dropped with a log line. Never
     raises."""
     log = log or _noop_log
@@ -487,10 +517,10 @@ def record_failure(project_root: "str | Path", shas: "List[str]",
     def _count(items: List[QueueItem]) -> List[QueueItem]:
         out: List[QueueItem] = []
         for i in items:
-            if i.sha in hit:
+            if i.key in hit:
                 i.attempts += 1
                 if i.attempts >= MAX_ATTEMPTS:
-                    log(f"review queue: dropped {i.sha[:12]} after "
+                    log(f"review queue: dropped {_shown(i.key)} after "
                         f"{i.attempts} failed passes (never reviewed)")
                     continue
             out.append(i)

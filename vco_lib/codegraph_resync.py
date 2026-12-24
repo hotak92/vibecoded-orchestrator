@@ -64,7 +64,6 @@ import shlex
 import subprocess
 import sys
 import time
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -74,6 +73,7 @@ from typing import TYPE_CHECKING, Any, Optional
 # of a healthy install, and a fallback here would re-create the exact silent
 # degrade this module was fixed to stop doing.
 from vco_lib import python_exe as _python_exe
+from vco_lib.service_probe_http import open_url
 from vco_lib.env_values import env_float
 
 # v0.2.96 (WP-3): the image-freshness verdict tokens this module's gates
@@ -498,6 +498,7 @@ def prune_ignored_rows_report(
     project_name: str,
     *,
     client=None,
+    repo_root: "Optional[str]" = None,
     index_dot_claude: bool = True,
     weaviate_url: Optional[str] = None,
     grpc_port: Optional[int] = None,
@@ -514,6 +515,8 @@ def prune_ignored_rows_report(
     ignored directory (``lib/my_vendor_tools/x.py`` next to ``vendor/``) is
     never touched. Before .102 the purge collected UUIDs the same way but
     deleted them through ``delete_many``, and its failures were invisible.
+
+    ``repo_root``: the project folder, for rows that name no source.
 
     ``complete`` is False when the prefix, client or any collection could not
     be read. ``failures`` counts per-row delete failures, plus one per
@@ -534,8 +537,12 @@ def prune_ignored_rows_report(
             return report
         complete = True
 
-        def _ignored(raw_path, _props):
-            return _path_is_ignored(raw_path, index_dot_claude=index_dot_claude)
+        def _ignored(raw_path, props):
+            # Each row under the rules of the folder it came from; what its
+            # .vcoignore brings back is not "ignored".
+            return _path_is_ignored(
+                raw_path, index_dot_claude=index_dot_claude,
+                root=str(props.get("project_source") or "") or repo_root)
 
         for base in _CODEGRAPH_BASES:
             coll_name = f"{prefix}_{base}"
@@ -548,7 +555,8 @@ def prune_ignored_rows_report(
             try:
                 deleted, failures = delete_file_rows_exact(
                     coll, _PRUNE_PATH_PROP.get(base, "file_path"), _ignored,
-                    log_prefix="ignore-set purge",
+                    extra_props=["project_source"], log_prefix="ignore-set purge",
+                    note_left_out=True,
                 )
             except Exception as exc:  # noqa: BLE001 — per-collection soft-fail
                 logger.warning("codegraph prune: %s failed: %s", coll_name, exc)
@@ -697,6 +705,7 @@ def delete_file_rows_exact(
     match_uuid_fn=None,
     narrow_filter=None,
     on_delete=None,
+    note_left_out: bool = False,
 ) -> "tuple":
     """SAFE per-row delete: read the raw ``path_prop`` (plus ``project`` /
     ``project_source`` when scoping, plus any ``extra_props``) back for EVERY
@@ -737,6 +746,9 @@ def delete_file_rows_exact(
             audit callback fired after each SUCCESSFUL delete, so a destructive
             branch can log exactly which identities it removed. Best-effort: an
             audit failure never affects the delete accounting.
+        note_left_out: v0.2.113 — the caller deletes rows of files left out of
+            the graph: remember the folders for the project's one-time notice
+            (:mod:`vco_lib.codegraph_left_out`).
 
     Soft-fail per row: a single ``delete_by_id`` error logs + continues so a
     transient failure can't wedge the caller, but the failure COUNT is
@@ -787,10 +799,12 @@ def delete_file_rows_exact(
 
     deleted = 0
     failures = 0
+    gone = []
     for uid, props in to_delete:
         try:
             coll.data.delete_by_id(uuid=str(uid))
             deleted += 1
+            gone.append((str(props.get("project_source") or ""), str(props.get(path_prop) or "")))
             if on_delete is not None:
                 try:
                     on_delete(str(uid), props)
@@ -813,6 +827,10 @@ def delete_file_rows_exact(
                 f"{getattr(coll, 'name', '?')}: {exc}",
                 file=sys.stderr,
             )
+    if note_left_out and gone:
+        from vco_lib.codegraph_left_out import note
+
+        note(str(getattr(coll, "name", "")), gone)
     return deleted, failures
 
 
@@ -2619,7 +2637,7 @@ def code_embed_service_healthy(
 
     Resolution order for the base URL: explicit arg → ``CODE_EMBED_SERVICE_URL``
     env → ``CODE_EMBED_URL`` (the v0.2.97 client alias) →
-    ``http://localhost:<CODE_EMBED_PORT|11440>``, resolved by the ONE
+    ``http://127.0.0.1:<CODE_EMBED_PORT|11440>``, resolved by the ONE
     shared home ``vco_lib.code_embed_image.service_base_url`` (v0.2.92 R2 —
     this order was previously inlined here and twice in
     ``vco_lib/embedding_service.py``). Never raises — any failure (connection
@@ -2631,7 +2649,7 @@ def code_embed_service_healthy(
     base = service_base_url(code_embed_url)
     health = base if base.endswith("/health") else f"{base}/health"
     try:
-        resp = urllib.request.urlopen(health, timeout=timeout)
+        resp = open_url(health, timeout=timeout)
         return resp.status < 400
     except Exception:  # noqa: BLE001 — unreachable service → not healthy
         return False
@@ -2888,7 +2906,7 @@ def code_embed_image_verdict(
 def _resync_log_path(project_name: str) -> Optional[Path]:
     """R-5 (RT-2): per-spawn log file for the detached resync children.
 
-    ``<vct_root_dir>/logs/resync-<project>-<ts>-<ns>-<pid>.log``. Pre-fix the
+    ``<vct_root_dir>/logs/resync-<project>-<ts>-<ns>-<pid>-<random>.log``. Pre-fix the
     children's stdout/stderr went to DEVNULL — a walk that died at 40% left NO
     record anywhere ("soft-fail into a void"). Returns ``None`` when the path
     cannot be prepared (caller then degrades to DEVNULL rather than blocking
@@ -2900,7 +2918,8 @@ def _resync_log_path(project_name: str) -> Optional[Path]:
     (:func:`vco_lib.codegraph_analyzer_outcome.log_says_analysis_skipped`)
     could find a PREVIOUS run's "analysis skipped" line and refuse a walk
     that actually ran. The nanosecond stamp + pid make the file belong to
-    exactly one spawn.
+    exactly one spawn; v0.2.113 adds random bytes, because the Windows clock
+    does not tick between two spawns that follow each other closely.
     """
     try:
         from vco_lib.paths import vct_root_dir
@@ -2909,7 +2928,7 @@ def _resync_log_path(project_name: str) -> Optional[Path]:
         logs_dir.mkdir(parents=True, exist_ok=True)
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", project_name or "project")
         ts = time.strftime("%Y%m%d-%H%M%S")
-        uniq = f"{time.time_ns() % 1_000_000_000:09d}-{os.getpid()}"
+        uniq = f"{time.time_ns() % 1_000_000_000:09d}-{os.getpid()}-{os.urandom(3).hex()}"
         return logs_dir / f"resync-{safe}-{ts}-{uniq}.log"
     except Exception as exc:  # noqa: BLE001 — logging must not block the spawn
         logger.warning("codegraph resync: cannot prepare log path: %s", exc)
@@ -3635,7 +3654,7 @@ def _hub_post_codegraph_build(project_name: str, payload: dict,
                 "Content-Type": "application/json",
             },
         )
-        return urllib.request.urlopen(req, timeout=3.0)
+        return open_url(req, timeout=3.0)
 
     try:
         return _post(token)
@@ -5756,6 +5775,7 @@ def spawn_background_resync(
         prune_argv = [
             py, "-m", "vco_lib.codegraph_resync",
             "--prune-ignored", "--project", project_name,
+            "--repo-root", str(repo_root),
         ]
         if index_dot_claude:
             prune_argv.append("--index-dot-claude")
@@ -5955,7 +5975,7 @@ def _main(argv: Optional[list] = None) -> int:
     parser.add_argument("--project", required=True, help="project name")
     parser.add_argument("--index-dot-claude", action="store_true",
                         help="the project indexes .claude/ — do NOT prune it")
-    parser.add_argument("--repo-root", help="repository root (--run-resync)")
+    parser.add_argument("--repo-root", help="repository root (--run-resync, --prune-ignored)")
     parser.add_argument("--analyzer", help="analyzer script path (--run-resync)")
     parser.add_argument("--prune-stale", action="store_true",
                         help="forward --prune-stale to the analyzer "
@@ -5973,12 +5993,17 @@ def _main(argv: Optional[list] = None) -> int:
     if args.prune_ignored:
         configure_logging()
         report = prune_ignored_rows_report(
-            args.project, index_dot_claude=args.index_dot_claude,
+            args.project, index_dot_claude=args.index_dot_claude, repo_root=args.repo_root,
         )
         counts = report["counts"]
         total = sum(counts.values()) if counts else 0
         logger.info("codegraph prune complete: %d row(s) deleted (%s; failures=%d)",
                     total, counts, report["failures"])
+        prefix = _collection_prefix(args.project)
+        if args.repo_root and prefix:
+            from vco_lib.codegraph_left_out import tell
+
+            tell(args.repo_root, prefix)
         # W1-C S5: the one-time ledger entry — only for a complete, clean pass.
         if report["complete"] and not report["failures"]:
             _audits.record_audit(
@@ -6041,4 +6066,7 @@ def _main(argv: Optional[list] = None) -> int:
 
 
 if __name__ == "__main__":
+    from vco_lib.console_text import harden_stdio
+
+    harden_stdio()
     sys.exit(_main())

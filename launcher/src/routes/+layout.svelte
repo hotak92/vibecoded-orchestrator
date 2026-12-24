@@ -113,6 +113,7 @@
   // kg-rescan-alerts.ts for the candidacy rule).
   import { syncKgRescanAlert } from '$lib/kg-rescan-alerts';
   import { notifications } from '$lib/stores/notifications';
+  import { offerRlAutoEnable } from '$lib/rl-auto-enable';
   import { invoke, listen } from '$lib/tauri';
   // M-P1-5: per-install-root scoping for localStorage flags. See
   // `install-state-store.ts` for the migration rationale (two clones
@@ -279,6 +280,12 @@
       syncKgRescanAlert({ invoke, store: notifications }),
     );
 
+    // Enough training events and RL scoring still off: offer it once the
+    // page is up. An answer is saved, so it is asked until answered.
+    const cancelRlOffer = scheduleStartupCheck(() =>
+      offerRlAutoEnable({ invoke, info: toast.info, goto }),
+    );
+
     // Check onboarding / changelog gates once per app load.
     //
     // Bug 14 fix (2026-05-05): the `onboarding_complete` flag now lives in
@@ -354,36 +361,6 @@
       }
     })();
 
-    // v0.2.52 V52-AD: subscribe to the boot-time auto-enable probe.
-    // The Rust side emits `vct-rl-auto-enable-available` ONCE per
-    // launcher boot when rl_events has >= 500 rows AND the global RL
-    // reranker toggle is still `false` (the install-time default).
-    // We surface a toast with a navigate-CTA; the user clicks through
-    // to Preferences → Module defaults to flip the toggle. The toast is one-
-    // shot (Toast store dedupes on `key`) so re-firing across boots
-    // doesn't spam. Suppressed when the user has dismissed via
-    // localStorage flag (set when they navigate from the toast).
-    (async () => {
-      try {
-        const { listen: rlListen } = await import('$lib/tauri');
-        const { toast: rlToast } = await import('$lib/stores/toast');
-        const { rlAutoEnableToast } = await import('$lib/rl-scoring-default');
-        rlListen<{ event_count: number; threshold: number; module_id: string }>(
-          'vct-rl-auto-enable-available',
-          (e) => {
-            const dismissed = localStorage.getItem('vct.rl_auto_enable_dismissed') === '1';
-            if (dismissed) return;
-            const { event_count, threshold } = e.payload;
-            rlToast.info(rlAutoEnableToast(event_count, threshold));
-          },
-        );
-      } catch (e) {
-        // Browser mode or transient hiccup — silent skip; the user can
-        // still open Preferences → Module defaults manually.
-        console.debug('[layout] rl-auto-enable subscription skipped:', e);
-      }
-    })();
-
     // v0.2.32 UB2 (2026-05-23): periodic orchestrator-status refresh.
     // The status badge previously updated only on home-page mount, so a
     // user who installed/uninstalled the orchestrator from another
@@ -410,6 +387,7 @@
       stopShellListeners?.();
       cancelFreshnessCheck();
       cancelKgRescanCheck();
+      cancelRlOffer();
     };
   });
 

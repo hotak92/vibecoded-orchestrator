@@ -12,6 +12,7 @@
 -->
 <script lang="ts">
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import type { PackInfo } from '$lib/types/project-state';
 
@@ -19,15 +20,17 @@
 
   let packs = $state<PackInfo[]>([]);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   // One toggle at a time (each toggle is a bundle-engine run).
   let busyPack = $state<string | null>(null);
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
       packs = await invoke<PackInfo[]>('list_project_packs', { projectId });
     } catch (e) {
-      toast.error(e);
+      loadError = e;
     } finally {
       loading = false;
     }
@@ -78,6 +81,8 @@
 
   {#if loading}
     <p class="ps-loading">Loading…</p>
+  {:else if loadError !== null}
+    <LoadError what="the packs" message={loadError} onRetry={() => void load()} />
   {:else if packs.length === 0}
     <div class="ps-empty-state">
       <p class="ps-empty">No packs available.</p>

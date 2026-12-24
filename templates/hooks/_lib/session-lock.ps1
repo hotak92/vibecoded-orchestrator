@@ -22,6 +22,8 @@
 # its own synchronous work; the foreground only relays its output for the
 # hook's budget (`service_lifecycle.SESSION_HOOK_RELAY_BUDGET_S`).
 
+. (Join-Path $PSScriptRoot "powershell-host.ps1")
+
 function Invoke-VcoSessionHookDetached {
     <#
     .SYNOPSIS
@@ -32,7 +34,7 @@ function Invoke-VcoSessionHookDetached {
     #>
     param([Parameter(Mandatory)][string]$RunPy, [Parameter(Mandatory)][string]$Hook,
           [Parameter(Mandatory)][string]$ScriptPath)
-    $shell = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $shell = Get-VcoPowerShellHost
     & $RunPy -m vco_lib.service_lifecycle run-detached --hook $Hook -- `
         $shell -NoProfile -ExecutionPolicy Bypass -File $ScriptPath
 }
@@ -40,19 +42,22 @@ function Invoke-VcoSessionHookDetached {
 function Enter-VcoSessionLock {
     <#
     .SYNOPSIS
-      Hold the session lock, waiting up to -WaitSeconds.
+      Hold the session lock, waiting up to -WaitSeconds. -Path locks that
+      file instead (ensure-code-embed-service has its own lock).
     .OUTPUTS
       @{ Held = $true; Stream = <FileStream or $null> } - held (Stream is
-      $null only when no lock file could be named: the hook then runs as it
+      $null only when no lock file could be named or opened: the hook then runs as it
       did before the lock existed); @{ Held = $false } - still busy after
       the wait: the other hook is acting on the containers.
       Keep the returned object referenced until the hook ends.
     #>
-    param([Parameter(Mandatory)][string]$RunPy, [double]$WaitSeconds = 20)
-    $path = $null
-    try {
-        $path = ((& $RunPy -m vco_lib.service_lifecycle session-lock-path 2>$null) | Out-String).Trim()
-    } catch { $path = $null }
+    param([Parameter(Mandatory)][string]$RunPy, [double]$WaitSeconds = 20,
+          [string]$Path = "")
+    if (-not $Path) {
+        try {
+            $Path = ((& $RunPy -m vco_lib.service_lifecycle session-lock-path 2>$null) | Out-String).Trim()
+        } catch { $Path = "" }
+    }
     if (-not $path) { return @{ Held = $true; Stream = $null } }
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
     while ($true) {
@@ -61,6 +66,12 @@ function Enter-VcoSessionLock {
                 [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
             return @{ Held = $true; Stream = $stream }
         } catch {
+            # Only a sharing violation means "somebody holds it". A file this
+            # user may not open cannot lock anything: run without the lock.
+            $why = $_.Exception.GetBaseException()
+            if ($why -isnot [System.IO.IOException] -or $why -is [System.IO.DirectoryNotFoundException]) {
+                return @{ Held = $true; Stream = $null }
+            }
             if ((Get-Date) -ge $deadline) { return @{ Held = $false; Stream = $null } }
             Start-Sleep -Milliseconds 200
         }

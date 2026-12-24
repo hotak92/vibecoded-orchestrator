@@ -33,6 +33,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.common.pwsh import PWSH_BASE_FLAGS
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB_DIR = REPO_ROOT / "templates" / "hooks" / "_lib"
 SEEN_SH = LIB_DIR / "seen-store.sh"
@@ -209,7 +211,10 @@ def test_note_once_fires_exactly_once(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------
 import sys  # noqa: E402 — sandbox venv symlink
 
-_ROUTER_GREP_HOOK = HOOKS / "grep-context-inject.sh"
+#: The hook this OS registers.
+_ROUTER_GREP_HOOK = (
+    ["pwsh", *PWSH_BASE_FLAGS, "-File", str(HOOKS / "grep-context-inject.ps1")]
+    if sys.platform == "win32" else ["bash", str(HOOKS / "grep-context-inject.sh")])
 
 _CG_STUB = (
     "import argparse, os\n"
@@ -223,6 +228,7 @@ _CG_STUB = (
     "    ap.add_argument('--source-file')\n"
     "    ap.add_argument('--exclude-file')\n"
     "    ap.add_argument('--indexed-revision', action='store_true')\n"
+    "    ap.add_argument('--with-symbols')\n"
     "    a = ap.parse_args(argv)\n"
     "    marker = os.environ.get('VCO_CAP_STUB_MARKER')\n"
     "    if marker:\n"
@@ -261,7 +267,7 @@ def _drive_router_grep(proot: Path, stub: Path, sid: str, symbol: str,
     env.pop("VCT_DISABLE_HOOKS", None)
     env.pop("VCO_INJECT_PROFILE", None)
     return subprocess.run(
-        ["bash", str(_ROUTER_GREP_HOOK)],
+        _ROUTER_GREP_HOOK,
         input=json.dumps(payload), capture_output=True, text=True, timeout=60,
         env=env, cwd=str(proot),
     ).stdout

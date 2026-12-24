@@ -413,11 +413,11 @@ class TestWaitGuard:
         """The PowerShell group has no `if`, so this runs on EVERY call."""
         import time
 
-        start = time.perf_counter()
+        start = time.process_time()  # its own work, not the disk of a busy machine
         for i in range(50):  # distinct commands: the repeat detector stays out
             assert wait_guard.evaluate(_ps(f"Get-ChildItem src{i} -Recurse | Select-Object -First 5"),
                                        env={}, state_root=tmp_path) is None
-        assert (time.perf_counter() - start) / 50 < 0.02
+        assert (time.process_time() - start) / 50 < 0.02
 
     def test_bash_still_denied_with_bash_advice(self, tmp_path):
         reason = wait_guard.evaluate(_bash("sleep 30"), env={}, state_root=tmp_path)
@@ -562,8 +562,13 @@ def test_ps1_prefilter_matches_sh():
     assert ps.stdout.split() == sh, (ps.stdout, ps.stderr)
 
 
-@pytest.mark.skipif(BASH is None, reason="no bash")
-def test_post_bash_file_sync_routes_a_powershell_write(tmp_path):
+@pytest.mark.parametrize("flavour", [
+    pytest.param("sh", id="sh", marks=pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")),
+    pytest.param("ps1", id="ps1", marks=pytest.mark.skipif(PWSH_FOUND is None, reason="pwsh absent")),
+])
+def test_post_bash_file_sync_routes_a_powershell_write(tmp_path, flavour):
     from tests.test_v0295_bash_write_sync import _await, _project, _run_hook, _stub_kg_sync
 
     project = _project(tmp_path)
@@ -571,9 +576,9 @@ def test_post_bash_file_sync_routes_a_powershell_write(tmp_path):
     _stub_kg_sync(project, marker)
     (project / "knowledge" / "node.md").write_text("# node\n", encoding="utf-8")
     res = _run_hook(project, "Set-Content -Path knowledge\\node.md -Value '# node'",
-                    tool_name="PowerShell")
+                    tool_name="PowerShell", flavour=flavour)
     assert res.returncode == 0, res.stderr
-    assert "KG-SYNC-RAN: knowledge/node.md" in _await(marker)
+    assert "KG-SYNC-RAN: knowledge/node.md" in _await(marker).replace("\\", "/")
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -673,7 +678,7 @@ def test_vercel_guard_covers_powershell(impl, tool, cmd, rc):
                          env=child_env(), timeout=120)
     assert res.returncode == rc, res.stderr
     if rc == 2 and tool == "PowerShell":
-        assert "Get-Content" in res.stderr, "a PowerShell caller gets the PowerShell remedy"
+        assert "vct_secrets_resolve.ps1" in res.stderr, "a PowerShell caller gets the PowerShell remedy"
 
 
 @pytest.mark.parametrize("impl", _IMPLS)

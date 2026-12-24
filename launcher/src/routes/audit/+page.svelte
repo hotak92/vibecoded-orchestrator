@@ -7,6 +7,7 @@
 
   import { untrack } from 'svelte';
   import { invoke, isTauriRuntime } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { selectedProject, projects } from '$lib/stores/projects';
   import Dropdown from '$lib/components/Dropdown.svelte';
   import NoProjectBanner from '$lib/components/NoProjectBanner.svelte';
@@ -448,7 +449,7 @@
   {/if}
 
   {#if error}
-    <p class="error" role="alert">{error}</p>
+    <LoadError what="the audit log" message={error} busy={loading} onRetry={() => void load()} />
   {:else if events.length >= AUDIT_MAX_ROWS}
     <p class="scope-note" role="status">
       Only the newest {AUDIT_MAX_ROWS.toLocaleString()} changes are listed, counted and exported. Choose a shorter time

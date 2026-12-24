@@ -252,12 +252,6 @@ export function homeStatusTone(kind: string | null | undefined): HomeStatusTone 
   }
 }
 
-/** Tier / target line for a coming-soon entry ("PRO · Q3 2026"), or null. */
-export function comingSoonDetail(tier?: string | null, target?: string | null): string | null {
-  const parts = [(tier ?? '').trim().toUpperCase(), (target ?? '').trim()].filter((p) => p !== '');
-  return parts.length > 0 ? parts.join(' · ') : null;
-}
-
 /** "v1.2.3" for a numeric version, the raw text otherwise ("dev"), null when
  *  the catalog has none — the card then shows no version rather than "v". */
 export function displayVersion(version: string | null | undefined): string | null {

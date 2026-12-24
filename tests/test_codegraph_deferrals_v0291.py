@@ -157,11 +157,12 @@ class AnalyzerWiringTests(unittest.TestCase):
         body = body[: body.index("return 0") + len("return 0")]
         self.assertIn(
             '_deferral_op("record_successful_walk", deferral_root, '
-            'args.force_recreate, bool(_stamped), '
+            'args.force_recreate, bool(_stamped) and not analyzer.rewalk_selective, '
             'None if args.as_extra_path else repo_path, '
             'classes_created=getattr(analyzer, "collections_created", ()), '
             'scoped=bool(args.only_file or args.only_files_from or args.language '
-            'or args.incremental or args.since_commit))',
+            'or args.incremental or args.since_commit), '
+            'files_failed=stats.get("files_skipped", 0))',
             body,
         )
 

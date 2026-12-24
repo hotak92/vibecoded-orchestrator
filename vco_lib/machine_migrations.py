@@ -70,6 +70,7 @@ EventSink = Callable[[str, str, str], None]
 #: from v0.2.92 WP-D on purpose: a log reader that greps for it keeps working.
 STEP_METRICS = "metrics_migration"
 STEP_PANEL_PIN = "panel_default_pin_migration"
+STEP_URI_HANDLER = "vscode_uri_handler"
 
 #: Deferral raised when the panel leg could not do its job (no venv, the
 #: child failed, a settings file it could not read). Registered in
@@ -80,6 +81,7 @@ CID_PANEL_PIN_FAILED = "vscode_default_pin_migration_failed"
 #: Auto-resolution record id for a removal — a trail row, not a deferral
 #: (nothing is owed; the ``bundle_retired_hook_registration`` shape).
 AUTO_RESOLUTION_PANEL_PIN = "vscode_default_pin_removed"
+AUTO_RESOLUTION_URI_HANDLER = "vscode_uri_handler_confirmed"
 
 #: The child re-reads a handful of small JSON files; two minutes is a hang,
 #: not a slow disk.
@@ -119,6 +121,7 @@ def run_every_run(
     return {
         "metrics_archive": _metrics_archive(event),
         "panel_default_pin": _panel_default_pin(event, say, root, report),
+        "uri_handler": _uri_handler(event, say, root),
     }
 
 
@@ -148,7 +151,13 @@ class _PinLegFailed(Exception):
 
 
 def _run_pin_child(install_root: Path) -> dict[str, Any]:
-    """Run ``python -m vco_lib.vscode_settings migrate-default-pin`` in the VENV.
+    """Run ``python -m vco_lib.vscode_settings migrate-default-pin`` in the VENV
+    (:func:`_run_settings_child`)."""
+    return _run_settings_child(install_root, "vco_lib.vscode_settings", "migrate-default-pin")
+
+
+def _run_settings_child(install_root: Path, *module_args: str) -> dict[str, Any]:
+    """Run ``python -m <module_args>`` in the VENV; its last JSON object.
 
     In the install's venv, never in-process. ``vscode_settings`` imports
     ``model_router`` (the editable ``claude_mcp_servers`` package), which only
@@ -168,7 +177,7 @@ def _run_pin_child(install_root: Path) -> dict[str, Any]:
             f"no venv interpreter under {install_root} (looked for .venv and "
             "claude_mcp_servers/.venv)"
         )
-    cmd = [str(venv_python), "-m", "vco_lib.vscode_settings", "migrate-default-pin"]
+    cmd = [str(venv_python), "-m", *module_args]
     try:
         proc = subprocess.run(
             cmd,
@@ -255,6 +264,38 @@ def _panel_default_pin(
     return result
 
 
+def _uri_handler(event: EventSink, say: Callable[[str], None],
+                 install_root: Path) -> dict[str, Any]:
+    """Claude Code links open in VS Code without a question
+    (:mod:`vco_lib.vscode_uri_handler`; once per settings file).
+
+    A file that could not be edited is printed and logged, and every update
+    tries it again; no deferral entry, because nothing is broken meanwhile —
+    VS Code asks its question, as it did before."""
+    from vco_lib.deferral_emit import record_auto_resolution
+
+    try:
+        result = _run_settings_child(install_root, "vco_lib.vscode_uri_handler")
+        for row in result.get("targets", []):
+            if row.get("status") != "added":
+                continue
+            line = (f"added anthropic.claude-code to extensions.confirmedUriHandlerExtensionIds "
+                    f"in {row['path']} (backup: {row.get('backup_path') or 'none written'}): "
+                    "Claude Code links open without a question. Remove the entry to be asked "
+                    "again; VCO does not add it twice")
+            say(f"[vct] VS Code: {line}.")
+            event(STEP_URI_HANDLER, "ok", line)
+            record_auto_resolution(install_root, AUTO_RESOLUTION_URI_HANDLER,
+                                   "Claude Code links confirmed in VS Code", line)
+        if not result.get("ok", False):
+            raise _PinLegFailed(str(result.get("message") or "no reason given"))
+    except Exception as exc:  # noqa: BLE001 — best-effort by design
+        say(f"[vct] VS Code: Claude Code links will still ask before opening ({exc}).")
+        event(STEP_URI_HANDLER, "warn", str(exc))
+        return {"ok": False, "status": "error", "error": str(exc)}
+    return result
+
+
 def _report_removal(say: Callable[[str], None], install_root: Path, one: dict) -> None:
     """Print + auto-resolution trail for one removed pin: value, backup, undo."""
     restore = (
@@ -335,9 +376,11 @@ def _pin_leg_could_not_run(
 
 __all__ = [
     "AUTO_RESOLUTION_PANEL_PIN",
+    "AUTO_RESOLUTION_URI_HANDLER",
     "CID_PANEL_PIN_FAILED",
     "EventSink",
     "STEP_METRICS",
     "STEP_PANEL_PIN",
+    "STEP_URI_HANDLER",
     "run_every_run",
 ]

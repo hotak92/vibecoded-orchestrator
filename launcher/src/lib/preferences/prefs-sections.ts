@@ -61,7 +61,7 @@ const GROUPS: readonly PrefsSectionGroup[] = [
       { id: 'embedding-profile', label: 'Embedding profile (global)', keywords: ['qwen3', 'arctic', 'ACTIVE_EMBEDDING'] },
       { id: 'default-embeddings', label: 'Default embedding models', keywords: ['new projects', 'text', 'code'] },
       { id: 'retrieval', label: 'Retrieval tuning', keywords: ['score thresholds', 'tiers', 'codegraph floor'] },
-      { id: 'kg-summaries', label: 'KG Summaries', keywords: ['claude cli', 'ollama', 'zai', 'qwen', 'local summary model'] },
+      { id: 'kg-summaries', label: 'KG Summaries', keywords: ['claude cli', 'ollama', 'kimi', 'zai', 'qwen', 'local summary model'] },
       { id: 'kg-reviewer', label: 'KG commit reviewer', keywords: ['post-commit review', 'model'] },
       { id: 'code-embeddings', label: 'Code Graph Embeddings', keywords: ['codesage', 'jina', 'openai', 'fill progress'] },
       { id: 'codegraph-collections', label: 'Code Graph collections', keywords: ['legacy', 're-check', 'wizard'] },

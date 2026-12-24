@@ -162,6 +162,9 @@ def child_env(
         env = {k: v for k, v in env.items() if not is_secret_shaped_env_key(k)}
         # A nested pytest probe is a complete suite, not part of the outer CI shard.
         env.pop("VCO_TEST_SHARD", None)
+        # Set by Claude Code for every command an agent runs, never on CI;
+        # `vct get` behaves differently under it (v0.2.113).
+        env.pop("CLAUDECODE", None)
     prior = env.get("PYTHONPATH", "")
     root = str(REPO_ROOT)
     # v0.2.94 W-SHADOW: `claude_mcp_servers` is the SECOND import root and it

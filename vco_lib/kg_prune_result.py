@@ -82,7 +82,7 @@ def format_line(path: str, status: str, *, deleted: int = 0, kept: int = 0,
                 "kept": int(sub_rec.get("kept") or 0),
                 "reason": str(sub_rec.get("reason") or "")}
         rec["collections"] = checked
-    return PREFIX + json.dumps(rec, ensure_ascii=False, sort_keys=True)
+    return PREFIX + json.dumps(rec, sort_keys=True)
 
 
 def parse_lines(stdout: Optional[str]) -> Dict[str, dict]:

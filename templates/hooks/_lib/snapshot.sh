@@ -275,7 +275,7 @@ for line in sys.stdin:
     # this BEFORE the read (task 9b) also avoids hashing large files at all.
     if st.st_size > 5 * 1024 * 1024:
         continue
-    rel = os.path.relpath(path, project_root)
+    rel = os.path.relpath(path, project_root).replace(os.sep, "/")
     # Skip files that resolve OUTSIDE project_root (symlinks pointing
     # elsewhere). Otherwise diff would emit spurious changes.
     if rel.startswith(".."):
@@ -405,7 +405,7 @@ for line in sys.stdin:
         continue
     if st.st_size > 5 * 1024 * 1024:
         continue
-    rel = os.path.relpath(path, project_root)
+    rel = os.path.relpath(path, project_root).replace(os.sep, "/")
     if rel.startswith(".."):
         continue
     # task 9b quick-check: if the snapshot recorded this file with the SAME

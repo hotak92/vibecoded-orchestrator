@@ -5,6 +5,7 @@
   // it. State and rules: `project-mcp.ts`.
   import { invoke } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
+  import LoadError from '$lib/components/LoadError.svelte';
   import {
     loadProjectMcp,
     setProjectMcp,
@@ -103,10 +104,7 @@
 {#if loading}
   <p class="ml-empty">Loading…</p>
 {:else if error}
-  <div class="ml-empty" role="alert">
-    <p>Could not read the MCP servers of {projectName}: {error}</p>
-    <button class="ml-btn" onclick={() => void load(projectId)}>Try again</button>
-  </div>
+  <LoadError what="the MCP servers of {projectName}" message={error} onRetry={() => void load(projectId)} />
 {:else if rows.length === 0}
   <div class="ml-empty">
     <p>{projectName} has no MCP servers.</p>

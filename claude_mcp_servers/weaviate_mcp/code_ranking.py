@@ -61,6 +61,7 @@ import os
 import re
 from typing import Any, Callable, Mapping, Optional
 
+from vco_lib.codegraph_guards import strip_occurrence
 # The ONE home of "is this a config row / a config link" (v0.2.105) — the
 # config_users/config_of queries use the same predicates.
 from vco_lib.codegraph_config_query import (
@@ -444,7 +445,7 @@ def _leaf(name: object) -> str:
     """
     if not name:
         return ""
-    return re.split(r"::|\.", str(name))[-1]
+    return re.split(r"::|\.", strip_occurrence(str(name)))[-1]
 
 
 def _as_str_set(value: object) -> set[str]:

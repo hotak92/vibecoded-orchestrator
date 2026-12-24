@@ -31,13 +31,10 @@ describe('Privacy Preferences section', () => {
 
   it('shows the telemetry consent toggle and the installed version', () => {
     const block = privacyBlock();
-    // The telemetry upload consent, with its toggle, shared with the Advanced
-    // "Local data collection" section (same state, one action).
-    expect(block).toContain('toggleRlUploadConsent');
-    expect(block).toContain('rlUploadConsent');
-    // v0.2.111: the telemetry master switch beside it, so turning uploads on
-    // never needs Advanced settings or a hand edit of the .env.
-    expect(block).toContain('<TelemetryMasterSwitch bind:master={telemetryMaster}');
+    // The telemetry master switch and the upload consent, shared with the
+    // Advanced "Local data collection" section and the dashboard, so turning
+    // uploads on or off never needs Advanced settings or a hand edit.
+    expect(block).toContain('<TelemetryConsent bind:status={telemetryStatus}');
     // The installed binary version (the same `appVersion` the About section shows).
     expect(block).toContain('appVersion');
     // Both lazy loaders are activated when the section is shown.

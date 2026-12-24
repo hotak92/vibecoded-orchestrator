@@ -5,20 +5,20 @@ registrations for the Wave-2 surfaces.
 
 Asserts, on BOTH ``templates/settings.json.{linux,windows}.template``:
 
-* the Bash PreToolUse entry is ONE handler (``timeout`` 10, no ``if``) —
+* the Bash PreToolUse entry is ONE handler (``timeout`` 30, no ``if``) —
   v0.2.101–v0.2.109 shipped the §C1 ``if``-filtered group (one handler per
   verb rule), and Claude Code started one process per matching rule; the
   zero-Python prefilter now lives in the hook
   (``tests/test_v02110_hook_prefilter.py`` pins it against the classifier's
   verb tables, both directions);
 * Read gets a NEW PostToolUse registration (``read-context-inject``, no
-  ``if`` — §C2) with ``timeout`` 10, ABOVE the router's 6 s inner budget
+  ``if`` — §C2) with ``timeout`` 30, ABOVE the router's 6 s inner budget
   (``VCO_INJECT_BUDGET_S``; the kickoff probe's root cause was a 3 s settings timeout under a 4 s
   inner bound under a 4.7-11.6 s cold CLI);
 * Grep gets a NEW PreToolUse registration (``grep-context-inject``, §C6 —
   no ``if``: a pattern shape is not a path glob);
 * Agent|Task gets a NEW PreToolUse registration (``agent-brief-kg-inject`,
-  §C4) with ``timeout`` 10 (the measured 12 s manual run vs the old 5 s
+  §C4) with ``timeout`` 30 (the measured 12 s manual run vs the old 5 s
   SubagentStart timeout; the router still cuts the search at its 6 s
   inner budget and the query cache makes retries ~ms);
 * Write gets a NEW PreToolUse registration beside Edit
@@ -90,10 +90,10 @@ class TestSettingsRegistrations:
                  if "pre-bash-context-inject" in hook_command_text(h)]
         assert len(hooks) == 1, "pre-bash-context-inject is registered once"
         (h,) = hooks
-        # SF-1 (wave-2 GLM review): 10, ABOVE the router's 6 s inner budget
+        # SF-1 (wave-2 GLM review): ABOVE the router's 6 s inner budget
         # (VCO_INJECT_BUDGET_S) plus startup: the ROUTER decides when to
         # stop, never the harness.
-        assert h.get("timeout") == 10
+        assert h.get("timeout") == 30
         assert h.get("type") == "command"
         assert "if" not in h, "an if rule per verb is what started N processes"
 
@@ -112,7 +112,7 @@ class TestSettingsRegistrations:
         assert g is not None, "Read PostToolUse group missing (§C2)"
         assert g.get("matcher") == "Read"
         (h,) = g["hooks"]
-        assert h.get("timeout") == 10, (
+        assert h.get("timeout") == 30, (
             "Read must sit ABOVE the router's 6 s inner budget (kickoff probe: "
             "the 3 s timeout was the zero-injection root cause)")
         assert not h.get("if"), "§C2: no if — code-vs-docs is a content decision"
@@ -125,7 +125,7 @@ class TestSettingsRegistrations:
         assert g is not None, "Grep PreToolUse group missing (§C6)"
         assert g.get("matcher") == "Grep"
         (h,) = g["hooks"]
-        assert h.get("timeout") == 10, "SF-1: above the router's 6 s inner budget"
+        assert h.get("timeout") == 30, "SF-1: above the router's 6 s inner budget"
         assert not h.get("if"), "§C6: no if — a pattern shape is not a path glob"
 
     # --- §C4: Agent|Task on PreToolUse ------------------------------------
@@ -136,8 +136,8 @@ class TestSettingsRegistrations:
         assert g is not None, "Agent PreToolUse group missing (§C4)"
         assert g.get("matcher") == "Agent|Task"
         (h,) = g["hooks"]
-        assert h.get("timeout") == 10, (
-            "§C4: timeout 10 — above the router's 6 s inner budget")
+        assert h.get("timeout") == 30, (
+            "§C4: above the router's 6 s inner budget")
 
     # --- §C3: Write beside Edit -------------------------------------------
 
@@ -147,7 +147,7 @@ class TestSettingsRegistrations:
         assert g is not None, "Write PreToolUse group missing (§C3)"
         assert g.get("matcher") == "Write"
         (h,) = g["hooks"]
-        assert h.get("timeout") == 10, "SF-1: above the router's 6 s inner budget"
+        assert h.get("timeout") == 30, "SF-1: above the router's 6 s inner budget"
         assert h.get("if") == "Write(*)", (
             "the Write entry mirrors the Edit entry's if: Edit(*) shape")
 
@@ -160,7 +160,7 @@ class TestSettingsRegistrations:
         g = _find_group(doc, "PreToolUse", "pre-edit-context-inject")
         assert g is not None
         (h,) = g["hooks"]
-        assert h.get("timeout") == 10, (
+        assert h.get("timeout") == 30, (
             "an 8 s timeout leaves no startup headroom over the router's 6 s "
             "inner budget — cold runs get harness-killed and silently lose "
             "injections (§9 root cause)")

@@ -38,10 +38,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "launch-claude-mcp-stack.sh"
 BASH = shutil.which("bash")
 
-pytestmark = pytest.mark.skipif(
-    BASH is None,
-    reason="bash not available in test environment (script is Linux/macOS only)",
-)
+pytestmark = [
+    pytest.mark.skipif(BASH is None, reason="bash not available in test environment"),
+    pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="bash .sh leg; Windows runs the .ps1 sibling: tests/"
+               "test_launch_claude_mcp_stack_ps1.py::test_ps1_a_down_runtime_txt_is_still_the_pin"),
+]
 
 # Coreutils the script invokes via PATH. We symlink each into per-test
 # fake_bin dirs so tests can run with PATH=fake_bin only (no /usr/bin),

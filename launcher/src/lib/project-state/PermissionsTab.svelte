@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import type {
     ProjectPermission,
@@ -27,6 +28,7 @@
 
   let perms = $state<ProjectPermission[]>([]);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   let showAdd = $state(false);
 
   let nSubject = $state('');
@@ -35,10 +37,11 @@
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
       const all = await invoke<ProjectPermission[]>('list_project_permissions', { projectId });
       perms = all.filter((p) => !isProjectMcpToggle(p));
-    } catch (e) { toast.error(e); }
+    } catch (e) { loadError = e; }
     finally { loading = false; }
   }
 
@@ -120,6 +123,8 @@
 
   {#if loading}
     <p class="ps-empty">Loading…</p>
+  {:else if loadError !== null}
+    <LoadError what="this project's permissions" message={loadError} onRetry={() => void load()} />
   {:else if perms.length === 0}
     <p class="ps-empty">No permissions configured.</p>
   {:else}

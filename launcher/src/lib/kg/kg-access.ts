@@ -11,7 +11,7 @@
 //   - Many notes: they may all differ, so nothing is preselected and one
 //     answer replaces the rule of each.
 
-import { accessChanges } from '$lib/codegraph/codegraph-scope';
+import { accessChanges } from '$lib/codegraph/codegraph-access';
 
 export type KgAccessTarget =
   | { kind: 'collection'; label: string; collection: string }

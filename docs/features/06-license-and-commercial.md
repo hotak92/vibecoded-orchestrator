@@ -14,8 +14,8 @@ Tiers form a strict ordering (`TIER_ORDER` in `VCThelpers/license/validator.py`)
 ### Free tier (always available, no key required)
 Unlocks: `knowledge_graph`, `code_graph`, `hooks`, `hybrid_search`. No license key, no network call, no expiry. Fail-open design means any network or validation failure falls back here.
 
-### Pro tier
-Adds: `auto_update`, `curated_agent_packs`. Requires a valid Lemon Squeezy license key mapped to a Pro variant. (`rl_retrieval` was a Pro feature until v0.2.106; the RL reranker now ships in the repository and is not licence-gated.)
+### The `pro` license name
+VCO itself has no Pro plan: every page, switch and command of the launcher works without a license, and only an optional paid module asks for one. `pro` is the internal name of the license a paid module needs; a valid Lemon Squeezy key maps to it. It covers `curated_agent_packs`. (The automatic update check and the RL reranker are not licence-gated.)
 
 ### MAO tier
 Adds: `multi_agent_orchestration`. Requires an MAO-tier LS license. Intended for teams running the full multi-agent orchestrator stack.

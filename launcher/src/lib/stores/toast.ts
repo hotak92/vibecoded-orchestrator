@@ -21,14 +21,22 @@
 // as before — the `opts` argument is optional and back-compatible.
 
 import { writable } from 'svelte/store';
+import { messageText } from '$lib/message-text';
 import { notifications } from './notifications';
 
 export type ToastKind = 'info' | 'success' | 'error';
+
+/** A button on the toast. Using it also closes the toast. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
 
 export interface ToastItem {
   id: number;
   kind: ToastKind;
   message: string;
+  action?: ToastAction;
 }
 
 export interface ToastOptions {
@@ -39,6 +47,10 @@ export interface ToastOptions {
    * later succeeds.
    */
   key?: string;
+  /** Offer one action beside the message. */
+  action?: ToastAction;
+  /** The USER closed the toast with its × — not the timeout, not the action. */
+  onDismiss?: () => void;
 }
 
 /** Minimum dwell per kind (ms). Errors get the long end: they are the
@@ -77,19 +89,14 @@ const hovered = new Set<number>();
 const paused = new Set<number>();
 /** Computed dwell per live toast, so a re-arm repeats the same policy. */
 const dwellMs = new Map<number, number>();
-
-function toText(message: unknown): string {
-  return typeof message === 'string'
-    ? message
-    : message instanceof Error
-      ? message.message
-      : String(message ?? 'unknown error');
-}
+/** What to call when the user closes a toast. */
+const onDismiss = new Map<number, () => void>();
 
 function remove(id: number): void {
   hovered.delete(id);
   paused.delete(id);
   dwellMs.delete(id);
+  onDismiss.delete(id);
   items.update((list) => list.filter((t) => t.id !== id));
 }
 
@@ -107,7 +114,7 @@ function armAutoDismiss(id: number, delay: number): void {
 
 function push(kind: ToastKind, message: unknown, opts?: ToastOptions) {
   const id = nextId++;
-  const text = toText(message);
+  const text = messageText(message);
 
   // Side-effects on the bell inbox: persist errors, auto-resolve on
   // success. info toasts don't touch the inbox.
@@ -119,7 +126,8 @@ function push(kind: ToastKind, message: unknown, opts?: ToastOptions) {
 
   const delay = toastDwellMs(kind, text);
   dwellMs.set(id, delay);
-  items.update((list) => [...list, { id, kind, message: text }]);
+  if (opts?.onDismiss) onDismiss.set(id, opts.onDismiss);
+  items.update((list) => [...list, { id, kind, message: text, action: opts?.action }]);
   armAutoDismiss(id, delay);
 }
 
@@ -141,7 +149,15 @@ export const toast = {
       armAutoDismiss(id, dwellMs.get(id) ?? toastDwellMs('info', ''));
     }
   },
+  /** The user closed it (×). */
   dismiss(id: number) {
+    const notify = onDismiss.get(id);
     remove(id);
+    notify?.();
+  },
+  /** The user took its action. */
+  act(id: number, action: ToastAction) {
+    remove(id);
+    action.run();
   },
 };

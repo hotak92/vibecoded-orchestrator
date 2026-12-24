@@ -27,6 +27,7 @@ exact strings — drift here ripples into a broken RL module integration.
 """
 from __future__ import annotations
 
+import os
 import asyncio
 import json
 from pathlib import Path
@@ -64,7 +65,7 @@ class TestSafePathValidation:
     def test_safe_weights_path_accepts_data_state(self):
         p = _safe_weights_path("/data/state/rl_model_arctic_1024.pt")
         assert p is not None
-        assert str(p) == "/data/state/rl_model_arctic_1024.pt"
+        assert Path(p) == Path("/data/state/rl_model_arctic_1024.pt").resolve()
 
     def test_safe_weights_path_accepts_data_global(self):
         p = _safe_weights_path("/data/global/rl_model_arctic_1024.pt")
@@ -1102,7 +1103,7 @@ class TestConfiguredGlobalRootInRequestPaths:
         real.mkdir()
         alias = tmp_path / "alias-global"
         alias.symlink_to(real)
-        assert rl_server_mod.weights_roots(alias)[-1] == f"{real}/"
+        assert rl_server_mod.weights_roots(alias)[-1] == f"{real}{os.sep}"
         assert _safe_weights_path(str(alias / "a.pt"), rl_server_mod.weights_roots(alias)) \
             == real / "a.pt"
         monkeypatch.setenv("RL_GLOBAL_WEIGHTS_DIR", "/")

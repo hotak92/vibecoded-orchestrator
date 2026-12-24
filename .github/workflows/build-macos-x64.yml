@@ -1,0 +1,161 @@
+# Build the launcher, hub and updater for Intel Macs (macOS x86_64) and the
+# release zip that carries them. Best effort since v0.2.113.
+#
+# release.yml calls this next to its own build matrix. It is a separate
+# workflow, not a fourth matrix entry, because every other release job needs
+# the whole matrix: a red or never-scheduled Intel runner there would hold back
+# the other platforms (v0.1.5 queued for 23 hours on a retired Intel label).
+# Nothing here writes to the release or to the repository: the zip is a
+# workflow artifact, and release.yml's `publish-macos-x64` job attaches it to a
+# release the other platforms have already built. If it is missing, an Intel Mac
+# builds the launcher from source, as before.
+#
+# Unlike the other three, these binaries are never committed to launcher/dist/;
+# an Intel Mac fetches the zip (vco_lib/intel_mac_launcher.py).
+name: Build macOS x64 (best effort)
+
+on:
+  workflow_call:
+    inputs:
+      best_effort:
+        description: "true: a failed build does not fail the caller"
+        type: boolean
+        default: true
+    outputs:
+      built:
+        description: "'true' when the zip was built, installed from, and uploaded"
+        value: ${{ jobs.build.outputs.built }}
+      archive_base:
+        description: "Name of the artifact, and of the zip without its extension"
+        value: ${{ jobs.build.outputs.archive_base }}
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-macos-x64.yml"
+      - "scripts/build-bundled-launcher.sh"
+      - "scripts/stage-release-archive.sh"
+      - "scripts/smoke-install-from-zip.sh"
+      - "scripts/lib/js-package-manager.sh"
+      - "requirements.txt"
+      - "launcher/src-tauri/Cargo.lock"
+      - "launcher/package-lock.json"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  # Under workflow_call github.workflow / event_name are the CALLER's; the
+  # suffix keeps this group distinct from the caller's other smokes.
+  group: ${{ github.workflow }}-${{ github.ref }}-macos-x64
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build (macos-x64)
+    if: ${{ github.repository == 'hotak92/vibecoded-orchestrator' }}
+    runs-on: macos-15-intel
+    # Twice the cap of release.yml's build job: the Intel runners are slower,
+    # and this job also runs a full install from the zip.
+    timeout-minutes: 120
+    continue-on-error: ${{ inputs.best_effort == true }}
+    outputs:
+      built: ${{ steps.done.outputs.built }}
+      archive_base: ${{ steps.stage.outputs.archive_base }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: launcher/package-lock.json
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher/src-tauri
+
+      # The same script, and the same hub fingerprint, as release.yml's job.
+      - name: Build launcher + hub + updater (bundled script)
+        shell: bash
+        env:
+          BUILD_TARGET: macos-x64
+        run: |
+          set -euo pipefail
+          export VCT_HUB_BUILD_FINGERPRINT="$(git rev-parse --short=12 HEAD)"
+          bash scripts/build-bundled-launcher.sh
+
+      - name: Check the architecture and ad-hoc sign
+        shell: bash
+        run: |
+          set -euo pipefail
+          for bin in vct-launcher vct-hub vct-updater; do
+            path="launcher/dist/macos-x64/$bin"
+            test "$(lipo -archs "$path")" = "x86_64"
+            test -f "$path.metadata.json"
+            codesign --force --deep --sign - "$path"
+            codesign --verify --verbose=2 "$path"
+          done
+          VCT_STATE_DIR="$RUNNER_TEMP/vct-run" launcher/dist/macos-x64/vct-hub --help > /dev/null
+
+      - name: Build vct-cli
+        shell: bash
+        run: cargo build --release --manifest-path launcher/tools/vct-cli/Cargo.toml
+
+      - name: Stage + zip the release archive
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(grep -m1 '^version = ' launcher/src-tauri/Cargo.toml \
+            | sed -E 's/^version *= *"([^"]+)".*/\1/')"
+          base="vibecoded-orchestrator-${version}-macos-x64"
+          bash scripts/stage-release-archive.sh --target macos-x64 \
+            --archive-base "$base" --out-dir dist \
+            --cli launcher/tools/vct-cli/target/release/vct-cli \
+            --version "$version" --zip
+          (cd dist && shasum -a 256 "$base.zip" > "$base.zip.sha256" && cat "$base.zip.sha256")
+          echo "archive_base=$base" >> "$GITHUB_OUTPUT"
+
+      # The install test on a real Intel Mac: the zip a user would download,
+      # outside the checkout, through the entry point Finder runs.
+      - name: Install from the zip (first-install.command)
+        shell: bash
+        env:
+          ARCHIVE_BASE: ${{ steps.stage.outputs.archive_base }}
+        run: |
+          set -euo pipefail
+          export VCT_STATE_DIR="$RUNNER_TEMP/vct"
+          root="$(bash scripts/smoke-install-from-zip.sh extract "dist/$ARCHIVE_BASE.zip" "$RUNNER_TEMP/zip-install")"
+          bash scripts/smoke-install-from-zip.sh probe "$root" macos-x64
+          cd "$RUNNER_TEMP"
+          /bin/bash "$root/first-install.command" --yes --no-auto-launch --no-containers --skip-models < /dev/null
+          bash "$GITHUB_WORKSPACE/scripts/smoke-install-from-zip.sh" verify "$root" macos-x64
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.stage.outputs.archive_base }}
+          path: |
+            dist/${{ steps.stage.outputs.archive_base }}.zip
+            dist/${{ steps.stage.outputs.archive_base }}.zip.sha256
+          if-no-files-found: error
+
+      - name: Mark the zip as usable
+        id: done
+        shell: bash
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-x64-diagnostics
+          path: |
+            ${{ runner.temp }}/zip-install/*/bootstrap-*.json
+            ${{ runner.temp }}/zip-install/*/bootstrap-*.stderr
+            ${{ runner.temp }}/zip-install/*/state/logs/
+          if-no-files-found: ignore
+          retention-days: 14

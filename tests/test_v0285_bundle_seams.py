@@ -74,17 +74,17 @@ class _BundleSeamCase(unittest.TestCase):
         )
 
     def _hook_rel(self) -> str:
-        return str(Path(".claude") / "hooks" / f"foo.{self.ext}")
+        return (Path(".claude") / "hooks" / f"foo.{self.ext}").as_posix()
 
     def _hook_path(self) -> Path:
         return self.proj / ".claude" / "hooks" / f"foo.{self.ext}"
 
     def _agent_rel(self) -> str:
         # Neutral fixture name — no shipped-catalogue meaning (retired in v0.2.101).
-        return str(Path(".claude") / "agents" / "example-agent.md")
+        return (Path(".claude") / "agents" / "example-agent.md").as_posix()
 
     def _script_rel(self) -> str:
-        return str(Path(".claude") / "scripts" / "kg-search")
+        return (Path(".claude") / "scripts" / "kg-search").as_posix()
 
     def _read_manifest(self) -> dict:
         return json.loads(
@@ -140,7 +140,7 @@ class PinS1OrphanHazardTests(_BundleSeamCase):
         """`.claude/hooks/_lib/...` is part of the `hooks` kind: its prior
         manifest entries must ALSO be carried forward, not orphan-processed."""
         self._install(update_mode=False)
-        lib_rel = str(Path(".claude") / "hooks" / "_lib" / f"find-python.{self.ext}")
+        lib_rel = (Path(".claude") / "hooks" / "_lib" / f"find-python.{self.ext}").as_posix()
         prior_entry = self._read_manifest()["files"][lib_rel]
 
         lib_path = self.proj / lib_rel
@@ -174,7 +174,8 @@ class PinS1OrphanHazardTests(_BundleSeamCase):
         self.assertTrue(result.get("adopt_backup_dir"))
         # Shipped bytes are back on disk.
         self.assertEqual(
-            self._hook_path().read_text(encoding="utf-8"), "#!/bin/sh\necho v1\n"
+            self._hook_path().read_text(encoding="utf-8"),
+            "Write-Host 'v1'\n" if self.ext == "ps1" else "#!/bin/sh\necho v1\n"
         )
         # And the drift is preserved in the adoption backup.
         backup_root = self.proj / ".claude" / "backups" / "bundle-adoptions"
@@ -295,8 +296,10 @@ class PinS1OrphanHazardTests(_BundleSeamCase):
         for bucket in ("orphan-deleted", "orphan-preserved", "orphan-retired"):
             self.assertNotIn(win_key, result["actions"][bucket])
             self.assertNotIn(posix_key, result["actions"][bucket])
-        # Carried forward verbatim (still under the `\`-key it came in with).
-        self.assertEqual(self._read_manifest()["files"].get(win_key), entry)
+        # Carried forward verbatim, under the one spelling of a key (v0.2.113).
+        files = self._read_manifest()["files"]
+        self.assertEqual(files.get(posix_key), entry)
+        self.assertNotIn(win_key, files)
 
 
 # ---------------------------------------------------------------------------
@@ -410,7 +413,7 @@ class SkipKindActTests(_BundleSeamCase):
         skill_dir.mkdir(parents=True)
         (skill_dir / "SKILL.md").write_text("# Example Skill\n", encoding="utf-8")
         result = self._install(update_mode=False, skip_kinds=frozenset({"skills"}))
-        skill_rel = str(Path(".claude") / "skills" / "example-skill" / "SKILL.md")
+        skill_rel = (Path(".claude") / "skills" / "example-skill" / "SKILL.md").as_posix()
         for action, paths in result["actions"].items():
             self.assertNotIn(skill_rel, paths)
         self.assertFalse(

@@ -87,7 +87,7 @@ export interface CreateProjectResult {
   warnings: string[];
   /**
    * v0.2.103 (plan item 17): informational notices (success toasts, never
-   * red) — e.g. "Created a local git repository (no remote, nothing committed)". Optional so an
+   * red) — e.g. "Created a local git repository". Optional so an
    * older backend that omits the field still type-checks.
    */
   notices?: string[];
@@ -525,8 +525,6 @@ export interface ModuleCatalogEntry {
     | 'coming_soon';
   parent_id: string;
   cta_route: string;
-  /** For `kind === 'coming_soon'`: which tier this will ship under (e.g. 'pro'). */
-  coming_soon_tier?: string;
   /** For `kind === 'coming_soon'`: optional public target window (e.g. 'Q3 2026'). */
   coming_soon_target?: string;
   /**

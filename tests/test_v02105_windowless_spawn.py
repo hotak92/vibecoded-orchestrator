@@ -362,8 +362,11 @@ Write-Output ("returned=" + $r.Count)
     shim.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\nexec "{sys.executable}" "$@"\n',
                     encoding="utf-8")
     shim.chmod(0o755)
+    if sys.platform == "win32":  # Windows starts the shim's .exe twin
+        shim = shim.with_name(shim.name + ".exe")
     env = _helper_env(tmp_path)
     env["VCT_VENV"] = str(shim)
+    env["VCO_TEST_FAKE_SEES_ALL"] = "1"  # the harness keeps the helper call from other fakes
     res = _run_ps(script, tmp_path, env)
     assert res.returncode == 0, res.stderr
     assert res.stdout.strip() == "returned=0", res.stdout
@@ -473,3 +476,13 @@ def test_the_shape_check_rejects_the_flashing_spelling():
     assert _WIN_SHAPE.match(ok + " pretooluse")
     assert not _WIN_SHAPE.match(ok.replace(" -ExecutionPolicy", " -WindowStyle Hidden -ExecutionPolicy"))
     assert not _WIN_SHAPE.match('cmd /c start "" ' + ok)
+
+
+def test_a_missing_working_directory_is_named(tmp_path):
+    """Windows only says "[WinError 267] The directory name is invalid"."""
+    err = io.StringIO()
+    spec = {"argv": [sys.executable, "-c", "pass"], "cwd": str(tmp_path / "gone")}
+    code = ws.main(["detach", "--spec-b64", base64.b64encode(json.dumps(spec).encode()).decode()],
+                   out=io.StringIO(), err=err)
+    assert code == 1
+    assert f"WorkingDirectory '{tmp_path / 'gone'}' does not exist" in err.getvalue()

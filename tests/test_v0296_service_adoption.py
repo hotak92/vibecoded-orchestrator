@@ -904,10 +904,10 @@ class AdoptionFlowTests(_TempCase):
         world = self.make_world()
         result, _ = world.adopt()
         self.assertEqual(len(result.adopted), 3)
-        self.assertIn("http://localhost:8081/v1/.well-known/ready",
+        self.assertIn("http://127.0.0.1:8081/v1/.well-known/ready",
                       world.fetched)
-        self.assertIn("http://localhost:11435/v1/models", world.fetched)
-        self.assertIn("http://localhost:11440/health", world.fetched)
+        self.assertIn("http://127.0.0.1:11435/v1/models", world.fetched)
+        self.assertIn("http://127.0.0.1:11440/health", world.fetched)
 
     def test_collateral_containers_are_named_in_the_warning(self):
         world = self.make_world()
@@ -1201,9 +1201,9 @@ class GuardEntryTests(_TempCase):
                         "code_embed": self.IDENTITY})
         cmd = entry.command_to_apply
         self.assertIn("-p vibecoded", cmd)
-        self.assertIn("-f /home/u/claude_mcp_servers/compose.yaml", cmd)
+        self.assertIn(f"-f {Path('/home/u/claude_mcp_servers/compose.yaml')}", cmd)
         self.assertIn(
-            "-f /home/u/claude_mcp_servers/compose.override.yaml", cmd)
+            f"-f {Path('/home/u/claude_mcp_servers/compose.override.yaml')}", cmd)
         self.assertIn("--force-recreate", cmd)
         # ALL the foreign services in one owning-side rebuild
         self.assertIn("--profile gpu up -d --build --force-recreate "
@@ -1255,7 +1255,7 @@ class RebuildCommandOwningNameTests(unittest.TestCase):
             cmd.endswith("--profile gpu up -d --build --force-recreate "
                          "code_embed weaviate"), cmd)
         self.assertIn("-p vibecoded", cmd)
-        self.assertIn("-f /home/u/claude_mcp_servers/compose.yaml", cmd)
+        self.assertIn(f"-f {Path('/home/u/claude_mcp_servers/compose.yaml')}", cmd)
 
     def test_default_shape_stays_byte_identical_single_service(self):
         cmd = code_embed_image.rebuild_command(
@@ -1272,7 +1272,7 @@ class RebuildCommandOwningNameTests(unittest.TestCase):
                 services=["code_embed", "weaviate"])
         self.assertEqual(formatted.call_count, 1)
         self.assertEqual(formatted.call_args.kwargs["cwd"], Path("/any/root/infrastructure"))
-        self.assertIn("/any/root/infrastructure", cmd)
+        self.assertIn(str(Path("/any/root/infrastructure")), cmd)
         self.assertTrue(cmd.endswith("--force-recreate code_embed weaviate"),
                         cmd)
 

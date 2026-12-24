@@ -14,6 +14,7 @@
   import { goto } from '$app/navigation';
   import { invoke, listen } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
+  import LoadError from '$lib/components/LoadError.svelte';
   import Toast from '$lib/components/Toast.svelte';
   import Term from '$lib/components/Term.svelte';
   import NoProjectBanner from '$lib/components/NoProjectBanner.svelte';
@@ -298,10 +299,7 @@
       <NoProjectBanner section="only its notes" />
     {/if}
     {#if loadError}
-      <p class="kg-error" role="alert">
-        The launcher could not read the stored notes: {loadError}
-        <button type="button" class="kg-btn" onclick={refresh} disabled={loading}>Try again</button>
-      </p>
+      <LoadError what="the stored notes" message={loadError} busy={loading} onRetry={refresh} />
     {/if}
 
     {#if scope === 'all' || !project}
@@ -398,8 +396,7 @@
   /* StatRow brings its own bottom margin. */
   .kg-status { margin-bottom: -14px; }
   .kg-note { margin: 0 0 14px; font-size: 12.5px; line-height: 1.5; color: var(--color-mid); overflow-wrap: anywhere; }
-  .kg-note.err, .kg-error { color: #ff9aa6; }
-  .kg-error { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+  .kg-note.err { color: #ff9aa6; }
   .kg-loading { color: var(--color-mid); padding: 40px; text-align: center; }
   .kg-empty {
     display: flex; flex-direction: column; align-items: center; gap: 12px;

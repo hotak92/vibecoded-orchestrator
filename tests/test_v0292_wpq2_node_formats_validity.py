@@ -183,13 +183,13 @@ def test_a_healthy_entry_with_a_matching_hash_is_still_skipped(gks, tmp_path):
     """The content-hash gate is why an unchanged node costs 0 s. It stays."""
     node = tmp_path / "a.md"
     node.write_text(
-        "---\ntitle: Some Node\ntype: concept\n---\n\nBody text of the node.\n",
+        "---\ntitle: Some Node\ntype: concept\n---\n\n" + "Body text of the node. " * 30,
         encoding="utf-8",
     )
     _title, full, _body = gks.read_node(node)
     c_hash = gks.content_hash(full)
     db = {
-        str(node): {
+        gks._sidecar_key(node): {
             "description": GOOD_DESC, "summary": GOOD_SUMMARY,
             "content_hash": c_hash,
         }
@@ -201,7 +201,7 @@ def test_a_healthy_entry_with_a_matching_hash_is_still_skipped(gks, tmp_path):
 def test_a_changed_node_still_regenerates(gks, tmp_path):
     node = tmp_path / "a.md"
     node.write_text(
-        "---\ntitle: Some Node\ntype: concept\n---\n\nBody text of the node.\n",
+        "---\ntitle: Some Node\ntype: concept\n---\n\n" + "Body text of the node. " * 30,
         encoding="utf-8",
     )
     db = {
@@ -243,7 +243,7 @@ def test_a_non_dict_entry_is_not_satisfied(gks):
 NODE_TEXT = (
     "---\ntitle: Some Node\ntype: concept\ntags: [x]\n"
     "created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n"
-    "status: active\n---\n\nBody text of the node.\n"
+    "status: active\n---\n\n" + "Body text of the node. " * 30 + "\n"
 )
 
 
@@ -304,7 +304,7 @@ def test_bulk_drops_a_non_answer_chunk_but_keeps_its_siblings(
 
     monkeypatch.setattr(gks, "call_llm", _call_llm)
     monkeypatch.setattr(
-        gks, "get_chunks_from_weaviate", lambda *_a, **_k: [(1, "c1"), (2, "c2")]
+        gks, "get_chunks_from_weaviate", lambda *_a, **_k: [(1, "c1 " * 250), (2, "c2 " * 250)]
     )
     db: dict = {}
     assert gks._process_node_bulk(

@@ -1673,4 +1673,7 @@ def clear_code_embed_outage(folder: Path, *, launcher_db: Optional[Path] = None,
 
 
 if __name__ == "__main__":
+    from vco_lib.console_text import harden_stdio
+
+    harden_stdio()
     raise SystemExit(main())

@@ -145,6 +145,8 @@ pub mod gateway_freshness;
 // parsers to offer for the registered projects, "Not now", and the install.
 // Every decision lives in `python -m vco_lib.codegraph_parsers`.
 pub mod codegraph_parsers;
+// v0.2.113: what the project's `.vcoignore` does to its code graph.
+pub mod codegraph_ignore_file;
 // v0.2.97: subscription usage windows for the home-page card. The numbers
 // are the gateway's (`GET /usage/windows`), read through
 // `python -m vco_lib.gateway_usage` so the host token never enters Rust.
@@ -236,6 +238,9 @@ pub mod project_identity;
 pub mod project_codegraph_extras;
 pub mod project_env_settings;
 pub mod projects_v2;
+// "Add several projects": the read-only, bounded search for project folders
+// under a parent folder. Adding them goes through `create_project_v2`.
+pub mod project_scan;
 // Defect B (v0.2.68): detached async project-setup task. Owns the
 // `tokio::spawn` + `project_setups` row lifecycle + `project://setup-progress`
 // events for the heavy phase `create_project_v2` no longer awaits inline.
@@ -346,6 +351,8 @@ pub mod update_pipeline;
 // user (`{kind, message, …}`, never empty, never "Update failed:"-prefixed).
 pub mod update_failure;
 pub mod update_run;
+// v0.2.113: what a pull/merge/rebase `--autostash` could not put back.
+pub mod update_autostash;
 // v0.2.71 Track T-WT (modes extended v0.2.91): GUI-only per-project worktree-repo mode
 // backing the subagent-git modal. NOT hub-resolved (config_api.rs untouched);
 // the harness spawn pathway VCO would need to consume it cannot be

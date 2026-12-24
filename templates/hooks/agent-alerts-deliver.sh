@@ -18,6 +18,10 @@
 #     agent's completion, a detached SubagentStop job finishing after the
 #     foreground delivery), without waiting for the next prompt. A
 #     subagent's own events deliver nothing (vco_lib decides).
+#   * SessionStart (startup, clear, compact; registered with the argument
+#     `session-start`, v0.2.113) - the subagents that died on a provider error
+#     and are still unfinished (.claude/state/agent_stopped.jsonl), which must
+#     outlive a compaction. Without that file the call ends here.
 # The reader, the row format and the locking live in ONE place:
 # vco_lib/agent_alerts.py. Cost when nothing is pending — every tool call
 # once the * matcher is in place — is one glob, no interpreter. Always exits
@@ -47,9 +51,13 @@ STATE_DIR="$PROJECT_ROOT/.claude/state"
 # Python re-adopts it, so it must not be hidden behind this exit (review
 # R5-1); the one pattern agent_alerts_*.jsonl* covers both. MUST MATCH the .ps1.
 _pending=0
-for _f in "$STATE_DIR"/agent_alerts_*.jsonl*; do
-    [ -f "$_f" ] && { _pending=1; break; }
-done
+if [ "${1:-}" = "session-start" ]; then
+    [ -f "$STATE_DIR/agent_stopped.jsonl" ] && _pending=1
+else
+    for _f in "$STATE_DIR"/agent_alerts_*.jsonl*; do
+        [ -f "$_f" ] && { _pending=1; break; }
+    done
+fi
 [ "$_pending" = "1" ] || exit 0
 
 HOOK_STDIN=$(cat 2>/dev/null || echo "")
@@ -67,10 +75,11 @@ VCO_VENV_PYTHON=""
 command -v resolve_vco_venv_python >/dev/null 2>&1 && resolve_vco_venv_python "$SCRIPT_DIR"
 VENV="${VCO_VENV_PYTHON:-}"
 if [ -z "$VENV" ] || [ ! -x "$VENV" ]; then
-    _AD_MSG="[Subagent alerts] Alerts your subagents hit are pending in $STATE_DIR/agent_alerts_*.jsonl* but cannot be read: the VCO venv is not resolvable (a broken VCO install - repair it with the orchestrator update). Read those files directly."
+    _AD_MSG="[Subagent alerts] Alerts your subagents hit are pending in $STATE_DIR (agent_alerts_*.jsonl*, agent_stopped.jsonl) but cannot be read: the VCO venv is not resolvable (a broken VCO install - repair it with the orchestrator update). Read those files directly."
     echo "agent-alerts-deliver: $_AD_MSG" >&2
     _AD_EVENT="PostToolUse"
     case "$HOOK_STDIN" in *'"UserPromptSubmit"'*) _AD_EVENT="UserPromptSubmit" ;; esac
+    [ "${1:-}" = "session-start" ] && _AD_EVENT="SessionStart"
     # shellcheck source=_lib/emit-context.sh disable=SC1091
     [ -f "$SCRIPT_DIR/_lib/emit-context.sh" ] && . "$SCRIPT_DIR/_lib/emit-context.sh"
     command -v emit_additional_context >/dev/null 2>&1 && \

@@ -358,7 +358,7 @@ export function statusBadgeLabel(status: ModuleStatus): string {
  * `kind`, so the action button is consistent everywhere and a future
  * `kind` can't regress one surface silently.
  *
- * NOT Pro-gated: an actionable kind (broken/error/update_available) is by
+ * NOT license-gated: an actionable kind (broken/error/update_available) is by
  * definition an already-installed module that already passed the license
  * gate at install time, so reinstall/retry/update needs no fresh tier
  * check (and `install_module_for_project` / `update_module_for_project`

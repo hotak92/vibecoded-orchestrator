@@ -17,7 +17,7 @@ import type { McpServer } from './mcp-view';
 
 const machine = (id: string, enabled = true): McpServer => ({
   id, name: id, description: '', enabled, command: 'node', args: [], env: {},
-  min_tier: 'free', port: null, configurable: true,
+  port: null, configurable: true,
 });
 const reg = (mcp_name: string, p: Partial<ProjectMcpRegistryRow> = {}): ProjectMcpRegistryRow => ({
   mcp_name, is_user_added: false, source_file: null, enabled: true, command: null, config: {}, ...p,

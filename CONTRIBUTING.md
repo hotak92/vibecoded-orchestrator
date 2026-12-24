@@ -29,7 +29,7 @@ The entire repository is licensed under **AGPL-3.0-or-later**. New source files 
 
 For shell scripts, use `# SPDX-License-Identifier: ...`. For JS/TS, use `// SPDX-License-Identifier: ...`.
 
-Paid modules (Pro, etc.) are distributed as pre-compiled, signed binaries through a signed-URL CDN. They aren't covered by any source license; there is no separate source-license tier in this repo.
+Paid modules are distributed as pre-compiled, signed binaries through a signed-URL CDN. They aren't covered by any source license; there is no separate source-license tier in this repo.
 
 ---
 
@@ -51,6 +51,8 @@ bash scripts/test-keychain-safe.sh # Rust workspace battery
 ```
 
 Use `PYTHONPATH="$PWD" pytest tests/ -q` for a serial run. CI runs the suite as four gating file shards (`VCO_TEST_SHARD=i/4`), each with `pytest -n auto --dist loadfile`; the required `Python (pytest)` check is green only when every shard passed.
+
+**Tests on Windows.** CI runs the same suite on `windows-latest` in six shards (`Python (pytest, Windows)`); it needs Git for Windows. A test that asks for `bash` gets Git's bash and a `#!` fake it writes can be started, because `tests/conftest.py` installs `tests/common/windows_shell.py` there. Those rules touch only calls written in `tests/`: product code that starts a bare `bash` still fails, as it would for a user. Compare paths with `Path` or `.as_posix()`, build a `PATH` with `os.pathsep`, and skip on Windows only what Windows does not have (mode bits, `/proc`, signals), with the reason.
 
 The `PYTHONPATH="$PWD"` prefix is not decoration. `install.py` installs `vco_lib` into the venv with `pip install -e .`, so a clean install imports it straight from the checkout. But a venv carried over from an older layout can hold a **non-editable COPY** of `vco_lib` in `site-packages` (a real directory, no `__editable__*.pth`), and that copy shadows the repo — so `pytest` silently tests yesterday's code and reports failures that vanish for no visible reason. Putting the repo root first on `PYTHONPATH` is what `scripts/pre-ship-check.sh` does for exactly this reason. If you see failures you cannot reproduce by reading the source, check for a shadowing copy first: `python -c "import vco_lib; print(vco_lib.__file__)"` must print a path inside your checkout, not inside `.venv/lib/`.
 

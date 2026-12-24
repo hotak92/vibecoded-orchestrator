@@ -6,38 +6,54 @@
 //! probes Supabase directly from the launcher and a team_status proxy that
 //! reads the coordination tables for the live activity panel.
 //!
-//! ─── Tier gate (v0.2.91, P2-B4 / plan decision #28) ──────────────────
+//! ─── Not released yet ────────────────────────────────────────────────
 //!
-//! `/coordination` is one of the two `proOnly` routes in
-//! `nav-items.ts` (formerly `Sidebar.svelte`). Pre-v0.2.91 the ONLY thing that flag did was gate
-//! the sidebar *link*: a free-tier user reaching the route by typed URL,
-//! bookmark or back-button got the complete working feature, including
-//! `coordination_apply_schema`, whose own page copy warns it is
-//! "destructive if conflicting tables already exist with a different
-//! shape". EVERY command in this module now re-checks the cached
-//! orchestrator tier server-side through the shared
-//! `dashboard::require_tier` gate, so patching the client deny layout
-//! (`routes/coordination/+layout.svelte`) unlocks the placeholder text
-//! and nothing else.
+//! Coordination will be an optional module; until it is released the page
+//! says "coming soon" (`routes/coordination/+layout.svelte`), except on a
+//! machine that already has it ([`has_coordination`]). EVERY command of this
+//! module asks the same question before it reads a secret or spawns anything:
+//! hiding the page alone would leave `coordination_apply_schema`, which its
+//! own copy calls destructive, one typed URL away.
 
 use serde::{Deserialize, Serialize};
 use tauri::{command, State};
 
-use crate::commands::dashboard::require_tier;
 use crate::db::Db;
 use crate::secrets::{self, SecretScope};
 use vct_launcher_core::process::CommandExt as _;
+use vct_launcher_core::registered_modules;
 use vct_launcher_core::secrets_file_store::Presence;
 
 const MODULE_ID: &str = "vct-coordination";
 
-/// Minimum orchestrator tier for this route's whole command surface.
-/// Mirrors `nav-items.ts`'s `proOnly` flag on `/coordination`; keep the
-/// two in step (`tests/test_v0291_pro_route_enforcement.py` pins it).
-const MIN_TIER: &str = "pro";
+/// Is the coordination module on this machine? Yes when the launcher installed
+/// it, or when it is present and registered with Claude Code
+/// (`registered_modules`). A license alone, the module's own included, is no
+/// module: every command of the page would fail at its first spawn. A read
+/// that fails counts as "no".
+fn has_coordination(db: &Db) -> bool {
+    db.get_global_module_install(MODULE_ID)
+        .is_ok_and(|r| r.is_some())
+        || db
+            .list_per_project_installs_for_module(MODULE_ID)
+            .is_ok_and(|r| !r.is_empty())
+        || registered_modules::is_registered(db, MODULE_ID)
+}
 
-/// Feature noun-phrase for the refusal copy (`tier_required_message`).
-const FEATURE: &str = "Team coordination";
+/// Refuse a command of this module where the module is not there.
+fn require_coordination(db: &Db) -> Result<(), String> {
+    if has_coordination(db) {
+        Ok(())
+    } else {
+        Err("Team coordination is coming soon.".to_string())
+    }
+}
+
+/// Whether the Coordination page is shown (else: "coming soon").
+#[command]
+pub async fn coordination_available(db: State<'_, Db>) -> Result<bool, String> {
+    Ok(has_coordination(&db))
+}
 
 // ─── Config view + update ────────────────────────────────────────────────
 
@@ -99,7 +115,7 @@ pub async fn coordination_get_config(
     project_id: String,
     db: State<'_, Db>,
 ) -> Result<CoordinationConfig, String> {
-    require_tier(&db, MIN_TIER, FEATURE)?;
+    require_coordination(&db)?;
     let scope = SecretScope::PerProject {
         project_id: &project_id,
     };
@@ -182,7 +198,7 @@ pub async fn coordination_set_config(
     update: CoordinationConfigUpdate,
     db: State<'_, Db>,
 ) -> Result<CoordinationConfig, String> {
-    require_tier(&db, MIN_TIER, FEATURE)?;
+    require_coordination(&db)?;
     let scope = SecretScope::PerProject {
         project_id: &project_id,
     };
@@ -300,7 +316,7 @@ pub async fn coordination_test_connection(
     project_id: String,
     db: State<'_, Db>,
 ) -> Result<ConnectionTestResult, String> {
-    require_tier(&db, MIN_TIER, FEATURE)?;
+    require_coordination(&db)?;
     let scope = SecretScope::PerProject {
         project_id: &project_id,
     };
@@ -372,7 +388,7 @@ pub async fn coordination_apply_schema(
     // Tier gate FIRST — this is the destructive one (the page's own copy
     // warns it can drop/reshape conflicting tables), so it must refuse
     // before it reads a secret or spawns a process.
-    require_tier(&db, MIN_TIER, FEATURE)?;
+    require_coordination(&db)?;
     // Runs the coordination module's setup.py --non-interactive with the
     // project's Supabase env injected. The setup script itself knows how
     // to apply schema.sql / schema_v2.sql.
@@ -452,7 +468,7 @@ pub async fn coordination_team_status(
     project_id: String,
     db: State<'_, Db>,
 ) -> Result<TeamStatus, String> {
-    require_tier(&db, MIN_TIER, FEATURE)?;
+    require_coordination(&db)?;
     let scope = SecretScope::PerProject {
         project_id: &project_id,
     };
@@ -586,16 +602,6 @@ pub async fn coordination_team_status(
 mod tests {
     use super::*;
 
-    /// P2-B4 (decision #28) — the server-side half. Every command in this
-    /// module opens with `require_tier(&db, MIN_TIER, FEATURE)`; this pins
-    /// the verdict that gate returns for each tier against the SAME
-    /// `tier_cache` row the commands read, so a free-tier caller reaching
-    /// the route by typed URL is refused before any secret read, HTTP
-    /// call, or `setup.py` spawn.
-    ///
-    /// The per-command call sites are pinned mechanically by
-    /// `tests/test_v0291_pro_route_enforcement.py` (a source ratchet — a
-    /// new `#[command]` added here without the gate fails it).
     /// v0.3.0 — the coordination page reported `supabase_key_set: false`
     /// whenever the keychain READ FAILED, so a locked login keychain (the
     /// ordinary state right after a boot, and the reason this probe runs in
@@ -636,34 +642,44 @@ mod tests {
         assert_ne!(keychain_presence(scope, "SUPABASE_KEY"), Presence::Absent);
     }
 
+    /// Nothing here: refused, in plain words, with no tier to buy.
     #[test]
-    fn free_tier_is_refused_and_licensed_tiers_are_unchanged() {
+    fn without_the_module_every_command_says_coming_soon() {
+        let _home = vct_launcher_core::test_env::state_dir_guard();
         let db = Db::open_in_memory().expect("in-memory db");
-
-        db.set_tier_cache("free", &serde_json::json!({}), None)
-            .expect("seed free tier");
-        let err = require_tier(&db, MIN_TIER, FEATURE)
-            .expect_err("free tier MUST NOT reach the coordination surface");
         assert_eq!(
-            err, "Team coordination requires a Pro or higher tier license.",
-            "refusal copy must name the required tier, not a bare 'denied'"
+            require_coordination(&db).unwrap_err(),
+            "Team coordination is coming soon."
         );
-
-        for licensed in ["pro", "mao", "enterprise", "admin"] {
-            db.set_tier_cache(licensed, &serde_json::json!({}), None)
-                .expect("seed licensed tier");
-            assert!(
-                require_tier(&db, MIN_TIER, FEATURE).is_ok(),
-                "{licensed} tier must keep the coordination surface working"
-            );
+        // A license without the module, its own included: nothing to open.
+        let own = serde_json::json!({ "vct-coordination": { "tier": "active" } });
+        for tier in ["free", "pro", "mao", "enterprise", "admin"] {
+            db.set_tier_cache(tier, &own, None).unwrap();
+            assert!(require_coordination(&db).is_err(), "{tier}");
         }
     }
 
-    /// The floor this module gates on must stay in step with
-    /// `nav-items.ts`'s `proOnly` flag — a silent bump to `mao` here
-    /// would lock out Pro users the sidebar still advertises the route to.
+    /// Whoever has it keeps it: an install by the launcher, or a server
+    /// registered with Claude Code.
     #[test]
-    fn min_tier_is_pro() {
-        assert_eq!(MIN_TIER, "pro");
+    fn a_machine_that_has_the_module_keeps_the_page() {
+        let home = vct_launcher_core::test_env::state_dir_guard();
+        let db = Db::open_in_memory().unwrap();
+        db.insert_project(
+            "p1",
+            "P",
+            "/tmp/p",
+            crate::db::models::ProjectHost::Base,
+            "p",
+        )
+        .unwrap();
+        db.insert_module_install("i1", "p1", MODULE_ID, "1.0.0", "/m")
+            .unwrap();
+        assert!(has_coordination(&db), "installed by the launcher");
+
+        let db = Db::open_in_memory().unwrap();
+        assert!(!has_coordination(&db));
+        vct_launcher_core::registered_modules::for_tests::register(home.path(), MODULE_ID, &[]);
+        assert!(has_coordination(&db), "registered by hand");
     }
 }

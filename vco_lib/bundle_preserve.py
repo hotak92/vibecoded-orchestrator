@@ -32,6 +32,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
+from vco_lib import remedy_shell
+
 if TYPE_CHECKING:  # pragma: no cover — typing only, never imported at runtime
     from vco_lib.project_init import _BundleFileOp
 
@@ -213,7 +215,7 @@ def emit_user_modified_deferral(
         f"df -h {str(folder)!r} && ls -ld {str(folder / _ADOPT_BACKUPS_REL)!r}\n"
         f"# 2. OR keep your customizations and dismiss this deferral:\n"
         f"python -m vco_lib.project_init dismiss-deferral "
-        f"--folder {str(folder)!r} "
+        f"--folder {remedy_shell.quoted(folder)} "
         f"--condition-id bundle_user_modified_preserved\n"
         f"# 3. OR inspect the differences per file before deciding:\n"
         f"#   diff -u <orchestrator>/<source-rel> {folder}/<dest-rel>\n"
@@ -223,7 +225,7 @@ def emit_user_modified_deferral(
         f"#    DESTROYS your local edits, on the machine whose backup writes\n"
         f"#    just failed. Copy the files aside yourself first:\n"
         f"python -m vco_lib.project_init install-bundle "
-        f"--folder {str(folder)!r} --orchestrator-root "
+        f"--folder {remedy_shell.quoted(folder)} --orchestrator-root "
         f"\"$VCT_ORCHESTRATOR_ROOT\" --update --force --json"
     )
     entry = DeferralEntry(

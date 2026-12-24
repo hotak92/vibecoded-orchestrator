@@ -10,7 +10,7 @@
 //! Menu:
 //!   - Open Launcher
 //!   - Activity (N running, M queued)  (opens the activity panel; live)
-//!   - Services: <live status>  (label, non-clickable, refreshed every 5s)
+//!   - Services: <live status>  (label, non-clickable; see [`REFRESH_INTERVAL`])
 //!   - Recent projects (sub-menu, top 5)
 //!   - Check for updates
 //!   - About
@@ -66,14 +66,67 @@ use vct_launcher_core::activity::tray_view::{
     activity_menu_label, draw_dot, tray_dot, tray_tooltip, TrayDot, IDLE_TOOLTIP,
 };
 use vct_launcher_core::activity::ActivitySnapshot;
+use vct_launcher_core::db::service_endpoints::ServiceEndpointRow;
+use vct_launcher_core::services::service_endpoints::{machine_rows, CoreService};
 
 /// Per-probe timeout for the tray refresh loop. The wizard probes use 2s
-/// because they only fire once during onboarding; the tray fires every
-/// 5s and must not stall on a slow service.
+/// because they only fire once during onboarding; the tray fires again and
+/// again and must not stall on a slow service.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Tray refresh cadence.
-const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+/// Tray refresh cadence. The labels are seen only while the menu is open.
+/// Windows and macOS say when the pointer reaches the icon, and that refreshes
+/// them at once ([`TrayRefresh`]), so between two openings a slow tick is
+/// enough. Linux (appindicator) reports no icon event at all: the only way to
+/// have a fresh label there is to keep it fresh, so it keeps the short tick.
+const REFRESH_INTERVAL: Duration = if cfg!(target_os = "linux") {
+    Duration::from_secs(5)
+} else {
+    Duration::from_secs(30)
+};
+
+/// Pointer events come in bursts (enter, button down, button up): a refresh
+/// this recent answers the whole burst.
+const REFRESH_MIN_GAP: Duration = Duration::from_secs(1);
+
+/// "Refresh the labels now", from the tray icon's events to the refresh loop.
+/// Requests made while a refresh runs collapse into one.
+#[derive(Clone, Default)]
+struct TrayRefresh(std::sync::Arc<tokio::sync::Notify>);
+
+impl TrayRefresh {
+    fn now(&self) {
+        self.0.notify_one();
+    }
+
+    /// Wait for the next tick or request; a request within
+    /// [`REFRESH_MIN_GAP`] of the `last` refresh is already answered.
+    async fn next(&self, ticker: &mut tokio::time::Interval, last: tokio::time::Instant) {
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => return,
+                _ = self.0.notified() => {
+                    if last.elapsed() >= REFRESH_MIN_GAP {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Does this icon event mean the menu may be about to open? The pointer
+/// arriving on the icon comes first; the press covers a touch screen.
+fn announces_menu(event: &TrayIconEvent) -> bool {
+    matches!(
+        event,
+        TrayIconEvent::Enter { .. }
+            | TrayIconEvent::Click {
+                button_state: MouseButtonState::Down,
+                ..
+            }
+    )
+}
 
 // ---------------------------------------------------------------------------
 // v0.2.100 (WP-08) — tray menu → GUI action event
@@ -334,29 +387,45 @@ pub(crate) fn apply_activity<R: Runtime>(app: &AppHandle<R>, snapshot: &Activity
     }
 }
 
-/// 5 s hub-status poll loop driving the tray's hub label + Stop item.
+/// The one refresh loop of the tray's live labels: the services label, the hub
+/// label and the "Stop background hub" item. One read of the service rows per
+/// refresh and the same HTTP clients for the life of the loop.
+///
 /// A named async fn rather than an inline async block inside `setup` —
 /// the blocking probes inside must run on the runtime, and the
 /// no-bare-tokio-spawn-in-sync-fns source scan requires that context to
 /// be explicit (v0.2.90).
-async fn hub_status_poll_loop<R: Runtime>(hub_label: MenuItem<R>, hub_stop: MenuItem<R>) {
-    // First tick fires immediately so the user sees real state
-    // shortly after the tray appears (no "probing…" stickiness).
-    let s = tokio::task::spawn_blocking(crate::hub_status::probe)
-        .await
-        .unwrap_or(crate::hub_status::HubStatus::NotRunning);
-    let _ = hub_label.set_text(crate::hub_status::label(s));
-    let _ = hub_stop.set_enabled(matches!(s, crate::hub_status::HubStatus::Running { .. }));
-
+async fn refresh_loop<R: Runtime>(
+    app: AppHandle<R>,
+    refresh: TrayRefresh,
+    services_label: MenuItem<R>,
+    hub_label: MenuItem<R>,
+    hub_stop: MenuItem<R>,
+) {
+    let mut prober = ServiceProber::default();
     let mut ticker = tokio::time::interval(REFRESH_INTERVAL);
-    ticker.tick().await; // burn the immediate-fire tick
+    // The first tick fires at once, so real state shows shortly after the
+    // tray appears; a refresh that ran late is not made up for.
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker.tick().await;
     loop {
-        ticker.tick().await;
-        let s = tokio::task::spawn_blocking(crate::hub_status::probe)
-            .await
-            .unwrap_or(crate::hub_status::HubStatus::NotRunning);
-        let _ = hub_label.set_text(crate::hub_status::label(s));
-        let _ = hub_stop.set_enabled(matches!(s, crate::hub_status::HubStatus::Running { .. }));
+        let started = tokio::time::Instant::now();
+        // Side by side, so a slow service never holds the hub label back.
+        let services = async {
+            let rows = read_service_rows(&app).await;
+            let snapshot = prober.probe(rows).await;
+            let _ = services_label.set_text(format_label(&snapshot, prober.externally_managed()));
+        };
+        let hub = async {
+            // Lockfile + `kill(pid, 0)`: no HTTP call.
+            let s = tokio::task::spawn_blocking(crate::hub_status::probe)
+                .await
+                .unwrap_or(crate::hub_status::HubStatus::NotRunning);
+            let _ = hub_label.set_text(crate::hub_status::label(s));
+            let _ = hub_stop.set_enabled(matches!(s, crate::hub_status::HubStatus::Running { .. }));
+        };
+        tokio::join!(services, hub);
+        refresh.next(&mut ticker, started).await;
     }
 }
 
@@ -373,9 +442,8 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
-    // Initial text is a placeholder; the background task overwrites it on
-    // first tick (~5s after startup) — the user sees real data shortly
-    // after the tray appears.
+    // Initial text is a placeholder; the background task overwrites it at
+    // once — the user sees real data shortly after the tray appears.
     let services_label = MenuItem::with_id(
         app,
         "services_status",
@@ -454,12 +522,15 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             menu_label: activity_menu_label(&idle),
         }),
     });
+    let refresh = TrayRefresh::default();
+    let refresh_after_stop = refresh.clone();
+    let refresh_on_icon = refresh.clone();
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .tooltip(IDLE_TOOLTIP)
         .menu(&menu)
         .show_menu_on_left_click(TRAY_MENU_ON_LEFT_CLICK)
-        .on_menu_event(|app, event| match menu_action(event.id.as_ref()) {
+        .on_menu_event(move |app, event| match menu_action(event.id.as_ref()) {
             MenuAction::OpenLauncher => show_main_window(app),
             MenuAction::OpenActivityPanel => crate::activity_panel::open_from_menu(app),
             MenuAction::Quit => crate::quit_dialog::confirm_and_quit(app),
@@ -469,13 +540,15 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 // synchronously waits up to
                 // `native_lifecycle_timing::HUB_STOP_TIMEOUT` (the hub's
                 // graceful shutdown on every OS: an in-flight native local
-                // model server action, then the final child stop). The next
-                // tray-poller tick
-                // (≤ 5 s after this returns) will flip the label
-                // back to "not running" and disable this menu item.
+                // model server action, then the final child stop). The
+                // refresh asked for below flips the label back to "not
+                // running" and disables this menu item.
                 let app_handle = app.clone();
+                let refresh = refresh_after_stop.clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    match crate::hub_status::stop() {
+                    let outcome = crate::hub_status::stop();
+                    refresh.now();
+                    match outcome {
                         crate::hub_status::StopOutcome::Stopped
                         | crate::hub_status::StopOutcome::AlreadyStopped => {
                             // Best-effort UI nudge: emit an event so
@@ -503,7 +576,10 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 }
             }
         })
-        .on_tray_icon_event(|tray, event| {
+        .on_tray_icon_event(move |tray, event| {
+            if announces_menu(&event) {
+                refresh_on_icon.now();
+            }
             // v0.2.91 WP-F1: the closure only ACTS; the decision is the pure
             // `tray_click_action` above (unit-tested matrix). Every non-Click
             // event (Enter / Move / Leave / DoubleClick) is a no-op: the
@@ -548,36 +624,17 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         }
     });
 
-    // v0.2.21 Step 13: hub-status background poller. Same 5 s cadence
-    // as the services poller below; runs in its own task so a slow
-    // services probe never starves the hub label. Probe is cheap
-    // (read lockfile + kill(pid, 0)) — no HTTP call — so the poll
-    // budget is well below the interval.
-    tauri::async_runtime::spawn(hub_status_poll_loop(hub_label.clone(), hub_stop.clone()));
-
-    // Background poller. `MenuItem<R>` is internally `Arc`-wrapped and
-    // cheap to clone, so the spawned task gets its own handle without
-    // sharing mutable state. Failures (set_text errors, probe timeouts)
-    // are swallowed — the next tick retries. Cancelled implicitly when
+    // `MenuItem<R>` is internally `Arc`-wrapped and cheap to clone, so the
+    // task gets its own handles. Failures (set_text errors, probe timeouts)
+    // are swallowed — the next refresh retries. Cancelled implicitly when
     // the runtime shuts down at app exit.
-    let label_for_task = services_label.clone();
-    tauri::async_runtime::spawn(async move {
-        // "Managed externally" is what the `service_endpoints` rows say
-        // (v0.2.97) — re-read every tick, so an adoption made on the
-        // Services page shows without a restart.
-        let initial = probe_services().await;
-        let _ = label_for_task.set_text(format_label(&initial, tray_all_externally_managed()));
-
-        let mut ticker = tokio::time::interval(REFRESH_INTERVAL);
-        // First tick fires immediately by default — burn it so we wait a
-        // full interval before the second probe.
-        ticker.tick().await;
-        loop {
-            ticker.tick().await;
-            let snapshot = probe_services().await;
-            let _ = label_for_task.set_text(format_label(&snapshot, tray_all_externally_managed()));
-        }
-    });
+    tauri::async_runtime::spawn(refresh_loop(
+        app.clone(),
+        refresh,
+        services_label.clone(),
+        hub_label.clone(),
+        hub_stop.clone(),
+    ));
 
     Ok(())
 }
@@ -637,60 +694,120 @@ impl ServiceSnapshot {
     }
 }
 
+/// One core service and its `service_endpoints` row.
+type ServiceRows = Vec<(CoreService, Option<ServiceEndpointRow>)>;
+
+/// The three rows through the managed connection, or `None` when it cannot
+/// answer (no state yet, or the update window, when `launcher.db` is closed on
+/// purpose). Off the runtime's workers: the lock may be contended.
+async fn read_service_rows<R: Runtime>(app: &AppHandle<R>) -> Option<ServiceRows> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let db = app.try_state::<Db>()?;
+        db.ensure_live().ok().map(machine_rows)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The tray's service probe, kept for the life of the refresh loop: its HTTP
+/// clients (one that uses no proxy, for this machine; one that does, for an
+/// adopted service on another) keep their connections, and the last rows read
+/// stand in while the database cannot be read.
+#[derive(Default)]
+struct ServiceProber {
+    rows: ServiceRows,
+    loopback: Option<reqwest::Client>,
+    remote: Option<reqwest::Client>,
+}
+
+impl ServiceProber {
+    fn client(&mut self, url: &str) -> Option<reqwest::Client> {
+        use vct_launcher_core::services::loopback_http::{client_for, is_loopback_url};
+        let slot = if is_loopback_url(url) {
+            &mut self.loopback
+        } else {
+            &mut self.remote
+        };
+        if slot.is_none() {
+            *slot = client_for(url, PROBE_TIMEOUT).ok();
+        }
+        slot.clone()
+    }
+
+    /// Probe every service at its row — host AND port (an adopted server on
+    /// another machine is probed there, not on a local port). All at once:
+    /// bounded by `PROBE_TIMEOUT`, not by the sum. `None` keeps the rows of
+    /// the refresh before.
+    async fn probe(&mut self, rows: Option<ServiceRows>) -> ServiceSnapshot {
+        use vct_launcher_core::services::service_status::health_url;
+        if let Some(rows) = rows {
+            self.rows = rows;
+        } else if self.rows.is_empty() {
+            // Nothing was ever read: the compiled defaults.
+            self.rows = CoreService::ALL.into_iter().map(|s| (s, None)).collect();
+        }
+        let targets: Vec<(&'static str, String)> = self
+            .rows
+            .iter()
+            .map(|(s, row)| (display_name(*s), health_url(*s, row.as_ref())))
+            .collect();
+        let clients: Vec<Option<reqwest::Client>> =
+            targets.iter().map(|(_, url)| self.client(url)).collect();
+        let local_models = self
+            .rows
+            .iter()
+            .find(|(s, _)| *s == CoreService::LocalModels)
+            .and_then(|(_, row)| row.as_ref());
+        let up = futures::future::join_all(targets.iter().zip(clients).map(
+            |((_, url), client)| async move {
+                match client {
+                    Some(client) => probe_one(&client, url, local_models).await,
+                    None => false,
+                }
+            },
+        ))
+        .await;
+        ServiceSnapshot {
+            services: targets.iter().map(|(name, _)| *name).zip(up).collect(),
+        }
+    }
+
+    /// "Services: managed externally" — true when NO core service is VCO's
+    /// own (every row adopted). From the rows, not from "everything was
+    /// already up when the tray started".
+    fn externally_managed(&self) -> bool {
+        use vct_launcher_core::db::service_endpoints::EndpointMode;
+        use vct_launcher_core::services::service_endpoints::mode_of;
+        self.rows
+            .iter()
+            .all(|(_, row)| mode_of(row.as_ref()) != EndpointMode::VcoManaged)
+    }
+}
+
+fn display_name(service: CoreService) -> &'static str {
+    match service {
+        CoreService::Weaviate => "Weaviate",
+        CoreService::LocalModels => "Local models",
+        CoreService::CodeEmbed => "code-embed",
+    }
+}
+
 /// Fast HTTP probe: short-timeout GET, a 2xx is up; a redirect is never
-/// followed (`vct_launcher_core::services::probe_http`). Returns `false` on timeout, connection refused, DNS
-/// error, etc.
-async fn probe_one(url: &str) -> bool {
-    let client = match vct_launcher_core::services::loopback_http::client_for(url, PROBE_TIMEOUT) {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    // v0.2.111 NETX: the local model server's listing carries its key.
-    let Ok(request) = vct_launcher_core::services::probe_http::get(&client, url) else {
+/// followed (`vct_launcher_core::services::probe_http`). Returns `false` on
+/// timeout, connection refused, DNS error, etc. The local model server's
+/// listing carries its key.
+async fn probe_one(
+    client: &reqwest::Client,
+    url: &str,
+    local_models: Option<&ServiceEndpointRow>,
+) -> bool {
+    use vct_launcher_core::services::probe_http;
+    let Ok(request) = probe_http::get_for_row(client, url, local_models) else {
         return false;
     };
-    matches!(request.send().await, Ok(r) if vct_launcher_core::services::probe_http::answered(r.status()))
-}
-
-/// The tray's probe URLs: each service's health URL at its launcher.db
-/// `service_endpoints` row — host AND port (v0.2.97; an adopted Ollama on
-/// another machine is probed there, not on a local port).
-fn tray_probe_urls() -> (String, String, String) {
-    use vct_launcher_core::services::service_endpoints::{machine_row_from_disk, CoreService};
-    use vct_launcher_core::services::service_status::health_url;
-    let url = |s: CoreService| health_url(s, machine_row_from_disk(s).as_ref());
-    (
-        url(CoreService::Weaviate),
-        url(CoreService::LocalModels),
-        url(CoreService::CodeEmbed),
-    )
-}
-
-/// "Services: managed externally" — true when NO core service is VCO's own
-/// (every row adopted). From the rows, not from "everything was already up
-/// when the tray started", which is what this used to infer.
-fn tray_all_externally_managed() -> bool {
-    use vct_launcher_core::db::service_endpoints::EndpointMode;
-    use vct_launcher_core::services::service_endpoints::{machine_rows_from_disk, mode_of};
-    machine_rows_from_disk()
-        .iter()
-        .all(|(_, row)| mode_of(row.as_ref()) != EndpointMode::VcoManaged)
-}
-
-/// Probe all shared services concurrently. Wall time bounded by
-/// `PROBE_TIMEOUT`, not the sum.
-async fn probe_services() -> ServiceSnapshot {
-    let (weaviate_url, ollama_url, code_embed_url) = tray_probe_urls();
-
-    let (w, o, c) = tokio::join!(
-        probe_one(&weaviate_url),
-        probe_one(&ollama_url),
-        probe_one(&code_embed_url),
-    );
-
-    ServiceSnapshot {
-        services: vec![("Weaviate", w), ("Local models", o), ("code-embed", c)],
-    }
+    matches!(request.send().await, Ok(r) if probe_http::answered(r.status()))
 }
 
 /// Render the user-facing label. Rules per the v1.1 spec:
@@ -821,25 +938,141 @@ mod tests {
         assert!(text.contains(&needle), "ui.ts must declare {needle}");
     }
 
-    #[test]
-    fn tray_probe_urls_follow_the_machine_chain() {
-        // v0.2.97: the machine's `service_endpoints` row reaches the tray's
-        // probe URLs (the compiled-in ports it replaced could not).
-        let _g = vct_launcher_core::test_env::state_dir_guard();
-        let (w, _o, _c) = tray_probe_urls();
-        // No row on a harness state dir: the unroutable sentinel.
-        assert_eq!(w, "http://127.0.0.1:9/v1/meta");
-        let db = crate::db::Db::open().unwrap();
-        let mut row = vct_launcher_core::db::service_endpoints::ServiceEndpointRow::new(
-            "weaviate",
+    /// A test-owned HTTP server: 200 to every request, over connections it
+    /// keeps open. Returns its port, the requests and the connections seen.
+    fn counting_server() -> (u16, std::sync::Arc<[std::sync::atomic::AtomicUsize; 2]>) {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let counts = seen.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                counts[1].fetch_add(1, Ordering::SeqCst);
+                let counts = counts.clone();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    while matches!(stream.read(&mut buf), Ok(n) if n > 0) {
+                        counts[0].fetch_add(1, Ordering::SeqCst);
+                        if stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    fn row(service: CoreService, port: u16) -> ServiceEndpointRow {
+        let mut row = ServiceEndpointRow::new(
+            service.name(),
             vct_launcher_core::db::service_endpoints::EndpointMode::VcoManaged,
-            "localhost",
-            18081,
+            "127.0.0.1",
+            port,
         );
-        row.grpc_port = Some(50052);
-        db.service_endpoint_seed_for_tests(&row).unwrap();
-        let (w, _o, _c) = tray_probe_urls();
-        assert_eq!(w, "http://localhost:18081/v1/meta");
+        if service == CoreService::Weaviate {
+            row.grpc_port = Some(50052);
+        }
+        row
+    }
+
+    /// A-050: every refresh probes the rows it was handed, with the clients of
+    /// the refresh before — the connection stays open instead of a new client
+    /// and a new connection per service per tick.
+    #[tokio::test]
+    async fn refreshes_share_their_clients_and_follow_the_rows() {
+        use std::sync::atomic::Ordering;
+        let (port, seen) = counting_server();
+        let mut prober = ServiceProber::default();
+        // code-embed only: the key-carrying local-models probe has its own tests.
+        let rows = vec![(
+            CoreService::CodeEmbed,
+            Some(row(CoreService::CodeEmbed, port)),
+        )];
+        for _ in 0..4 {
+            let snap = prober.probe(Some(rows.clone())).await;
+            assert_eq!(snap.running_names(), vec!["code-embed"]);
+        }
+        assert_eq!(seen[0].load(Ordering::SeqCst), 4, "one request per refresh");
+        assert_eq!(seen[1].load(Ordering::SeqCst), 1, "one connection for all");
+        assert!(!prober.externally_managed());
+
+        // The database could not be read (an update runs): the last rows stand.
+        assert_eq!(prober.probe(None).await.running_count(), 1);
+        // The service moved: the next refresh asks at its new port.
+        let moved = vec![(CoreService::CodeEmbed, Some(row(CoreService::CodeEmbed, 9)))];
+        assert_eq!(prober.probe(Some(moved)).await.running_count(), 0);
+    }
+
+    /// The rows come from the managed connection the launcher already holds:
+    /// changing the row is seen, and no other connection is opened.
+    #[test]
+    fn the_rows_are_read_through_the_managed_connection() {
+        let db = Db::open_in_memory().unwrap();
+        db.service_endpoint_seed_for_tests(&row(CoreService::Weaviate, 18081))
+            .unwrap();
+        let rows = machine_rows(&db);
+        let (_, weaviate) = &rows[0];
+        assert_eq!(weaviate.as_ref().map(|r| r.port), Some(18081));
+    }
+
+    /// A request answers at once; one right after a refresh is already
+    /// answered by it (the enter / down pair of one right click).
+    #[tokio::test(start_paused = true)]
+    async fn opening_the_menu_refreshes_at_once_and_a_burst_only_once() {
+        let refresh = TrayRefresh::default();
+        let mut ticker = tokio::time::interval(Duration::from_secs(30));
+        ticker.tick().await;
+        let start = tokio::time::Instant::now();
+
+        tokio::time::advance(Duration::from_secs(10)).await;
+        refresh.now();
+        refresh.next(&mut ticker, start).await;
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_secs(10),
+            "no wait for a tick"
+        );
+
+        let last = tokio::time::Instant::now();
+        refresh.now();
+        refresh.next(&mut ticker, last).await;
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_secs(30),
+            "the burst waits for the tick"
+        );
+    }
+
+    #[test]
+    fn the_pointer_reaching_the_icon_announces_the_menu() {
+        use tauri::tray::TrayIconId;
+        let id = || TrayIconId::new("vct-tray");
+        let at = tauri::PhysicalPosition::new(0.0, 0.0);
+        let click = |button_state| TrayIconEvent::Click {
+            id: id(),
+            position: at,
+            rect: tauri::Rect::default(),
+            button: MouseButton::Right,
+            button_state,
+        };
+        assert!(announces_menu(&TrayIconEvent::Enter {
+            id: id(),
+            position: at,
+            rect: tauri::Rect::default(),
+        }));
+        assert!(announces_menu(&click(MouseButtonState::Down)));
+        assert!(!announces_menu(&click(MouseButtonState::Up)));
+        assert!(!announces_menu(&TrayIconEvent::Leave {
+            id: id(),
+            position: at,
+            rect: tauri::Rect::default(),
+        }));
     }
 
     fn snap(states: &[(&'static str, bool)]) -> ServiceSnapshot {

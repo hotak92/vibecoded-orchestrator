@@ -149,7 +149,9 @@ def _server():
 
 def test_search_code_graph_returns_the_loud_payload(monkeypatch):
     server = _server()
+    monkeypatch.setattr(server, "CODE_GRAPH_PROJECT", "Mine")  # v0.2.113: a known project
     svc, _o, code_m = _codesage_service([False])
+    monkeypatch.setattr(server, "CODE_GRAPH_PROJECT", "Mine")
     monkeypatch.setattr(server, "_get_embedding_service", lambda: svc)
     monkeypatch.setattr(server, "get_weaviate_client", lambda *a, **k: pytest.fail(
         "an un-embeddable query must not reach Weaviate"))

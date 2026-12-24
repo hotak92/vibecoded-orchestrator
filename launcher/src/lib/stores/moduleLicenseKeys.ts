@@ -121,7 +121,7 @@ function createModuleLicenseKeysStore() {
 
     /** Validate a single module's key against `/validate-tier`.
      *  Returns the wire result so the caller can render a precise
-     *  status badge ("Active: pro" / "Invalid" / "Network failure
+     *  status badge ("Active" / "Invalid" / "Network failure
      *  (stale)" / etc.). Soft-fail: a network failure leaves the
      *  cached tier in place and reports `stale=true` rather than
      *  throwing. */
@@ -226,12 +226,12 @@ export function statusBadge(row: { tier: string | null; last_validation_error: s
   if (row.last_validation_error) {
     if (row.tier) {
       // Cached tier still present but last attempt errored — soft warn.
-      return { label: `Active (${row.tier}, last check failed)`, severity: 'warn' };
+      return { label: 'Active (last check failed)', severity: 'warn' };
     }
     return { label: 'Invalid', severity: 'err' };
   }
   if (row.tier) {
-    return { label: `Active: ${row.tier}`, severity: 'ok' };
+    return { label: 'Active', severity: 'ok' };
   }
   return { label: 'Not validated', severity: 'neutral' };
 }

@@ -1321,15 +1321,15 @@ mod tests {
 
         assert_eq!(
             rows.len(),
-            31,
+            32,
             "the cited GLM rows of handoff §7 minus glm-5.2 (owner-retired in \
              v0.2.100) plus glm-5.4 (v0.2.110), the four Claude 5 rows plus the three 5.5 rows \
              (v0.2.102: Opus/Sonnet owner-confirmed 2026-10-07, Haiku read \
              from the models overview 2026-10-08), the eleven qwen Token-Plan \
              rows (eight from v0.2.96, deepseek-v4.1-flash-1017 in v0.2.106, \
              qwen4-max in v0.2.110 and deepseek-v4.1-flash-1214 on 2026-12-19), \
-             and the one Kimi Code row (k3.1-pro since the owner \
-             ruling of 2026-11-10, replacing v0.2.102's k3)"
+             and the two Kimi Code rows (k3.1-pro, which replaced k3 on \
+             2026-11-10, and k3.2-flash since 2026-12-23)"
         );
         // The Kimi Code k3.1-pro row (owner ruling 2026-11-10: K3.1 Pro
         // replaces K3, at its real 1M window — vendor models page + live
@@ -1338,7 +1338,7 @@ mod tests {
         // context page, where a Plus subscriber lowers it to 256K, under this
         // parser. window_1m must agree, or the panel's [1m] decoration and
         // the gateway's companion row disagree about the same model.
-        for (id, window, one_m) in [("k3.1-pro", 1_048_576, true)] {
+        for (id, window, one_m) in [("k3.1-pro", 1_048_576, true), ("k3.2-flash", 1_048_576, true)] {
             let row = rows
                 .iter()
                 .find(|r| r.model_id == id)

@@ -6,6 +6,7 @@
   import { keyPlaceholder, keyHint } from '$lib/secret-presence-copy';
   import { onMount } from 'svelte';
   import { invoke, isTauriRuntime } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { selectedProject } from '$lib/stores/projects';
   import { toast } from '$lib/stores/toast';
   import Toast from '$lib/components/Toast.svelte';
@@ -23,6 +24,7 @@
 
   let config = $state<CoordinationConfig | null>(null);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   let testing = $state(false);
   let test = $state<ConnectionTestResult | null>(null);
   let team = $state<TeamStatus | null>(null);
@@ -62,6 +64,7 @@
     if (!project) return;
     const id = project.id;
     loading = true;
+    loadError = null;
     try {
       if (!inTauri) return; // browser preview: nothing to read
       const result = await invoke<CoordinationConfig>('coordination_get_config', { projectId: id });
@@ -74,7 +77,7 @@
         telegramGroup = result.telegram_group_id ?? '';
       }
     } catch (e) {
-      toast.error(e);
+      loadError = e;
     } finally {
       if (stillOn(id)) loading = false;
     }
@@ -145,7 +148,7 @@
   }
 
   const stats = $derived(coordinationStats(team, test));
-  const ready = $derived(inTauri && !!project && !loading);
+  const ready = $derived(inTauri && !!project && !loading && loadError === null);
   // Save writes every field, so it waits for the stored ones: after a failed
   // read the empty form would erase them.
   const canSave = $derived(ready && config !== null);
@@ -191,6 +194,10 @@
     <NoProjectBanner section="Coordination" />
   {:else if loading}
     <p class="loading">Loading…</p>
+  {:else if loadError !== null}
+    <!-- The form stays disabled: saving it now would overwrite settings
+         nobody could read. -->
+    <LoadError what="the coordination settings" message={loadError} onRetry={() => void load()} />
   {/if}
 
   <StatRow {stats} />

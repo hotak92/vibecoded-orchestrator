@@ -52,6 +52,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import posixpath
 import re
 import stat
 import subprocess
@@ -377,7 +378,7 @@ def socket_path(env: Optional[Mapping[str, str]] = None, *,
         runtime_dir = f"/run/user/{_uid_v}"
     if not runtime_dir:
         return None
-    return str(Path(runtime_dir) / "podman" / "podman.sock")
+    return posixpath.join(runtime_dir, "podman", "podman.sock")
 
 
 def _explicit_host(env: Mapping[str, str]) -> Optional[tuple[str, str]]:

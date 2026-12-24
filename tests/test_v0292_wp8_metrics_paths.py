@@ -176,9 +176,7 @@ def test_the_path_decision_has_the_same_shape_on_all_three(
     monkeypatch.setenv("VCT_STATE_DIR", flavour.join(home, ".vct"))
     monkeypatch.setenv("VCT_CLAUDE_DIR", flavour.join(home, ".claude"))
 
-    new_home = pure(str(vct_metrics_dir()))
-    archive = pure(str(legacy_claude_metrics_dir()))
-
+    new_home, archive = (pure(p.as_posix()) for p in (vct_metrics_dir(), legacy_claude_metrics_dir()))
     assert new_home.parts[-2:] == (".vct", "metrics"), (os_name, new_home)
     assert archive.parts[-2:] == (".claude", "metrics"), (os_name, archive)
     assert new_home.parts[-1] == archive.parts[-1] == "metrics"

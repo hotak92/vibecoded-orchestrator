@@ -23,13 +23,18 @@ are not VCO's — a PowerShell wrapper capturing ``2>&1``, ``| Tee-Object``.
 * a real console → leave the encoding alone (the console API renders
   Unicode), just never crash on a glyph (``errors="replace"``);
 * a pipe/file whose reader DECLARED UTF-8 (``PYTHONUTF8=1`` / UTF-8 mode, or
-  ``PYTHONIOENCODING=utf-8`` — the launcher sets both for every Python child)
+  ``PYTHONIOENCODING=utf-8`` — the launcher sets both for ``install.py``)
   → UTF-8;
 * any other pipe/file → ASCII, with typographic characters transliterated
   (``—`` → ``-``, ``→`` → ``->``, ``✓`` → ``[ok]``, unknown → ``?``). ASCII
   is the one encoding every Windows reader decodes identically.
 
 POSIX: a no-op (terminals and pipes are UTF-8 there).
+
+A CLI whose stdin / stdout is a JSON contract with another program (the
+launcher: Rust reads and writes UTF-8) does not depend on any of this: it
+prints plain ``json.dumps`` (ASCII, ``\\u`` escapes) and reads its request
+with :func:`read_stdin_utf8`.
 """
 
 from __future__ import annotations
@@ -89,6 +94,53 @@ def subprocess_text_kwargs() -> dict[str, Any]:
     another caller's decoding policy.
     """
     return {"text": True, "encoding": "utf-8", "errors": "replace"}
+
+
+#: Interpreter flags for a Python child whose captured output carries DATA (a
+#: path, a name). The parent decodes UTF-8 (above), but without these a child
+#: on Windows writes the ANSI code page into a pipe. A flag, not
+#: ``PYTHONUTF8``: it also holds under ``-I``, which ignores the environment.
+UTF8_PYTHON_FLAGS: tuple[str, ...] = ("-X", "utf8")
+
+
+#: How long :func:`read_stdin_utf8` waits for the END of its input. Far above
+#: the longest hook timeout: a reader still waiting then belongs to nobody.
+STDIN_LIMIT_S = 900.0
+
+
+def _leave_orphaned(limit_s: float) -> None:
+    try:
+        os.write(2, b"vco: the program that started this one never finished its input "
+                    b"(%d s); leaving.\n" % int(limit_s))
+    except OSError:
+        pass
+    os._exit(1)  # the main thread is blocked in a read nothing else can end
+
+
+def read_stdin_utf8(limit_s: float = STDIN_LIMIT_S) -> str:
+    """All of stdin as UTF-8, whatever the locale. ``sys.stdin.read()`` decodes
+    with the ANSI code page on Windows, so a path like ``C:/Users/José`` in the
+    launcher's request arrived as another path. A UTF-8 mark is dropped, line
+    ends become ``\\n``; a replaced stdin without bytes (a test's ``StringIO``)
+    is read as it is.
+
+    The PROCESS ends after *limit_s* without an end of input (v0.2.113). On
+    Windows, children of hooks that had been killed were found a day and a
+    half later, still waiting here: the end of the pipe never came."""
+    import threading  # noqa: PLC0415
+
+    raw = getattr(sys.stdin, "buffer", None)
+    if raw is None:
+        return sys.stdin.read()
+    guard = threading.Timer(limit_s, _leave_orphaned, args=(limit_s,))
+    guard.daemon = True
+    guard.start()
+    try:
+        data = raw.read()
+    finally:
+        guard.cancel()
+    text = data.decode("utf-8-sig", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def console_print(*args: Any, file: Any = None, **kwargs: Any) -> bool:
@@ -176,5 +228,24 @@ def harden_stdio(streams: Optional[Iterable[str]] = None, *, platform: Optional[
             continue
 
 
+def never_fail_on_a_character(streams: Iterable[str] = ("stdout", "stderr")) -> None:
+    """Keep each stream's encoding, but print the ASCII stand-in of a character
+    that encoding lacks instead of ending the program. ``vco_lib`` calls it for
+    every ``python -m vco_lib.<module>`` on Windows; a CLI that prints for
+    people calls :func:`harden_stdio` as well, which picks the encoding."""
+    _register_handler()
+    for name in streams:
+        stream = getattr(sys, name, None)
+        # `surrogateescape` is what Python gives a piped stdout on Windows; it
+        # ends the program on an arrow just as `strict` does.
+        if getattr(stream, "errors", None) not in ("strict", "surrogateescape"):
+            continue  # stderr escapes already; a chosen handler stays
+        try:
+            stream.reconfigure(errors=ASCII_ERROR_HANDLER)  # type: ignore[union-attr]
+        except (AttributeError, OSError, ValueError, LookupError):
+            continue
+
+
 __all__ = ["ASCII_ERROR_HANDLER", "ASCII_FALLBACKS", "console_print", "harden_stdio",
-           "stream_plan", "subprocess_text_kwargs", "to_console_ascii"]
+           "never_fail_on_a_character",
+           "STDIN_LIMIT_S", "UTF8_PYTHON_FLAGS", "read_stdin_utf8", "stream_plan", "subprocess_text_kwargs", "to_console_ascii"]

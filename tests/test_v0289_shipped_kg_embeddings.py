@@ -365,7 +365,7 @@ class PlaceModelRemedyTest(unittest.TestCase):
                              clear=False):
             os.environ.pop("VCT_LOCAL_MODELS_SOURCE", None)
             cmd = gen.place_model_command("qwen3-embedding:0.6b", row=_row("container"))
-        self.assertIn("--dest /tmp/vco-r3-state/local-models", cmd, cmd)
+        self.assertIn(f"--dest {Path('/tmp/vco-r3-state/local-models')}", cmd, cmd)
         self.assertNotIn("~/.vct/local-models", cmd)
 
     def test_destination_follows_the_installs_models_source(self):
@@ -373,7 +373,7 @@ class PlaceModelRemedyTest(unittest.TestCase):
         env = {"VCT_STATE_DIR": "/tmp/vco-r3-state", "VCT_LOCAL_MODELS_SOURCE": "/srv/vco-models"}
         with mock.patch.dict(os.environ, env, clear=False):
             cmd = gen.place_model_command("qwen3-embedding:0.6b", row=_row("container"))
-        self.assertIn("--dest /srv/vco-models", cmd, cmd)
+        self.assertIn(f"--dest {Path('/srv/vco-models').absolute()}", cmd, cmd)
 
     # N2 (round 3): the reload instruction follows the endpoint row's
     # RECORDED backend — container: the runtime restart; native (hub-held):

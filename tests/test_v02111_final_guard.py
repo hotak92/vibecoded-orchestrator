@@ -127,8 +127,9 @@ FINAL_BASH = [
     ('while rm -rf /tmp/x "$HOME"; do :; done', "never", False),
     ('trap \'rm -rf /tmp/x "$HOME"\' EXIT', "never", False),
     # G8: ~user is never handed over, never shows an assumed /home/<user>
-    ('rm -rf ~root/.ssh', "never", False),
-    ('rm -rf ~www-data/html', "never", False),
+    # (Windows has no such accounts: the target stays unknown, so it asks)
+    ('rm -rf ~root/.ssh', "confirm" if sys.platform == "win32" else "never", False),
+    ('rm -rf ~www-data/html', "confirm" if sys.platform == "win32" else "never", False),
     # G10: a producer naming the target itself is never-delete
     ('echo "$HOME" | xargs rm -rf', "never", False),
     ('find ~ -maxdepth 0 | xargs rm -rf', "never", False),

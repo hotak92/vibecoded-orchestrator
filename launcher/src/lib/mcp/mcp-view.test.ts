@@ -10,7 +10,6 @@ function srv(p: Partial<McpServer> & { id: string }): McpServer {
     command: 'node',
     args: [],
     env: {},
-    min_tier: 'free',
     port: null,
     configurable: true,
     ...p,

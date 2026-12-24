@@ -42,6 +42,7 @@ pub mod db;
 // `/health` on the resolved port; on a miss it spends one of a bounded number
 // of ensure attempts, then persists a condition the launcher's Services card
 // renders instead of retrying forever.
+pub mod finetune_liveness;
 pub mod gateway_watchdog;
 // v0.2.91 wave 5 residual close — real enforcement for the two hub routes
 // that toggle a project hook (`project_state_api::patch_hook` and

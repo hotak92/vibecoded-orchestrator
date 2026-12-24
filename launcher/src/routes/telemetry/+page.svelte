@@ -6,6 +6,7 @@
   // is per computer: the commands take no project, so the page asks for none.
   import { onMount } from 'svelte';
   import { invoke, safeInvoke, isTauriRuntime } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import Toast from '$lib/components/Toast.svelte';
   import StatRow from '$lib/layout/StatRow.svelte';
@@ -24,6 +25,7 @@
   let status = $state<TelemetryStatus | null>(null);
   let events = $state<TelemetryEventView[]>([]);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
 
   const inTauri = isTauriRuntime();
 
@@ -37,10 +39,11 @@
 
   async function loadStatus() {
     loading = true;
+    loadError = null;
     try {
-      status = await safeInvoke<TelemetryStatus>('telemetry_status');
+      if (inTauri) status = await invoke<TelemetryStatus>('telemetry_status');
     } catch (e) {
-      toast.error(e);
+      loadError = e;
     } finally {
       loading = false;
     }
@@ -120,6 +123,8 @@
     </p>
   {:else if loading && !status}
     <p class="loading">Loading…</p>
+  {:else if loadError !== null}
+    <LoadError what="the telemetry settings" message={loadError} busy={loading} onRetry={() => void loadStatus()} />
   {/if}
 
   {#if status?.master && !status.master.on}

@@ -330,20 +330,23 @@ Re-analyze and the extras sync do not write a `running` row to
 result at the end), so that table is not where to look for them while they
 run: the activity panel is.
 
-## Database migration 056: number to confirm before merge
+## Database migration 056
 
 The progress of a detached code-graph walk is stored in
 `code_graph_builds.progress_json`, added by migration
-`056_code_graph_build_progress.sql`. The number 056 was taken on this
-feature branch and **must be confirmed with the maintainer before the
-branch is merged**. The migration runner applies a migration only when its
-number is above the database's `MAX(version)`: a `launcher.db` opened by a
-build of this branch is stamped 56, and would silently skip a different
-migration upstream ships under the same number. If 056 is taken upstream,
-renumber the file, its entry in `db/migrations.rs` and
-`vco_lib/schema_versions.*` together. Until the number is agreed, run a
-build of this branch against a throwaway state directory (`VCT_STATE_DIR`),
-not against a real `~/.vct/launcher.db`.
+`056_code_graph_build_progress.sql`. The number 056 is reserved for this
+change by the maintainer (2026-12-23, confirmed again when v0.2.113 shipped
+with 055 as its last migration; the next free number is 057).
+
+The migration runner applies a migration only when its number is above the
+database's `MAX(version)`, and `install.py --update` reports a
+`launcher_db_table_set` stored above the code's version as a refused
+downgrade. So a `launcher.db` that a build of this branch opened (stamped
+56) must be brought back to 55 before a release without 056 is installed on
+the same machine: drop the column
+(`ALTER TABLE code_graph_builds DROP COLUMN progress_json`) and delete the
+`_schema_migrations` row 56, with the launcher and the hub stopped and a
+copy of the database kept. A build of this branch applies 056 again.
 
 ## Tray behaviour
 

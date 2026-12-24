@@ -639,7 +639,7 @@ fn resolve_license_key() -> Result<String, String> {
         .map_err(|e| format!("read license keychain: {}", e))?;
 
     let key = key_opt.ok_or_else(|| {
-        "no license key configured — paid-module weights require Pro tier or higher".to_string()
+        "no license key configured — this paid module's weights need a license".to_string()
     })?;
 
     let trimmed = key.trim();

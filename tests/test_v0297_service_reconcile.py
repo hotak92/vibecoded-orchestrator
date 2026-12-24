@@ -349,7 +349,7 @@ def test_h_install_pins_reach_settings_defaults_and_registration(tmp_path, monke
     assert "service_registry_unavailable" in added
     defaults = install._build_vco_settings_defaults(
         {"text_model": "qwen3-embedding:0.6b", "active_embedding": "qwen3", "code_backend": "ollama"})
-    assert defaults["env"]["LOCAL_MODELS_URL"] == "http://localhost:11436"
+    assert defaults["env"]["LOCAL_MODELS_URL"] == "http://127.0.0.1:11436"
     assert "OLLAMA_URL" not in defaults["env"]
     assert install._service_endpoint_urls()["local_models_port"] == 11436
     import os
@@ -398,7 +398,7 @@ def test_j_legacy_default_binding_urls_become_null(tmp_path):
     add_project(db, project_id="p1", name="Alpha", folder_path=tmp_path / "alpha", kg_primary="Alpha_KnowledgeGraph")
     add_project(db, project_id="p2", name="Bar", folder_path=tmp_path / "bar", kg_primary="Bar_KnowledgeGraph")
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE project_kg_bindings SET weaviate_url='http://localhost:8081/' WHERE project_id='p1'")
+        conn.execute("UPDATE project_kg_bindings SET weaviate_url='http://127.0.0.1:8081/' WHERE project_id='p1'")
         conn.execute("UPDATE project_kg_bindings SET weaviate_url='http://kg.example:9000' WHERE project_id='p2'")
     run_case(tmp_path, case, db=db)
     with sqlite3.connect(db) as conn:
@@ -451,7 +451,7 @@ def test_verify_stamps_and_reports(tmp_path):
             se.EndpointRow("local_models", "vco_managed", 11435, "install_probe"),
             se.EndpointRow("code_embed", "vco_managed", 11440, "install_probe", enabled=False)]
     se.write_rows(rows, db_path=db)
-    machine = FakeMachine(http={"localhost:8081": {"service": "weaviate", "version": "1.28.4", "classes": []}})
+    machine = FakeMachine(http={"127.0.0.1:8081": {"service": "weaviate", "version": "1.28.4", "classes": []}})
     entries = sr.verify(None, db_path=db, fetch=machine.fetch, wait_s=0, now_ms=5)
     stored = se.load_rows(db)
     assert stored["weaviate"].verified_at == 5
@@ -932,7 +932,7 @@ def test_install_pinned_row_authorizes_both_keyed_model_steps_without_registry(
 
     monkeypatch.setattr("vco_lib.service_probe_http._managed_local_models_row", registry_must_not_be_read)
     assert api_key.auth_headers_for(
-        "http://localhost:11435/v1/models", row=transports[0].row,
+        "http://127.0.0.1:11435/v1/models", row=transports[0].row,
     ) == api_key.auth_headers()
 
 
@@ -1247,7 +1247,7 @@ def test_a_refused_code_embed_move_leaves_the_row_where_the_service_is(tmp_path)
 
 def test_a_failed_code_embed_move_follows_where_it_answers(tmp_path):
     db = _code_embed_db(tmp_path)
-    machine = FakeMachine(http={"localhost:11441": {"service": "code_embed", "body": "codesage"}})
+    machine = FakeMachine(http={"127.0.0.1:11441": {"service": "code_embed", "body": "codesage"}})
     rc, _ = _move(tmp_path, db, machine, Recorder(), "code_embed", port=11441,
                   migrate=_FakeMigrate("failed", "model not loaded; re-up done"))
     assert rc == 1 and se.load_rows(db)["code_embed"].port == 11441
@@ -1369,8 +1369,8 @@ def test_install_takes_no_port_from_env(monkeypatch):
          mock.patch.object(api_key, "auth_headers_for", lambda _url, row=None: api_key.auth_headers()), \
          mock.patch.object(install.time, "sleep", side_effect=Stop()), pytest.raises(Stop):
         install._wait_for_ollama()
-    assert urls == ["http://localhost:11435/v1/models"]
-    assert install._bootstrap_weaviate_endpoints()["base"] == "http://localhost:18081"
+    assert urls == ["http://127.0.0.1:11435/v1/models"]
+    assert install._bootstrap_weaviate_endpoints()["base"] == "http://127.0.0.1:18081"
 
 
 def test_the_dual_ollama_remedy_names_a_command_that_exists(monkeypatch):

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
-import type { KgNode } from '$lib/types/project-state';
+import type { KgCollectionAccess, KgNode } from '$lib/types/project-state';
 import {
   EMPTY_KG_FILTERS,
   NO_DATE,

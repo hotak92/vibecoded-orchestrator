@@ -60,16 +60,24 @@ pub struct KgGrant {
     pub level: String, // "read" | "write" | "none"
 }
 
-/// The level `rows` (one project's `kg_list_access`) give for a collection.
-/// Weaviate capitalises the class of a bound name, so a row may differ from
-/// the class only in case; an exact row decides first. `None` = no row.
+/// Do both names mean one Weaviate class? Weaviate capitalises the first
+/// letter of a class, so a record may differ there and nowhere else: a name
+/// that differs in the case of another letter can be another install's notes.
+fn same_class(a: &str, b: &str) -> bool {
+    let (mut a, mut b) = (a.chars(), b.chars());
+    match (a.next(), b.next()) {
+        (Some(x), Some(y)) => x.eq_ignore_ascii_case(&y) && a.as_str() == b.as_str(),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// The level `rows` (one project's `kg_list_access`) give for a collection
+/// ([`same_class`]); an exact row decides first. `None` = no row.
 fn access_level_of<'a>(rows: &'a [(String, String)], collection: &str) -> Option<&'a str> {
     rows.iter()
         .find(|(name, _)| name == collection)
-        .or_else(|| {
-            rows.iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(collection))
-        })
+        .or_else(|| rows.iter().find(|(name, _)| same_class(name, collection)))
         .map(|(_, level)| level.as_str())
 }
 
@@ -1542,13 +1550,13 @@ fn apply_access_changes(db: &Db, collection: &str, changes: &[KgGrant]) -> Resul
                 c.level, c.project_id, collection
             ));
         }
-        // Every row that names this collection, whatever its case: one left
+        // Every row that names this collection ([`same_class`]): one left
         // behind would keep the access that was just taken away.
         let mut names: Vec<String> = db
             .kg_list_access(&c.project_id)?
             .into_iter()
             .map(|(name, _)| name)
-            .filter(|name| name.eq_ignore_ascii_case(collection))
+            .filter(|name| same_class(name, collection))
             .collect();
         if names.is_empty() {
             names.push(collection.to_string());
@@ -1570,7 +1578,11 @@ pub async fn kg_set_collection_access_mode(
     db: State<'_, Db>,
 ) -> Result<(), String> {
     if req.mode == "changes" {
-        apply_access_changes(&db, &req.collection, &req.changes)?;
+        let applied = apply_access_changes(&db, &req.collection, &req.changes);
+        // First, and also after a failure: part of it may be stored, and the
+        // running sessions must know about what is.
+        refresh_env_after_access_change(app).await;
+        applied?;
         db.audit(
             "kg_collection_access_mode_set",
             Some(&req.owner_project_id),
@@ -1580,7 +1592,6 @@ pub async fn kg_set_collection_access_mode(
                 "changes": req.changes,
             }),
         )?;
-        refresh_env_after_access_change(app).await;
         return Ok(());
     }
     if !matches!(
@@ -1674,6 +1685,7 @@ pub async fn kg_set_collection_access_mode(
         };
         db.kg_set_access(&p.id, &req.collection, level)?;
     }
+    refresh_env_after_access_change(app).await;
     db.audit(
         "kg_collection_access_mode_set",
         Some(&req.owner_project_id),
@@ -1683,7 +1695,6 @@ pub async fn kg_set_collection_access_mode(
             "project_count": req.project_ids.len(),
         }),
     )?;
-    refresh_env_after_access_change(app).await;
     Ok(())
 }
 
@@ -1742,7 +1753,8 @@ async fn refresh_env_after_access_change(app: tauri::AppHandle) {
 // kg-info CLIs filter every NON-SELF row carrying a `cross_project_access`
 // restriction to the requesting project. Rows without the property
 // stay unrestricted (legacy back-compat); `*` = every project; `[]` =
-// private; a list = exactly those launcher project IDs. The KG screen says
+// private; a list = exactly those launcher project IDs. The node writers carry
+// the property over a rewrite (same module, `carried_restriction`). The KG screen says
 // so next to the control (`lib/kg/node-access-notice.ts`).
 
 #[derive(Debug, Deserialize)]
@@ -1764,7 +1776,7 @@ pub async fn kg_set_node_access(req: NodeAccessReq, db: State<'_, Db>) -> Result
     let allowed = compute_allowed_ids(&req.mode, &req.project_ids);
     let base = weaviate_url(&db);
     let client = weaviate_client(&base)?;
-    patch_node_access(&client, &base, &req.collection, &req.node_id, &allowed).await?;
+    set_node_access(&client, &base, &req.collection, &req.node_id, &allowed).await?;
     db.audit(
         "kg_node_access_set",
         Some(&req.project_id),
@@ -1783,6 +1795,110 @@ fn compute_allowed_ids(mode: &str, project_ids: &[String]) -> Vec<String> {
         "projects" => project_ids.to_vec(),
         _ => vec![],
     }
+}
+
+/// Set the access of the node `row_id` belongs to, on EVERY row of the node.
+///
+/// A long node is stored as one row per chunk, the KG screen lists rows, and
+/// every reader judges row by row (`vco_lib/kg_node_access.py`): restricting
+/// only the row the owner clicked left the rest of the note readable.
+async fn set_node_access(
+    client: &reqwest::Client,
+    base_url: &str,
+    collection: &str,
+    row_id: &str,
+    allowed: &[String],
+) -> Result<(), String> {
+    for id in node_row_ids(client, base_url, collection, row_id).await? {
+        patch_node_access(client, base_url, collection, &id, allowed).await?;
+    }
+    Ok(())
+}
+
+/// The rows that store the same node as `row_id`: those with its exact
+/// `file_path` (a node's identity). Just `row_id` when it has no path.
+async fn node_row_ids(
+    client: &reqwest::Client,
+    base_url: &str,
+    collection: &str,
+    row_id: &str,
+) -> Result<Vec<String>, String> {
+    const PAGE: usize = 1000;
+    let row = get_json(
+        client.get(format!("{base_url}/v1/objects/{collection}/{row_id}")),
+        "read the node",
+    )
+    .await?;
+    let path = row
+        .pointer("/properties/file_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let mut ids = vec![row_id.to_string()];
+    if path.trim().is_empty() {
+        return Ok(ids);
+    }
+    // `file_path` is word-tokenized, so Equal also returns other files whose
+    // path contains the same words, in either separator spelling: it only
+    // narrows, the exact path decides.
+    let wanted = canonical_node_path(path);
+    let quoted = serde_json::to_string(&wanted).map_err(|e| format!("quote path: {e}"))?;
+    let mut offset = 0;
+    loop {
+        let query = format!(
+            "{{ Get {{ {collection}(where: {{path:[\"file_path\"], operator:Equal, \
+             valueText:{quoted}}}, limit: {PAGE}, offset: {offset}) \
+             {{ file_path _additional {{ id }} }} }} }}"
+        );
+        let body = get_json(
+            client
+                .post(format!("{base_url}/v1/graphql"))
+                .json(&serde_json::json!({ "query": query })),
+            "list the node's rows",
+        )
+        .await?;
+        if let Some(msg) = graphql_error_message(&body) {
+            return Err(format!("weaviate graphql: {msg}"));
+        }
+        let rows = body
+            .pointer(&format!("/data/Get/{collection}"))
+            .and_then(|v| v.as_array())
+            .ok_or("weaviate returned no row list for the node")?;
+        for row in rows {
+            let same = row
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .is_some_and(|p| canonical_node_path(p) == wanted);
+            let id = row.pointer("/_additional/id").and_then(|v| v.as_str());
+            if let (true, Some(id)) = (same, id) {
+                if !ids.iter().any(|known| known == id) {
+                    ids.push(id.to_string());
+                }
+            }
+        }
+        if rows.len() < PAGE {
+            return Ok(ids);
+        }
+        offset += PAGE;
+    }
+}
+
+/// `file_path` with POSIX separators: rows written on Windows by old versions
+/// carry backslashes.
+fn canonical_node_path(path: &str) -> String {
+    path.trim().replace('\\', "/")
+}
+
+async fn get_json(req: reqwest::RequestBuilder, what: &str) -> Result<serde_json::Value, String> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("weaviate, {what}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("weaviate returned {} ({what})", resp.status()));
+    }
+    resp.json()
+        .await
+        .map_err(|e| format!("weaviate, {what}: {e}"))
 }
 
 async fn patch_node_access(
@@ -1820,7 +1936,8 @@ async fn patch_node_access(
 
 // ─── Bulk per-node access ────────────────────────────────────────────────
 //
-// Apply the same access mode to many nodes in a single collection.
+// Apply the same access mode to many nodes in a single collection (each on
+// all of its rows, `set_node_access`).
 // Uses iteration (not a Weaviate batch endpoint — Weaviate's batch API
 // is for object create / delete, not partial-property updates).
 // Continues on per-node failure and returns a summary so the UI can
@@ -1873,7 +1990,7 @@ pub async fn kg_set_node_access_bulk(
     let mut succeeded = 0usize;
     let mut failures: Vec<BulkFailure> = Vec::new();
     for node_id in &req.node_ids {
-        match patch_node_access(&client, &base, &req.collection, node_id, &allowed).await {
+        match set_node_access(&client, &base, &req.collection, node_id, &allowed).await {
             Ok(()) => succeeded += 1,
             Err(e) => failures.push(BulkFailure {
                 id: node_id.clone(),
@@ -2124,23 +2241,52 @@ mod tests {
 
     impl FakeWeaviate {
         async fn start(classes: Vec<String>, counts: Vec<(String, u64)>) -> Self {
+            let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let asked_srv = asked.clone();
+            let port = Self::serve(move |text| {
+                if text.lines().next().unwrap_or("").contains("/v1/schema") {
+                    return serde_json::json!({
+                        "classes": classes.iter()
+                            .map(|c| serde_json::json!({"class": c}))
+                            .collect::<Vec<_>>()
+                    });
+                }
+                // Extract the class out of "Aggregate { <Class> {".
+                let class = text
+                    .split("Aggregate { ")
+                    .nth(1)
+                    .and_then(|rest| rest.split(" {").next())
+                    .unwrap_or("")
+                    .to_string();
+                asked_srv.lock().unwrap().push(class.clone());
+                match counts.iter().find(|(c, _)| *c == class) {
+                    Some((c, n)) => serde_json::json!({
+                        "data": {"Aggregate": {c: [{"meta": {"count": n}}]}}
+                    }),
+                    None => serde_json::json!({"data": {}}),
+                }
+            })
+            .await;
+            FakeWeaviate { port, asked }
+        }
+
+        /// The HTTP half: answers every request (`answer` gets its full text)
+        /// with 200 and the JSON it returns. Returns the port.
+        async fn serve(answer: impl Fn(&str) -> serde_json::Value + Send + Sync + 'static) -> u16 {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind");
             let port = listener.local_addr().expect("addr").port();
-            let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let asked_srv = asked.clone();
+            let answer = std::sync::Arc::new(answer);
             tokio::spawn(async move {
                 loop {
                     let (mut stream, _) = match listener.accept().await {
                         Ok(s) => s,
                         Err(_) => return,
                     };
-                    let classes = classes.clone();
-                    let counts = counts.clone();
-                    let asked = asked_srv.clone();
+                    let answer = answer.clone();
                     tokio::spawn(async move {
                         let mut buf = Vec::new();
                         let mut tmp = [0u8; 4096];
@@ -2173,31 +2319,7 @@ mod tests {
                             }
                         }
                         let text = String::from_utf8_lossy(&buf).to_string();
-                        let request_line = text.lines().next().unwrap_or("").to_string();
-                        let payload = if request_line.contains("/v1/schema") {
-                            serde_json::json!({
-                                "classes": classes.iter()
-                                    .map(|c| serde_json::json!({"class": c}))
-                                    .collect::<Vec<_>>()
-                            })
-                            .to_string()
-                        } else {
-                            // Extract the class out of "Aggregate { <Class> {".
-                            let class = text
-                                .split("Aggregate { ")
-                                .nth(1)
-                                .and_then(|rest| rest.split(" {").next())
-                                .unwrap_or("")
-                                .to_string();
-                            asked.lock().unwrap().push(class.clone());
-                            match counts.iter().find(|(c, _)| *c == class) {
-                                Some((c, n)) => serde_json::json!({
-                                    "data": {"Aggregate": {c: [{"meta": {"count": n}}]}}
-                                })
-                                .to_string(),
-                                None => serde_json::json!({"data": {}}).to_string(),
-                            }
-                        };
+                        let payload = answer(&text).to_string();
                         let http = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
                              Content-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -2208,7 +2330,54 @@ mod tests {
                     });
                 }
             });
-            FakeWeaviate { port, asked }
+            port
+        }
+    }
+
+    /// Restricting one listed row of a long note restricts all of its rows,
+    /// in both path spellings, and no other note's.
+    #[tokio::test]
+    async fn node_access_is_set_on_every_row_of_the_node() {
+        let patched = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = patched.clone();
+        let port = FakeWeaviate::serve(move |text| {
+            let first = text.lines().next().unwrap_or("");
+            if first.starts_with("PATCH") {
+                assert!(text.contains(r#""cross_project_access":["p1"]"#), "{text}");
+                let id = first.split(' ').nth(1).unwrap().rsplit('/').next().unwrap();
+                log.lock().unwrap().push(id.to_string());
+                return serde_json::json!({});
+            }
+            if first.contains("/v1/objects/Acme_KnowledgeGraph/no-path") {
+                return serde_json::json!({"properties": {"title": "t"}});
+            }
+            if first.contains("/v1/objects/") {
+                return serde_json::json!({"properties": {"file_path": "knowledge/a/note.md"}});
+            }
+            let row = |id: &str, path: &str| {
+                serde_json::json!({"file_path": path, "_additional": {"id": id}})
+            };
+            serde_json::json!({"data": {"Get": {"Acme_KnowledgeGraph": [
+                row("c1", "knowledge/a/note.md"),
+                row("c2", "knowledge/a/note.md"),
+                row("win", r"knowledge\a\note.md"),
+                row("other", "knowledge/a/long-note.md"),
+            ]}}})
+        })
+        .await;
+        let base = format!("http://127.0.0.1:{port}");
+        let client = super::weaviate_client(&base).unwrap();
+        let allowed = vec!["p1".to_string()];
+        for (clicked, want) in [
+            ("c2", vec!["c1", "c2", "win"]),
+            ("no-path", vec!["no-path"]),
+        ] {
+            super::set_node_access(&client, &base, "Acme_KnowledgeGraph", clicked, &allowed)
+                .await
+                .unwrap();
+            let mut got = std::mem::take(&mut *patched.lock().unwrap());
+            got.sort();
+            assert_eq!(got, want, "clicked {clicked}");
         }
     }
 
@@ -2486,6 +2655,26 @@ mod tests {
                 some("read"),
                 None
             ],
+        );
+    }
+
+    /// A grant for one collection never opens another whose name differs in
+    /// the case of a letter inside: that can be another install's notes.
+    #[test]
+    fn a_grant_does_not_open_a_collection_with_a_similar_name() {
+        let db = Db::open_in_memory().unwrap();
+        seed_owners(&db);
+        db.kg_set_access("p2", "VibecodedNotes_KnowledgeGraph", "read")
+            .unwrap();
+        let read = |name: &str| super::require_kg_read(&db, "p2", name);
+        assert!(read("VibecodedNotes_KnowledgeGraph").is_ok());
+        assert!(read("vibecodedNotes_KnowledgeGraph").is_ok(), "one class");
+        assert!(read("VibeCodedNotes_KnowledgeGraph").is_err());
+        let c = "VibeCodedNotes_KnowledgeGraph";
+        super::apply_access_changes(&db, c, &[grant("p2", "none")]).unwrap();
+        assert!(
+            read("VibecodedNotes_KnowledgeGraph").is_ok(),
+            "and changing one leaves the other"
         );
     }
 

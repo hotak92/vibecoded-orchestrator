@@ -232,7 +232,30 @@ def test_wait_guard_still_denies_through_the_prefilter(tmp_path, flavour):
 
 # ── H-2: atomic stale-marker claim (no duplicate hook_no_end) & clean catch ──
 
-@pytest.mark.parametrize("flavour", FLAVOURS)
+def _sweep(tmp_path):
+    done = subprocess.run(["bash", "-c", f'. "{LIB}/hook-timing.sh"\nvco_hook_timing_begin sweeper 10\n'],
+                          env=_env(tmp_path), capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_claim_is_respected_and_a_left_over_one_does_not_block_for_good(tmp_path):
+    runs = _metrics(tmp_path) / "hook_runs"
+    runs.mkdir(parents=True)
+    marker = runs / "pre-tool-use.15.5000.1000.run"
+    claim = runs / f"{marker.name}.claim"
+    marker.write_text("")
+    claim.write_text("")
+    _sweep(tmp_path)
+    assert marker.exists() and claim.exists(), "another run is handling it"
+    old = time.time() - 3600
+    os.utime(claim, (old, old))
+    _sweep(tmp_path)  # clears the claim of a run that was killed
+    _sweep(tmp_path)
+    assert not marker.exists() and not claim.exists()
+    assert [x["pid"] for x in _lines(tmp_path) if x["event"] == "hook_no_end"] == [5000]
+
+
+@pytest.mark.parametrize("flavour", [*FLAVOURS, "sh-both-deletes-succeed"])
 def test_concurrent_sweepers_claim_each_stale_marker_once(flavour, tmp_path):
     """H-2: 6 concurrent sweepers racing on 12 stale markers must emit
     EXACTLY 12 hook_no_end lines (never duplicates) and leave no markers or
@@ -249,9 +272,11 @@ def test_concurrent_sweepers_claim_each_stale_marker_once(flavour, tmp_path):
     env = _env(tmp_path)
     procs = []
     for w in range(n_workers):
-        if flavour == "sh":
+        if flavour != "ps1":
             body = (
                 f'. "{LIB}/hook-timing.sh"\n'
+                # Git Bash: two runs delete one file and both are told it worked.
+                + ('rm() { command rm -f "$@"; }\n' if flavour != "sh" else "") +
                 f': > "{ready_dir}/{w}"\n'
                 f'while [ ! -f "{go_file}" ]; do :; done\n'
                 'vco_hook_timing_begin sweeper 10\n'
@@ -371,3 +396,12 @@ def test_log_rotates_once_at_cap_and_keeps_below_cap(flavour, tmp_path):
     assert not (metrics / "hook_timing.jsonl.2").exists()
     fresh2 = _lines(tmp_path)
     assert len(fresh2) == 1 and fresh2[0]["hook"] == "rot-hook"
+
+
+def test_a_marker_that_cannot_be_removed_keeps_the_hooks_exit_code(tmp_path):
+    """v0.2.113: under ``set -e`` a failing ``rm`` in the EXIT trap made a
+    successful hook exit 127 (or 1, for a file Windows holds open)."""
+    done = _sh(tmp_path, "rm() { return 1; }\nvco_hook_timing_begin probe 10\n"
+                         "set -euo pipefail\nexit 0")
+    assert _markers(tmp_path), "the marker was made and stayed"
+    assert done.returncode == 0, done.stderr

@@ -50,7 +50,6 @@ import os
 import re
 import sys
 import time
-import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -60,6 +59,8 @@ from typing import Any, Callable, Iterable, Optional
 # ``_write_file_atomic``. Mirrors install.py's V47-B contract for the
 # orchestrator-self path; the helpers live in ``vco_lib.symlink_handler``
 # so both paths share the SSOT.
+from vco_lib import remedy_shell
+from vco_lib.service_probe_http import open_url
 from vco_lib.symlink_handler import compute_vco_new_path, is_symlink_blocking
 # v0.2.85 PLAN-v0285 D6/D11: the shared separator-normalization helper, imported
 # at module level so `_bundle_op_kind` (a module-level function) can use it. The
@@ -556,7 +557,7 @@ def detect_kg_schema_drift(weaviate_url: str, kg_collection: str) -> tuple[bool,
             f"{weaviate_url.rstrip('/')}/v1/schema/{kg_collection}",
             headers={"Accept": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with open_url(req, timeout=5) as resp:
             if resp.status != 200:
                 return (False, [])
             schema = json.loads(resp.read().decode("utf-8"))
@@ -1310,7 +1311,7 @@ def _copy_collection_with_vectors(
         raise ValueError(
             f"destination {dst!r} is single-vector; named-vector copy "
             f"impossible — re-embed from source (.md) instead "
-            f"(run bootstrap-collections --name {dst!r} then "
+            f"(run bootstrap-collections --name {remedy_shell.quoted(dst)} then "
             f".claude/scripts/kg-sync --all)"
         )
     client = _connect_v4_client(weaviate_url=weaviate_url)
@@ -2493,7 +2494,7 @@ def bootstrap_collections(
     Args:
         project_name: Raw project name (sanitization applied internally).
         weaviate_url: Override; defaults to WEAVIATE_URL env or
-            http://localhost:8081.
+            http://127.0.0.1:8081.
         dry_run: Plan only — no Weaviate mutations.
         kg_only: Skip the per-project Development collection (used by
             tests and minimal-bootstrap scenarios). The shared KG is
@@ -2868,8 +2869,8 @@ def _write_bootstrap_deferral(
         "",
         "# 2. Re-run bootstrap (idempotent).",
         f"python -m vco_lib.project_init bootstrap-collections "
-        f"--name {project_name!r} --weaviate-url {weaviate_url!r} "
-        f"--project-folder {str(project_folder)!r}",
+        f"--name {remedy_shell.quoted(project_name)} --weaviate-url {remedy_shell.quoted(weaviate_url)} "
+        f"--project-folder {remedy_shell.quoted(project_folder)}",
     ]
     if kg_only:
         cmd_lines[-1] += " --kg-only"
@@ -3181,7 +3182,7 @@ def _read_manifest(folder: Path) -> dict:
         # schema_version stays 2, matching the `dismissals` precedent.
         if not isinstance(data.get("packs"), dict):
             data["packs"] = {}
-        return data
+        return _manifest_paths.posix_manifest_keys(data)
     except Exception:
         # Corrupt manifest — treat as missing to avoid blocking the install.
         return dict(empty)
@@ -3244,6 +3245,10 @@ class _BundleFileOp:
     transform: Optional[Callable[[bytes], bytes]] = None
     always_overwrite: bool = False
     regenerated_data: bool = False
+
+    def __post_init__(self) -> None:
+        # One spelling on every OS: these are manifest keys (`posix_manifest_keys`).
+        self.dest_rel, self.source_rel = to_posix_rel(self.dest_rel), to_posix_rel(self.source_rel)
 
 
 def _enumerate_bundle_files(
@@ -4239,7 +4244,7 @@ def _emit_orphan_preserved_deferral(
         f"#\n"
         f"# (1) Keep them as-is — they're yours now (most common choice):\n"
         f"python -m vco_lib.project_init dismiss-deferral "
-        f"--folder {str(folder)!r} "
+        f"--folder {remedy_shell.quoted(folder)} "
         f"--condition-id bundle_user_modified_deletion_preserved\n"
         f"#\n"
         f"# (2) Delete them if you no longer need them:\n"
@@ -4884,7 +4889,7 @@ def _emit_template_review_pending_deferral(
         f"# they always reflect VCO's current shipping shape.\n"
         f"# To silence this nudge without changing anything:\n"
         f"python -m vco_lib.project_init dismiss-deferral "
-        f"--folder {str(folder)!r} "
+        f"--folder {remedy_shell.quoted(folder)} "
         f"--condition-id template_review_pending"
     )
     entry = DeferralEntry(
@@ -5280,7 +5285,7 @@ def _emit_legacy_vscode_mcp_env_deferral(
         f"  && mv {settings_path_str!r}.tmp {settings_path_str!r}\n"
         f"# Then dismiss this deferral via the launcher GUI OR:\n"
         f"python -m vco_lib.project_init dismiss-deferral "
-        f"--folder {str(folder)!r} "
+        f"--folder {remedy_shell.quoted(folder)} "
         f"--condition-id legacy_vscode_mcp_env_keys_present"
     )
 
@@ -5420,7 +5425,7 @@ def _emit_bash_env_cleanup_deferral(
             f"# Inspect / fix the JSON, then re-run the bundle update:\n"
             f"cat {folder}/{settings_rel} | python -m json.tool\n"
             f"python -m vco_lib.project_init install-bundle "
-            f"--folder {str(folder)!r} --update --json"
+            f"--folder {remedy_shell.quoted(folder)} --update --json"
         )
     elif action == "write-failed":
         detected = (
@@ -5435,7 +5440,7 @@ def _emit_bash_env_cleanup_deferral(
             f"Set-ItemProperty <path> IsReadOnly $false   (PowerShell)\n"
             f"chmod u+w {folder}/{settings_rel}\n"
             f"python -m vco_lib.project_init install-bundle "
-            f"--folder {str(folder)!r} --update --json"
+            f"--folder {remedy_shell.quoted(folder)} --update --json"
         )
     elif action == "edit-refused":
         detected = (
@@ -5447,7 +5452,7 @@ def _emit_bash_env_cleanup_deferral(
             f"#   {folder}/{settings_rel}\n"
             f"# by hand, then re-run the bundle update:\n"
             f"python -m vco_lib.project_init install-bundle "
-            f"--folder {str(folder)!r} --update --json"
+            f"--folder {remedy_shell.quoted(folder)} --update --json"
         )
     else:
         detected = (
@@ -5462,7 +5467,7 @@ def _emit_bash_env_cleanup_deferral(
             f".get('env', {{}}).get('BASH_ENV'))\"\n"
             f"# Then re-run after resolving:\n"
             f"python -m vco_lib.project_init install-bundle "
-            f"--folder {str(folder)!r} --update --json"
+            f"--folder {remedy_shell.quoted(folder)} --update --json"
         )
 
     entry = DeferralEntry(
@@ -6907,6 +6912,8 @@ def _legacy_kg_drop_revalidated(
     # F-2 self veto FIRST: it is readable even when launcher.db is not, and it
     # can only ever REFUSE — never widen the blast radius.
     if project_folder:
+        if not Path(project_folder).is_dir():
+            return False  # its settings pins cannot be read
         try:
             veto = _self_veto_tokens("", Path(project_folder))
             decomp_self = _strip_known_suffix(class_name, _KG_FAMILY_SUFFIXES_ALL)
@@ -6963,6 +6970,8 @@ def _legacy_codegraph_drop_revalidated(
     prefix, _sfx = decomp
     # F-2 self veto FIRST (readable without launcher.db; can only refuse).
     if project_folder:
+        if not Path(project_folder).is_dir():
+            return False  # its settings pins cannot be read
         try:
             if _keep_token_hit(
                 class_name, prefix, _self_veto_tokens("", Path(project_folder)),
@@ -6976,27 +6985,6 @@ def _legacy_codegraph_drop_revalidated(
     if not _normalise_prefix_for_match(prefix):
         return False
     return not _keep_token_hit(class_name, prefix, keep_set)
-
-
-def _embeddable_project_folder(project_folder: Optional[Path]) -> str:
-    """The folder as a string SAFE to interpolate into a ``python -c "…"`` line.
-
-    The emitted drop commands live inside a shell DOUBLE-quoted ``python -c``
-    payload whose Python string literals are SINGLE-quoted. A path containing
-    either quote character would break one of those two layers and hand the
-    user a command that does not run (or, worse, runs differently than it
-    reads). Such a path yields ``""`` instead, which the guard reads as "no
-    folder" and falls back to its launcher.db-only check — a degradation in the
-    conservative direction (the guard only ever gets LESS permissive from the
-    settings veto, so losing it cannot authorise a drop that would otherwise be
-    refused).
-    """
-    if project_folder is None:
-        return ""
-    raw = str(project_folder)
-    if '"' in raw or "'" in raw:
-        return ""
-    return raw
 
 
 def _format_legacy_kg_detected(candidates: list[dict]) -> str:
@@ -7036,10 +7024,10 @@ def _bootstrap_collections_cmd(
     """
     cmd = (
         "python -m vco_lib.project_init bootstrap-collections "
-        f"--name {project_name!r}"
+        f"--name {remedy_shell.quoted(project_name)}"
     )
     if project_folder is not None:
-        cmd += f" --project-folder {str(project_folder)!r}"
+        cmd += f" --project-folder {remedy_shell.quoted(project_folder)}"
     return cmd
 
 
@@ -7143,16 +7131,14 @@ def _format_legacy_kg_command(
         # v0.2.92 F-2: the folder is interpolated so the RUN-TIME guard also
         # re-reads this project's own `.claude/settings.json` env pins, not
         # just launcher.db. `''` (no folder known) keeps the DB-only behaviour.
-        _pf = _embeddable_project_folder(project_folder)
+        _pf = remedy_shell.python_literal_folder(project_folder)
         lines.append(
             "python -c \"from vco_lib.project_init import _delete_class, "
-            "_legacy_kg_drop_revalidated; "
+            "_legacy_kg_drop_revalidated; from vco_lib.remedy_shell import drop_refusal; "
             f"n={old!r}; f={_pf!r}; "
             f"(_delete_class(n, weaviate_url={weaviate_url!r}) "
             "or print('dropped ' + n)) if _legacy_kg_drop_revalidated(n, f) "
-            "else print('REFUSED (live KG binding of a project, or a "
-            "settings.json pin of this project, or launcher.db unreadable): ' "
-            "+ n)\""
+            "else print('REFUSED ' + drop_refusal(n, f))\""
         )
         lines.append("")
     lines.append(
@@ -7207,17 +7193,15 @@ def _format_legacy_codegraph_command(
         lines.append(
             f"# Drop {old}  ({c.get('object_count', '?')} objects)"
         )
-        _pf = _embeddable_project_folder(project_folder)
+        _pf = remedy_shell.python_literal_folder(project_folder)
         lines.append(
             "python -c \"from vco_lib.project_init import _delete_class, "
-            "_legacy_codegraph_drop_revalidated; "
+            "_legacy_codegraph_drop_revalidated; from vco_lib.remedy_shell import drop_refusal; "
             f"n={old!r}; f={_pf!r}; "
             f"(_delete_class(n, weaviate_url={weaviate_url!r}) "
             "or print('dropped ' + n)) if "
             "_legacy_codegraph_drop_revalidated(n, f) "
-            "else print('REFUSED (live code-graph binding of a project, or a "
-            "settings.json pin of this project, or launcher.db unreadable): ' "
-            "+ n)\""
+            "else print('REFUSED ' + drop_refusal(n, f))\""
         )
         lines.append("")
     lines.append(
@@ -8360,7 +8344,7 @@ def _emit_safe_add_skipped_env_merge_deferral(
         f"#\n"
         f"# Then dismiss this deferral:\n"
         f"python -m vco_lib.project_init dismiss-deferral "
-        f"--folder {str(folder)!r} "
+        f"--folder {remedy_shell.quoted(folder)} "
         f"--condition-id safe_add_skipped_env_merge"
     )
 
@@ -8457,7 +8441,7 @@ def _emit_user_secret_values_retained_deferral(folder: Path) -> None:
             "# the bundle update (or any launcher action on this project) to refresh.\n"
             "# If this project's git has a push remote and a value was committed or\n"
             "# pushed, rotate the affected key now to be safe. To dismiss instead:\n"
-            f"python -m vco_lib.project_init dismiss-deferral --folder {str(folder)!r} "
+            f"python -m vco_lib.project_init dismiss-deferral --folder {remedy_shell.quoted(folder)} "
             "--condition-id user_secret_values_retained_in_tree"
         ),
         severity="warning",
@@ -8494,7 +8478,7 @@ def _emit_safe_add_git_exclude_deferral(
         f"# To stop excluding a path, delete its line from that file.\n"
         f"# Then dismiss this deferral:\n"
         f"python -m vco_lib.project_init dismiss-deferral "
-        f"--folder {str(folder)!r} "
+        f"--folder {remedy_shell.quoted(folder)} "
         f"--condition-id safe_add_git_exclude_updated"
     )
 
@@ -12729,7 +12713,7 @@ def _bundle_update_pointer_heal() -> None:
     # Weaviate schema (existence-only; the sole Weaviate call in the heal).
     weaviate_url = _weaviate_url_default()
     try:
-        resp = urllib.request.urlopen(  # noqa: S310 (localhost only)
+        resp = open_url(  # noqa: S310 (localhost only)
             f"{weaviate_url}/v1/schema", timeout=5,
         )
         schema = json.loads(resp.read())
@@ -13805,7 +13789,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_migrate.add_argument(
         "--weaviate-url", default=None,
         help="Override Weaviate URL (default: WEAVIATE_URL env or "
-             "http://localhost:8081).",
+             "http://127.0.0.1:8081).",
     )
     p_migrate.add_argument(
         "--project-folder", default=None,
@@ -13837,7 +13821,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_bootstrap.add_argument(
         "--weaviate-url", default=None,
         help="Override Weaviate URL (default: WEAVIATE_URL env or "
-             "http://localhost:8081).",
+             "http://127.0.0.1:8081).",
     )
     p_bootstrap.add_argument(
         "--dry-run", action="store_true",
@@ -13882,7 +13866,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p_drop.add_argument(
         "--weaviate-url", default=None,
         help="Override Weaviate URL (default: WEAVIATE_URL env or "
-             "http://localhost:8081).",
+             "http://127.0.0.1:8081).",
     )
     p_drop.add_argument(
         "--json", action="store_true",
@@ -13906,7 +13890,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     p_det.add_argument("--weaviate-url", default=None,
                        help="Override Weaviate URL (default: WEAVIATE_URL env "
-                            "or http://localhost:8081).")
+                            "or http://127.0.0.1:8081).")
     p_det.add_argument("--volume-dir", default=None,
                        help="Weaviate volume dir — enables the on-disk "
                             "stranded-segment source (the big reclaim). "
@@ -14042,7 +14026,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "is excluded from enumeration AND orphan processing, and its prior "
             "manifest entries are carried forward verbatim (so a skipped kind's "
             "installed files are NEVER deleted). Used by install.py to map the "
-            "legacy --skip-materialize-claude-dir flag (→ hooks scripts "
+            "legacy --skip-materialize-claude-dir flag (-> hooks scripts "
             "settings)."
         ),
     )

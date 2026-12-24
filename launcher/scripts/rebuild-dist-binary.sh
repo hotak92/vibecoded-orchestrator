@@ -55,7 +55,9 @@ case "$(uname -s)" in
     # Intel Mac stages into `macos-x64/` so the arch-aware consumers
     # (install.py `_launcher_binary_relative_path`, restart.rs) find it.
     Darwin*)
-        if [ "$(uname -m)" = "x86_64" ]; then ARCH_DIR="macos-x64"; else ARCH_DIR="macos-arm64"; fi
+        # shellcheck source=../../scripts/lib/launcher-arch.sh
+        . "$LAUNCHER_DIR/../scripts/lib/launcher-arch.sh"
+        ARCH_DIR="$(launcher_mac_dist_subdir)"
         BIN_NAME="vct-launcher.app"; STRIP_RE="^/Users/[^/]+/" ;;
     CYGWIN*|MINGW*|MSYS*) echo "Use Windows-native PowerShell, not bash, on Windows. See launcher/dist/README.md."; exit 1 ;;
     *) echo "Unknown OS: $(uname -s)"; exit 1 ;;

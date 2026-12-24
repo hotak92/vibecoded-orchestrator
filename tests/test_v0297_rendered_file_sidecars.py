@@ -257,6 +257,8 @@ class RenderAllReapsStaleSidecarsTests(unittest.TestCase):
         self.assertTrue(sidecar.exists())
 
     def test_leave_alone_outside_a_git_work_tree(self):
+        for name in (self.root / ".git").rglob("*"):
+            name.chmod(0o700)  # Windows does not delete git's read-only objects
         shutil.rmtree(self.root / ".git")
         sidecar = self._write("CLAUDE.md.from-upstream-89a5530", PLACEHOLDER)
         (outcome,) = rrf.render_all(self.root)

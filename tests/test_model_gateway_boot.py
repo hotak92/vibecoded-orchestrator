@@ -55,7 +55,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setenv("VCT_STATE_DIR", str(state))
     monkeypatch.delenv("VCT_DISABLE_BOOT_SERVICE", raising=False)
     # Never let a real systemctl/launchctl/schtasks be found.
-    monkeypatch.setattr(bs.shutil, "which", lambda name: None)
+    monkeypatch.setattr(bs.shutil, "which", lambda name, **_kw: None)
     return home, state
 
 
@@ -100,7 +100,7 @@ def _fake_tools(monkeypatch) -> list:
     Windows task — that acceptance is an integration gap, named as one.
     """
     calls: list[list[str]] = []  # noqa: F841 — returned below
-    monkeypatch.setattr(bs.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(bs.shutil, "which", lambda name, **_kw: f"/usr/bin/{name}")
 
     class _Done:
         returncode = 0
@@ -125,6 +125,7 @@ def test_fresh_linux_writes_a_systemd_user_unit_and_enables_it(
 ):
     home, state = sandbox
     calls = _fake_tools(monkeypatch)
+    monkeypatch.setenv("USER", "u")  # Windows has USERNAME
     spec = bs.model_gateway_spec(os_key="Linux", exec_argv=["/opt/vco/bin/gw"])
     assert bs.register(
         spec, templates_root=REPO_ROOT, system="Linux", home=home,
@@ -220,7 +221,7 @@ def test_fresh_windows_writes_and_imports_an_importable_task_xml(
     assert root.find(".//t:UserId", ns).text == "S-1-5-21-111-222-333-1001"
     assert root.find(".//t:Command", ns).text == "cmd.exe"
     arguments = root.find(".//t:Arguments", ns).text
-    assert f"set VCT_STATE_DIR={str(state)}" in arguments
+    assert f"set VCT_STATE_DIR={state.as_posix()}" in arguments
     assert "vct-model-gateway.exe" in arguments and "serve" in arguments
     assert ">>" in arguments and "2>&1" in arguments
 
@@ -748,8 +749,9 @@ def test_boot_status_prints_not_installed_and_exits_2(sandbox):
     assert code == 2
 
 
-def test_boot_status_prints_disabled_and_exits_1(sandbox):
+def test_boot_status_prints_disabled_and_exits_1(sandbox, monkeypatch):
     home, _ = sandbox
+    monkeypatch.setattr(bs.platform, "system", lambda: "Linux")
     spec = bs.model_gateway_spec(os_key="Linux", exec_argv=["/gw"])
     bs.register(spec, templates_root=REPO_ROOT, system="Linux", home=home)
     out = io.StringIO()
@@ -826,7 +828,8 @@ def test_the_cli_holds_no_second_copy_of_the_registration_logic():
     )
     for forbidden in ("systemctl", "launchctl", "schtasks", "LaunchAgents",
                       ".service", ".plist"):
-        assert forbidden not in code, (
+        # Whole words: `vco_lib.service_probe_http` is a module, no unit file.
+        assert re.search(re.escape(forbidden) + r"(?!\w)", code) is None, (
             f"{forbidden!r} in model_router/__main__.py — boot logic belongs "
             "in vco_lib/boot_service.py"
         )

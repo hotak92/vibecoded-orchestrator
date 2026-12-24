@@ -122,7 +122,7 @@ log_recovered() { LOG_RECOVERY="${LOG_RECOVERY}$1|$(service_of "$1")|$2|$3"$'\n'
 # podman/docker + compose-form detection inline (as did two sibling hooks,
 # install.py and the launcher), and the four copies had drifted in their
 # compose preference order. Class A of the A>B>C rule: one Python
-# implementation, called via a ~50 ms subprocess on this session-start path.
+# implementation; `--shared` lets the three session-start hooks share one answer.
 # Loud-fail: if the resolver cannot run at all (no interpreter, broken
 # install), say so on stderr and skip — never fall back to an inline copy.
 # shellcheck source=_lib/find-python.sh disable=SC1091
@@ -139,7 +139,7 @@ if [ -z "$RUN_PY" ] || [ ! -x "$RUN_PY" ]; then
     exit 0
 fi
 __vco_rt_err="${TMPDIR:-${XDG_RUNTIME_DIR:-/tmp}}/vco-containers-resolve.$$"
-__vco_rt_out="$("$RUN_PY" -m vco_lib.containers resolve --shell 2>"$__vco_rt_err")" ; __vco_rt_rc=$?
+__vco_rt_out="$("$RUN_PY" -m vco_lib.containers resolve --shell --shared 2>"$__vco_rt_err")" ; __vco_rt_rc=$?
 case "$__vco_rt_rc" in
     0|3|4) eval "$__vco_rt_out" ;;
     *)
@@ -300,16 +300,16 @@ probe_port() {
     local kind="$1" port="$2" endpoint="${3:-}"
     case "$kind" in
         http)
-            curl -sf --max-time 3 -o /dev/null "http://localhost:${port}${endpoint}" 2>/dev/null
+            curl -sf --noproxy '*' --max-time 3 -o /dev/null "http://127.0.0.1:${port}${endpoint}" 2>/dev/null
             ;;
         httpkey)
             [ -n "$LM_KEY_FILE" ] || return 1
-            curl -sf --max-time 3 -o /dev/null \
+            curl -sf --noproxy '*' --max-time 3 -o /dev/null \
                 -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$LM_KEY_FILE")") \
-                "http://localhost:${port}${endpoint}" 2>/dev/null
+                "http://127.0.0.1:${port}${endpoint}" 2>/dev/null
             ;;
         tcp)
-            ( exec 3<>/dev/tcp/localhost/${port} ) 2>/dev/null
+            ( exec 3<>/dev/tcp/127.0.0.1/${port} ) 2>/dev/null
             ;;
         *) return 1 ;;
     esac
@@ -321,19 +321,13 @@ container_running() {
         | grep -qx "$name"
 }
 
-# Podman-only: tells real "running" from zombie state-DB entries by
-# checking whether the registered PID is alive in /proc. Docker doesn't
-# have this failure mode (centralised daemon keeps its state honest)
-# AND on Docker Desktop / Windows the container PID lives inside a VM
-# we can't /proc-check from the host, so always assume alive there.
+# Tells real "running" from a zombie state-DB entry. The rule (only where the
+# engine runs on this very host) has ONE home, shared with ensure-containers.
+# shellcheck source=_lib/container-pid.sh disable=SC1091
+. "$SCRIPT_DIR/_lib/container-pid.sh"
 container_pid_alive() {
-    local name="$1"
-    if [ "$RUNTIME" != "podman" ]; then
-        return 0
-    fi
-    local pid
-    pid=$("$RUNTIME" inspect "$name" --format '{{.State.Pid}}' 2>/dev/null)
-    [ -n "$pid" ] && [ "$pid" != "0" ] && [ -d "/proc/$pid" ]
+    vco_container_pid_alive "$RUNTIME" \
+        "$("$RUNTIME" inspect "$1" --format '{{.State.Pid}}' 2>/dev/null)" "$1"
 }
 
 zombies=()

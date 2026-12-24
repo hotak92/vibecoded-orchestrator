@@ -47,7 +47,7 @@ GENERATOR = SCRIPTS / "generate-kg-summary.py"
 NODE_TEXT = (
     "---\ntitle: Some Node\ntype: concept\ntags: [x]\n"
     "created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n"
-    "status: active\n---\n\nBody text of the node.\n"
+    "status: active\n---\n\n" + "Body text of the node. " * 30 + "\n"
 )
 
 REFUSAL = "I cannot summarize this content."
@@ -123,8 +123,7 @@ def node_file(tmp_path: Path) -> Path:
 def _pin_probes(monkeypatch: pytest.MonkeyPatch, mod, *, cli=False,
                 ollama=False) -> None:
     monkeypatch.setattr(mod, "cli_available", lambda: cli)
-    monkeypatch.setattr(mod, "zai_available", lambda: False)
-    monkeypatch.setattr(mod, "qwen_available", lambda: False)
+    monkeypatch.setattr(mod, "_vendor_available", lambda _v: False)
     monkeypatch.setattr(mod, "ollama_available", lambda: ollama)
     monkeypatch.setattr(mod, "openai_available", lambda: False)
     monkeypatch.setattr(mod, "api_available", lambda: False)

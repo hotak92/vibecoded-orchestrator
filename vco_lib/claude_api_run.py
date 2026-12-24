@@ -188,14 +188,6 @@ def _on_windows() -> bool:
     return os.name == "nt"
 
 
-def _is_wsl_launcher(path: str) -> bool:
-    """Whether *path* is Windows' WSL ``bash.exe`` (in ``System32`` or the
-    ``WindowsApps`` alias dir), which is NOT the Git Bash Claude Code runs
-    hooks through (R28 LOW)."""
-    low = str(path).replace("/", "\\").lower()
-    return "\\windows\\system32\\" in low or "\\windowsapps\\" in low
-
-
 #: Characters cmd.exe treats as syntax outside quotes; ``subprocess``'s
 #: ``list2cmdline`` quotes only arguments with spaces or tabs, so one of
 #: these in a path (a temp dir under a user name with ``&``) would split
@@ -262,23 +254,12 @@ def windows_hook_shell_is_bash(env: Mapping[str, str]) -> bool:
     Git Bash is absent it is a parse error, i.e. a NON-blocking hook failure
     and no guard at all — so ``review`` refuses to start instead.
 
-    Git Bash counts as present when ``CLAUDE_CODE_GIT_BASH_PATH`` names an
-    existing file, ``bash`` is on PATH, or ``git`` is on PATH with Git for
-    Windows' ``bin\\bash.exe`` beside it (UNVERIFIED on a Windows machine:
-    the detection follows Claude Code's documented setup).
+    The lookup is ``vco_lib.windows_bash.find_bash``, which follows Claude
+    Code's documented setup and never accepts the WSL launcher.
     """
-    pinned = (env.get("CLAUDE_CODE_GIT_BASH_PATH") or "").strip()
-    if pinned and Path(pinned).is_file():
-        return True
-    path = env.get("PATH")
-    bash = shutil.which("bash", path=path)
-    if bash and not _is_wsl_launcher(bash):
-        return True
-    git = shutil.which("git", path=path)
-    if git:
-        root = Path(git).resolve().parent.parent
-        return (root / "bin" / "bash.exe").is_file()
-    return False
+    from vco_lib.windows_bash import find_bash
+
+    return find_bash(env, windows=True) is not None
 
 
 def review_settings(python: Optional[str] = None) -> str:

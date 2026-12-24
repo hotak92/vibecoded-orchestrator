@@ -61,6 +61,14 @@
 
 set -euo pipefail
 
+# Windows (Git Bash): a real Python and jq without CR (the file says why).
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)
+        # shellcheck source=vct_windows_tools.sh disable=SC1091
+        . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/vct_windows_tools.sh"
+        ;;
+esac
+
 # The one hook JSON escaper, at the same relative location in the source and
 # installed layouts. A broken/missing helper skips only the optional metric.
 _ACCESS_JSON_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../hooks/_lib/json-escape.sh"
@@ -279,7 +287,7 @@ do_request() {
     # Returns non-zero only when curl itself fails (conn refused, DNS,
     # timeout) — the caller maps that to the fail-open path.
     local token="$1"
-    curl --silent --show-error --max-time 5 \
+    curl --silent --show-error --noproxy '*' --max-time 5 \
         --output "$tmpfile" --write-out "%{http_code}" \
         --header "Authorization: Bearer $token" \
         "$url" 2>/dev/null

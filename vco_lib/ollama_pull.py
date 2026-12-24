@@ -11,4 +11,7 @@ from vco_lib.local_models_ops import *  # noqa: F403
 from vco_lib.local_models_ops import main as _main
 
 if __name__ == "__main__":
+    from vco_lib.console_text import harden_stdio
+
+    harden_stdio()
     raise SystemExit(_main())

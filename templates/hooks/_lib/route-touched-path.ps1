@@ -54,9 +54,16 @@ function Add-VcoRouteNudge([string]$msg) {
 # not exist on PowerShell 5.1-only machines. $PsExe resolves the fallback
 # and Start-VcoDetachedPwsh is the ONE guarded spawn home.
 $_VcoRouteLibDir = $PSScriptRoot
-foreach ($_vcoLib in @("resolve-powershell.ps1", "resolve-vco-venv.ps1", "code-extensions.ps1")) {
+foreach ($_vcoLib in @("resolve-powershell.ps1", "resolve-vco-venv.ps1", "code-extensions.ps1", "tool-bash.ps1")) {
     $_vcoLibPath = Join-Path $_VcoRouteLibDir $_vcoLib
     if (Test-Path $_vcoLibPath) { . $_vcoLibPath }
+}
+
+# The bash for a project that has only the .sh wrappers, quoted for a
+# single-quoted literal; "" when there is none. Never WSL's (tool-bash.ps1).
+function Get-VcoRouteBash {
+    if (-not (Get-Command Get-VcoToolBash -ErrorAction SilentlyContinue)) { return "" }
+    return ((Get-VcoToolBash) -replace "'", "''")
 }
 $script:VcoRoutePsExe = if ($script:PsExe) { $script:PsExe } else { "pwsh" }
 
@@ -619,9 +626,9 @@ function Invoke-VcoRouteTouchedPath {
             $ps1Esc = $kgSyncPs1 -replace "'", "''"
             $psEscape = $PsExe -replace "'", "''"
             $syncExpr = "& '$psEscape' -NoProfile -File '$ps1Esc' '$relEsc' *> `$null"
-        } elseif ((Test-Path $kgSyncSh) -and (Get-Command bash -ErrorAction SilentlyContinue)) {
+        } elseif ((Test-Path $kgSyncSh) -and ($routeBash = Get-VcoRouteBash)) {
             $shEsc = $kgSyncSh -replace "'", "''"
-            $syncExpr = "& bash '$shEsc' '$relEsc' *> `$null"
+            $syncExpr = "& '$routeBash' '$shEsc' '$relEsc' *> `$null"
         }
         if ($syncExpr) {
             $kgCmd = Build-GatedSyncCommand -Project $VctProjectId -Collection $Env:KG_COLLECTION -SyncExpr $syncExpr
@@ -671,9 +678,9 @@ function Invoke-VcoRouteTouchedPath {
                 $psEscape = $PsExe -replace "'", "''"
                 $dupEsc = $dupPs1 -replace "'", "''"
                 $dupExpr = "& '$psEscape' -NoProfile -File '$dupEsc' '--threshold' '0.95' 2>&1"
-            } elseif ((Test-Path $dupSh) -and (Get-Command bash -ErrorAction SilentlyContinue)) {
+            } elseif ((Test-Path $dupSh) -and ($routeBash = Get-VcoRouteBash)) {
                 $shEsc = $dupSh -replace "'", "''"
-                $dupExpr = "& bash '$shEsc' '--threshold' '0.95' 2>&1"
+                $dupExpr = "& '$routeBash' '$shEsc' '--threshold' '0.95' 2>&1"
             }
             if ($dupExpr) {
                 $stateDir = Split-Path $dupReport -Parent
@@ -685,6 +692,9 @@ function Invoke-VcoRouteTouchedPath {
 Set-Location -LiteralPath '$rootEsc' -ErrorAction SilentlyContinue
 . '$nobomEsc'
 try {
+    # Windows: this process has a console of its own, which reads the scan's
+    # UTF-8 in the OEM code page. No mark below matched, so no report was written.
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(`$false)
     # ❌ kept too — the scan's failure line is what the ⚠️ "See the error
     # above." verdict points at (parity with the bash sibling's filter).
     #
@@ -751,9 +761,9 @@ try {
             $ps1Esc = $kgSyncPs1 -replace "'", "''"
             $psEscape = $PsExe -replace "'", "''"
             $syncExpr = "& '$psEscape' -NoProfile -File '$ps1Esc' '$relEsc' *> `$null"
-        } elseif ((Test-Path $kgSyncSh) -and (Get-Command bash -ErrorAction SilentlyContinue)) {
+        } elseif ((Test-Path $kgSyncSh) -and ($routeBash = Get-VcoRouteBash)) {
             $shEsc = $kgSyncSh -replace "'", "''"
-            $syncExpr = "& bash '$shEsc' '$relEsc' *> `$null"
+            $syncExpr = "& '$routeBash' '$shEsc' '$relEsc' *> `$null"
         }
         if ($syncExpr) {
             $docsCmd = Build-GatedSyncCommand -Project $VctProjectId -Collection $Env:DEVELOPMENT_COLLECTION -SyncExpr $syncExpr

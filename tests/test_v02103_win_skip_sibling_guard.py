@@ -156,7 +156,24 @@ SAME_TEST_PS1 = "this test's [ps1] param"
 #: expectation cannot be built there) and two symlink probes (a dangling leaf reached through a
 #: trailing slash; a literal directory name) that need unprivileged symlinks. The Windows halves
 #: of the same rule are pinned natively by the Rust tests of ``install_root.rs``.
-NON_CONVENTION_BASELINE = 213
+#: 213 -> 216 (v0.2.113, Intel Macs): three markers on tests that run the
+#: macOS-only shell (start-launcher.command, post-install-launcher.sh's macOS
+#: leg, scripts/lib/launcher-arch.sh, install.sh's Podman hint) against
+#: ``#!/bin/bash`` shims on PATH — nothing on Windows runs that code, so there
+#: is no .ps1 sibling (tests/test_v02113_intel_mac_launcher_pick.py,
+#: tests/test_v02113_intel_mac_podman.py, tests/test_macos_arm64_no_experimental_refs.py).
+#: The Windows side of the package-manager rule is checked in first-install.bat
+#: by test_first_install_bat_applies_the_same_lockfile_rule, which runs there.
+#: 216 -> 217 (v0.2.113): tests/test_v02113_update_autostash.py's test of
+#: executable bits and symlinks coming back from the git stash; POSIX file
+#: modes have no Windows counterpart and no .ps1 sibling.
+#: 217 -> 218 (v0.2.113): tests/test_remedy_shell_portability.py's ``on_posix`` fixture renders
+#: commands with POSIX paths, which pathlib cannot spell on a Windows host; the ``on_windows``
+#: half of the same emitters runs there.
+#: 218 -> 219 (v0.2.113): tests/test_unit_reconcile.py covers systemd user
+#: units, which exist on Linux only: the pass returns at once elsewhere, and a
+#: unit file's ExecStart with a Windows path parses as another command.
+NON_CONVENTION_BASELINE = 219
 
 
 # -- which conditions skip on Windows --------------------------------------

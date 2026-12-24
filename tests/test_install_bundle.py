@@ -187,39 +187,39 @@ class InstallBundleFreshTests(unittest.TestCase):
         ext = "ps1" if is_windows else "sh"
         # Hook present (not _lib) goes through "create"
         self.assertIn(
-            str(Path(".claude") / "hooks" / f"foo.{ext}"),
+            (Path(".claude") / "hooks" / f"foo.{ext}").as_posix(),
             result["actions"]["create"],
         )
         # _lib goes through "always-overwrite"
         self.assertIn(
-            str(Path(".claude") / "hooks" / "_lib" / f"find-python.{ext}"),
+            (Path(".claude") / "hooks" / "_lib" / f"find-python.{ext}").as_posix(),
             result["actions"]["always-overwrite"],
         )
         # Scripts are extension-agnostic.
         self.assertIn(
-            str(Path(".claude") / "scripts" / "kg-search"),
+            (Path(".claude") / "scripts" / "kg-search").as_posix(),
             result["actions"]["create"],
         )
         self.assertIn(
-            str(Path(".claude") / "scripts" / "notify.py"),
+            (Path(".claude") / "scripts" / "notify.py").as_posix(),
             result["actions"]["create"],
         )
         self.assertIn(
-            str(Path(".claude") / "scripts" / "claude_token_counter.py"),
+            (Path(".claude") / "scripts" / "claude_token_counter.py").as_posix(),
             result["actions"]["create"],
         )
         # Agents.
         self.assertIn(
-            str(Path(".claude") / "agents" / "example-agent.md"),
+            (Path(".claude") / "agents" / "example-agent.md").as_posix(),
             result["actions"]["create"],
         )
         # Skills (recursive — note the relative path includes the skill dirname).
         self.assertIn(
-            str(Path(".claude") / "skills" / "architect" / "SKILL.md"),
+            (Path(".claude") / "skills" / "architect" / "SKILL.md").as_posix(),
             result["actions"]["create"],
         )
         self.assertIn(
-            str(Path(".claude") / "skills" / "architect" / "extra.txt"),
+            (Path(".claude") / "skills" / "architect" / "extra.txt").as_posix(),
             result["actions"]["create"],
         )
         # v0.2.100 (owner Q3, WP-15): compose files no longer ship into a
@@ -296,7 +296,7 @@ class InstallBundleFreshTests(unittest.TestCase):
             update_mode=False,
         )
         self.assertIn(
-            str(Path(".claude") / "hooks" / f"foo.{ext}"),
+            (Path(".claude") / "hooks" / f"foo.{ext}").as_posix(),
             result["actions"]["skip-existing"],
         )
         # User content preserved.
@@ -340,7 +340,7 @@ class InstallBundleFreshTests(unittest.TestCase):
         )
         # Body lists the skipped file's relative path.
         body = deferred.read_text(encoding="utf-8")
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
         self.assertIn(rel, body,
                       f"deferral body must list the skipped file ({rel}):\n{body}")
 
@@ -481,7 +481,7 @@ class ModuleGatewayAgentDeliveryTests(unittest.TestCase):
         os.environ["VCT_LAUNCHER_DB_PATH"] = str(db)
 
     def _dest(self, name: str) -> str:
-        return str(Path(".claude") / "agents" / name)
+        return (Path(".claude") / "agents" / name).as_posix()
 
     def test_module_active_delivers_all_definitions_byte_identical(self):
         self._fixture_db(enabled=1, register=True)
@@ -512,7 +512,7 @@ class ModuleGatewayAgentDeliveryTests(unittest.TestCase):
             self.assertFalse((self.proj / ".claude" / "agents" / name).exists())
         # The free bucket is untouched by the gate either way.
         self.assertIn(
-            str(Path(".claude") / "agents" / "example-agent.md"),
+            (Path(".claude") / "agents" / "example-agent.md").as_posix(),
             result["actions"]["create"],
         )
 
@@ -596,7 +596,7 @@ class InstallBundleUpdateModeTests(unittest.TestCase):
         is_windows = platform.system() == "Windows"
         ext = "ps1" if is_windows else "sh"
         self.assertIn(
-            str(Path(".claude") / "hooks" / f"foo.{ext}"),
+            (Path(".claude") / "hooks" / f"foo.{ext}").as_posix(),
             result["actions"]["overwrite"],
         )
         new_content = "#!/bin/sh\necho v2\n" if not is_windows else "#!/bin/sh\necho v2\n"
@@ -619,7 +619,7 @@ class InstallBundleUpdateModeTests(unittest.TestCase):
         )
         is_windows = platform.system() == "Windows"
         ext = "ps1" if is_windows else "sh"
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
         self.assertIn(rel, result["actions"]["adopt"])
         self.assertNotIn(rel, result["actions"]["preserve"])
         # Shipped bytes now on disk (the divergent stale file was refreshed).
@@ -645,7 +645,7 @@ class InstallBundleUpdateModeTests(unittest.TestCase):
         ext = "ps1" if is_windows else "sh"
         # With --force, preserve becomes overwrite.
         self.assertIn(
-            str(Path(".claude") / "hooks" / f"foo.{ext}"),
+            (Path(".claude") / "hooks" / f"foo.{ext}").as_posix(),
             result["actions"]["overwrite"],
         )
         self.assertEqual(self._foo_path().read_text(encoding="utf-8"), "#!/bin/sh\necho v3\n")
@@ -665,7 +665,7 @@ class InstallBundleUpdateModeTests(unittest.TestCase):
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
         self.assertIn(
-            str(Path(".claude") / "hooks" / "_lib" / f"find-python.{ext}"),
+            (Path(".claude") / "hooks" / "_lib" / f"find-python.{ext}").as_posix(),
             result["actions"]["always-overwrite"],
         )
         # Content reverted to shipped version.
@@ -688,7 +688,7 @@ class InstallBundleUpdateModeTests(unittest.TestCase):
             (self.proj / ".claude" / ".vco-manifest.json").read_text(encoding="utf-8")
         )
         ext = "ps1" if platform.system() == "Windows" else "sh"
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
         self.assertIn(rel, manifest["files"])
         # Manifest hash now matches the SHIPPED bytes (adoption wrote them).
         import hashlib
@@ -720,7 +720,7 @@ class InstallBundleUpdateModeTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
-        rel = str(Path(".claude") / "hooks" / f"new_hook.{ext}")
+        rel = (Path(".claude") / "hooks" / f"new_hook.{ext}").as_posix()
         self.assertIn(rel, result["actions"]["create"],
                       f"new_hook.{ext} should be in create[]: {result['actions']}")
         # File deposited on disk with the shipped content.
@@ -749,7 +749,7 @@ class InstallBundleUpdateModeTests(unittest.TestCase):
         """
         is_windows = platform.system() == "Windows"
         ext = "ps1" if is_windows else "sh"
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
         # Snapshot the manifest's prior-shipped hash for foo.{ext}.
         manifest_before = json.loads(
             (self.proj / ".claude" / ".vco-manifest.json").read_text(encoding="utf-8")
@@ -786,7 +786,7 @@ class InstallBundleUpdateModeTests(unittest.TestCase):
         """
         is_windows = platform.system() == "Windows"
         ext = "ps1" if is_windows else "sh"
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
 
         # User edits the installed file — diverges from prior-shipped hash.
         self._foo_path().write_text("MY CUSTOM HOOK\n", encoding="utf-8")
@@ -829,7 +829,7 @@ class InstallBundleUpdateModeTests(unittest.TestCase):
         """
         is_windows = platform.system() == "Windows"
         ext = "ps1" if is_windows else "sh"
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
 
         # User-modified + orchestrator bumped.
         self._foo_path().write_text("USER VERSION\n", encoding="utf-8")
@@ -893,8 +893,8 @@ class InstallBundleUpdateModeTests(unittest.TestCase):
         # v0.2.84 D7 (P5/R2): the user-modified file classifies as `adopt` now
         # (classification is mode-independent; dry_run only blocks the FS write
         # + backup below).
-        rel_foo = str(Path(".claude") / "hooks" / f"foo.{ext}")
-        rel_new = str(Path(".claude") / "hooks" / f"dryrun_new.{ext}")
+        rel_foo = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
+        rel_new = (Path(".claude") / "hooks" / f"dryrun_new.{ext}").as_posix()
         self.assertIn(rel_foo, result["actions"]["adopt"])
         self.assertIn(rel_new, result["actions"]["create"])
         # On-disk: foo untouched.
@@ -943,8 +943,8 @@ class InstallBundleUpdateModeTests(unittest.TestCase):
         # Both files refreshed to shipped bytes.
         self.assertEqual(foo.read_text(encoding="utf-8"), "v2 foo\n")
         self.assertEqual(kg.read_text(encoding="utf-8"), "v2 kg\n")
-        rel_foo = str(Path(".claude") / "hooks" / f"foo.{ext}")
-        rel_kg = str(Path(".claude") / "scripts" / "kg-search")
+        rel_foo = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
+        rel_kg = (Path(".claude") / "scripts" / "kg-search").as_posix()
         self.assertIn(rel_foo, result["actions"]["adopt"])
         self.assertIn(rel_kg, result["actions"]["adopt"])
         # ONE per-run backup dir holds BOTH prior copies.
@@ -1544,7 +1544,7 @@ class DeferralCommandPortabilityTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
         self.assertIn(rel, result["actions"]["adopt"])
         report = DeferralReport.read(self.proj)
         self.assertFalse(report.has_condition("bundle_user_modified_preserved"))
@@ -1687,7 +1687,7 @@ class DeferralReconcileTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
-        self.assertIn(str(Path(".claude") / "hooks" / f"foo.{ext}"),
+        self.assertIn((Path(".claude") / "hooks" / f"foo.{ext}").as_posix(),
                       result["actions"]["adopt"])
         self.assertFalse(
             DR.read(self.proj).has_condition("bundle_user_modified_preserved"),
@@ -1862,7 +1862,7 @@ class ProjectLevelTemplatesTests(unittest.TestCase):
         # Result dict surfaces the new install.
         self.assertIn("templates", result)
         self.assertIn("CLAUDE.md", result["templates"]["live_created"])
-        self.assertIn(str(Path(".claude") / "CONTEXT_STATE.md"),
+        self.assertIn((Path(".claude") / "CONTEXT_STATE.md").as_posix(),
                       result["templates"]["live_created"])
         # When the live file is freshly created, no .reference.md is
         # written (the live file IS the reference at this moment).
@@ -2054,7 +2054,7 @@ class ManifestPreservedFilesTests(unittest.TestCase):
             self.proj, orchestrator_root=self.orch, update_mode=False,
         )
         m = self._manifest()
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
         self.assertIn(rel, m["preserved_files"])
         entry = m["preserved_files"][rel]
         self.assertEqual(entry["reason"], "skip-existing")
@@ -2089,7 +2089,7 @@ class ManifestPreservedFilesTests(unittest.TestCase):
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
         m = self._manifest()
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
         # NOT preserved — adopted.
         self.assertNotIn(rel, m["preserved_files"])
         # `files` hash advanced to shipped bytes.
@@ -2115,7 +2115,7 @@ class ManifestPreservedFilesTests(unittest.TestCase):
         project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=False,
         )
-        rel = str(Path(".claude") / "hooks" / f"foo.{ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{ext}").as_posix()
         self.assertIn(rel, self._manifest()["preserved_files"])
 
         # Force-resolve: file overwritten → preserved_files entry gone.

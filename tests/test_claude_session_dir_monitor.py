@@ -35,7 +35,8 @@ import asyncio
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+import re
+from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -100,8 +101,9 @@ class ResolveClaudeSessionDirTest(unittest.TestCase):
             # fake ~/.claude/projects/<correct-slug>/ directory so the
             # helper's `.exists()` check passes.
             fake_home = Path(td)
-            workspace = Path("/home/user/code/project_a")
-            expected_slug = "-home-user-code-project-a"
+            workspace = Path("/home/user/code/project_a").resolve()  # C:\\home on Windows
+            expected_slug = re.sub(r"[^A-Za-z0-9]", "-", str(workspace))
+            assert expected_slug.endswith("-home-user-code-project-a")
             (fake_home / ".claude" / "projects" / expected_slug).mkdir(
                 parents=True
             )
@@ -120,6 +122,19 @@ class ResolveClaudeSessionDirTest(unittest.TestCase):
                 "fallback slug must convert '_' to '-' (the v0.2.31 bug-fix); "
                 f"got: {result.name}",
             )
+
+    def test_a_windows_workspace_is_found_without_the_hub(self) -> None:
+        """The rule was copied here for ``/ _ .`` only: ``C:\\Users\\...`` kept
+        its colon and backslashes and named no folder (v0.2.113)."""
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+            want = fake_home / ".claude" / "projects" / "C--Users-Ann-My-Shop"
+            want.mkdir(parents=True)
+            with patch.object(srv, "_try_resolve_project_config", return_value=None), \
+                 patch.object(Path, "home", return_value=fake_home):
+                found = asyncio.run(srv._resolve_claude_session_dir(
+                    PureWindowsPath("C:\\Users\\Ann\\My Shop")))  # type: ignore[arg-type]
+            self.assertEqual(found, want)
 
     def test_resolve_returns_none_when_neither_hub_nor_local_dir_exists(self) -> None:
         """If both code paths produce a path that doesn't exist on disk
@@ -146,8 +161,8 @@ class ResolveClaudeSessionDirTest(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory() as td:
             fake_home = Path(td)
-            workspace = Path("/home/user/Some_Workspace")
-            expected_slug = "-home-user-Some-Workspace"
+            workspace = Path("/home/user/Some_Workspace").resolve()
+            expected_slug = re.sub(r"[^A-Za-z0-9]", "-", str(workspace))
             (fake_home / ".claude" / "projects" / expected_slug).mkdir(
                 parents=True
             )

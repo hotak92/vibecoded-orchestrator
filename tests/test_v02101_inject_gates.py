@@ -37,6 +37,7 @@ from pathlib import Path
 
 import pytest
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.windows_shell import native_path  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOKS_LIB = REPO_ROOT / "templates" / "hooks" / "_lib"
@@ -292,7 +293,7 @@ class TestSeenStoreParity:
         reads_f.write_text("")
         payload = tmp_path / "corpus.txt"
         payload.write_text(corpus, encoding="utf-8")
-        py = shutil.which("python3") or "python3"
+        py = Path(sys.executable).as_posix()
         script = (
             f'export PY="{py}"\n'
             f'export PROJECT_ROOT="{tmp_path}"\n'
@@ -334,7 +335,7 @@ class TestSeenStoreParity:
         py_out = filter_seen_blocks(corpus, str(inject_f), str(reads_f), str(tmp_path))
         assert "mod.fn" not in py_out
         # shell side, same inputs
-        py = shutil.which("python3") or "python3"
+        py = Path(sys.executable).as_posix()
         payload = tmp_path / "corpus2.txt"
         payload.write_text(corpus, encoding="utf-8")
         script = (
@@ -365,7 +366,7 @@ class TestSeenStoreParity:
 @pytest.mark.skipif(not _has_bash(), reason="bash required")
 class TestInjectBudgetLib:
     def _run_sh(self, snippet: str, tmp_path: Path) -> subprocess.CompletedProcess:
-        py = shutil.which("python3") or "python3"
+        py = Path(sys.executable).as_posix()
         script = (
             f'export PY="{py}"\n'
             f'export PROJECT_ROOT="{tmp_path}"\n'
@@ -379,7 +380,7 @@ class TestInjectBudgetLib:
     def test_path_matches_python(self, tmp_path: Path) -> None:
         r = self._run_sh('vco_inject_budget_path "sess1" "p1"', tmp_path)
         assert r.returncode == 0, r.stderr
-        assert r.stdout.strip() == str(
+        assert native_path(r.stdout.strip()) == str(
             tmp_path / ".claude" / "state" / "inject_budget_sess1_p1"
         )
 
@@ -430,7 +431,7 @@ class TestInjectBudgetLib:
         inject-budget is the missing lib — the cycle that put the helper
         there first broke test_v0295_missing_route_lib_is_loud)."""
         sid_lib = HOOKS_LIB / "session-id.sh"
-        py = shutil.which("python3") or "python3"
+        py = Path(sys.executable).as_posix()
         script = (
             f'export PY="{py}"\n'
             f'. "{sid_lib}"\n'
@@ -844,5 +845,5 @@ class TestSymbolRecoveryGuards:
     def test_source_file_target_uses_pub_symbols(self, tmp_path: Path) -> None:
         f = tmp_path / "mod.py"
         f.write_text("def alpha():\n    pass\n", encoding="utf-8")
-        plan = self._plan(f"cat {f}", tmp_path)
+        plan = self._plan(f"cat {f.as_posix()}", tmp_path)
         assert any(s == "alpha" for s, _ in plan.cg_symbols)

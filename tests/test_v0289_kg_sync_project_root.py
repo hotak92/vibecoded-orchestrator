@@ -281,7 +281,7 @@ class RootPrecedenceSubprocessTests(unittest.TestCase):
         p = _run_script(["--all"], _base_env(), script=copy)
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertIn("source: script location", p.stdout)
-        self.assertIn(str(proj), p.stdout)
+        self.assertIn(str(proj.resolve()), p.stdout)
 
     def test_validation_error_names_root_and_source(self) -> None:
         p = _run_script(

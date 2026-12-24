@@ -21,9 +21,9 @@ Weaviate, local models, Code-embed. Grey/red = click row for last status.
 **CLI**:
 
 ```bash
-curl -s http://localhost:8081/v1/.well-known/ready && echo " weaviate OK"
-curl -s http://localhost:11435/health >/dev/null && echo "local models OK"
-curl -s http://localhost:11440/health >/dev/null && echo "code-embed OK"
+curl -s http://127.0.0.1:8081/v1/.well-known/ready && echo " weaviate OK"
+curl -s http://127.0.0.1:11435/health >/dev/null && echo "local models OK"
+curl -s http://127.0.0.1:11440/health >/dev/null && echo "code-embed OK"
 ```
 
 Expect all three OK lines. If red:
@@ -90,7 +90,7 @@ match `/context` in the Claude session.
 **CLI**:
 
 ```bash
-curl -s http://localhost:8081/v1/schema \
+curl -s http://127.0.0.1:8081/v1/schema \
   | python -c "import sys, json; d=json.load(sys.stdin); [print(c['class']) for c in sorted(d.get('classes', []), key=lambda x: x['class'])]"
 ```
 

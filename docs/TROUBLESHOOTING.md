@@ -245,8 +245,6 @@ brew install node
 winget install OpenJS.NodeJS
 ```
 
-Then `npm install -g pnpm` (may require sudo).
-
 If a build still fails because of a wrapper that bypasses our detection, the recovery guide at [docs/INSTALL_RECOVERY.md](INSTALL_RECOVERY.md) walks Claude Code through finishing the install.
 
 ### No container runtime found
@@ -261,7 +259,7 @@ If a build still fails because of a wrapper that bypasses our detection, the rec
 
 Install step 5 starts the services with compose. `podman compose` is only a delegator: it needs `podman-compose` or `docker-compose` installed. Since v0.2.106 the installer checks this right after detecting the runtime — a fresh install stops there (before the venv) with the command for your OS, an `--update` warns, and `install.py --bootstrap` lists the blocking `compose_provider` prereq (`vco doctor` too).
 
-- **macOS**: `brew install podman-compose` (Docker Desktop ships `docker compose`).
+- **macOS**: `brew install podman-compose` (Docker Desktop ships `docker compose`). Not on an Intel Mac: see [macos-install.md](macos-install.md#intel-macs).
 - **Linux**: your distribution's `podman-compose` package (`sudo apt-get install -y podman-compose`, `sudo dnf install -y podman-compose`, …); for Docker, `docker-compose-plugin`.
 - **Windows**: `winget install --id Docker.DockerCompose` (podman compose delegates to it); Docker Desktop ships compose.
 
@@ -361,7 +359,7 @@ Workaround:
 1. From the install root, locate both binaries: `find . -name 'vct-launcher*' -o -name 'vct-hub*'` (expect 2-4 hits).
 2. The canonical paths are `launcher/dist/<os>-<arch>/vct-launcher{,.exe}` and `launcher/dist/<os>-<arch>/vct-hub{,.exe}` (both binaries live in the same folder). Any binaries at non-canonical paths are stale.
 3. Delete the stale copies (NOT the canonical ones).
-4. Quit + relaunch the launcher. The next boot picks up the canonical binary; if it doesn't, run `python install.py --update --force` to re-stamp the launcher's recorded binary path back to the canonical one.
+4. Quit + relaunch the launcher. If the shortcut still opens the old binary, run `python install.py --desktop-icon-only` from the install root: it writes the desktop and application-menu entries again, pointing at the canonical binary.
 
 This is rare — most installs stay on the canonical paths. It happens when an earlier version's installer placed binaries in `~/bin/`, `~/.local/bin/`, or `/usr/local/bin/` and a manual upgrade left the symlinks behind.
 
@@ -502,7 +500,7 @@ See what the server can serve, and why a model does not answer:
 
 ```bash
 LM_KEY_FILE="$(python -m vco_lib.local_model_server.api_key path)"
-curl -s -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$LM_KEY_FILE")") http://localhost:11435/v1/models
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$LM_KEY_FILE")") http://127.0.0.1:11435/v1/models
 # Every model it serves; one without a readable file has no "context_length".
 python -m vco_lib.local_models_ops ollama-health    # one real embed probe: names the cause (missing file, unloadable, busy, ...)
 ```
@@ -510,7 +508,7 @@ python -m vco_lib.local_models_ops ollama-health    # one real embed probe: name
 PowerShell sends the header over stdin too, so the key is neither printed nor placed in argv:
 
 ```powershell
-"Authorization: Bearer $((Get-Content -Raw (python -m vco_lib.local_model_server.api_key path)).Trim())" | curl.exe -s -H @- http://localhost:11435/v1/models
+"Authorization: Bearer $((Get-Content -Raw (python -m vco_lib.local_model_server.api_key path)).Trim())" | curl.exe -s -H @- http://127.0.0.1:11435/v1/models
 ```
 
 If a file is missing, place it again — each file is checked against the sha256 VCO's model table pins, and a file with the wrong digest is never overwritten unless you pass `--replace`:
@@ -599,7 +597,7 @@ claude mcp list
 # automatically by the ordinary install/update. The launcher's MCP servers
 # tab disables a server per project via
 # ~/.claude.json projects[<project>].disabledMcpServers.)
-# (lean-ctx or Pro-tier MCPs may also appear if installed.)
+# (lean-ctx or the MCP server of an optional module may also appear if installed.)
 ```
 
 > **"Where is the `ollama` MCP / `chat` / `read_image` tool?"** There is no MCP server for the local model server. Claude's native reasoning and the built-in `Read` tool (which handles images via vision) cover those use cases at higher quality. The local model server runs as infrastructure on `:11435` — it powers Weaviate's text embeddings and the code-embedding service CPU fallback — and is not exposed as an MCP tool.
@@ -642,7 +640,7 @@ If `--status` says `stale`, run `vct-hub --start-if-not-running` — it cleans u
 
 The hub binds `127.0.0.1` (loopback-only) by default, so a leaked `hub.token` cannot be used from another machine on your LAN. Two things widen the bind to `0.0.0.0` (all interfaces):
 
-1. **A hub-consuming module is installed** (v0.2.75+, automatic). Global container modules — the RL reranker is the canonical one — read their data from the hub via `host.containers.internal`, which **never** resolves to the host's own `127.0.0.1` on **any** OS: on Linux (native podman/docker) it maps to a bridge-gateway or host LAN IP; on macOS and Windows the container runtime runs inside a VM whose view of "the host" is the VM boundary. A loopback-only hub is therefore unreachable from containers everywhere, and `0.0.0.0` is the only runtime-agnostic bind that works on all three OSes. The widen state is derived from the launcher DB's global module install rows: it is set by installing such a module, dropped when the last one is uninstalled, and re-evaluated on **every** hub start (install.py post-step, the SessionStart hook, the launcher GUI, and the CLI all just start the same binary). No flag file to manage.
+1. **A hub-consuming module is installed** (v0.2.75+, automatic). Global container modules — the RL reranker is the canonical one — read their data from the hub via `host.containers.internal`, which **never** resolves to the host's own `127.0.0.1` on **any** OS: on Linux (native podman/docker) it maps to a bridge-gateway or host LAN IP; on macOS and Windows the container runtime runs inside a VM whose view of "the host" is the VM boundary. A loopback-only hub is therefore unreachable from containers everywhere, and `0.0.0.0` is the only runtime-agnostic bind that works on all three OSes. The widen state is derived from the launcher DB's global module install rows: it is set by installing such a module, dropped when the last one is uninstalled, not set by a module whose install failed or that is disabled (v0.2.113), and re-evaluated on **every** hub start (install.py post-step, the SessionStart hook, the launcher GUI, and the CLI all just start the same binary). No flag file to manage.
 2. **You set `VCT_HUB_BIND_ALL=1`** (or `true`) — the manual opt-in.
 
 An explicit `VCT_HUB_BIND_ALL` setting wins in **both** directions: `VCT_HUB_BIND_ALL=0` (or any non-truthy value) forces loopback even while a module is installed — the hub logs a loud warning because that module's container cannot reach it.
@@ -829,7 +827,7 @@ Fixed in `scripts/build-bundled-launcher.sh` at commit `fe345a0` — pull/rebase
 
 ## Embedding service / OpenAI key validation failures
 
-Since v0.2.18 (`refactor(EmbeddingService) + OpenAI integration`, see `CHANGELOG.md`), the orchestrator can route text embeddings through either Ollama (local, default) or OpenAI (paid); since v0.2.111 the local default is served by the local model server (llama.cpp) instead of Ollama. The provider abstraction lives under `vco_lib/embedding_providers/`.
+Since v0.2.18 (`refactor(EmbeddingService) + OpenAI integration`, see `CHANGELOG.md`), the orchestrator can route text embeddings through either the local model server (llama.cpp, default; Ollama before v0.2.111) or OpenAI (paid). The provider abstraction lives under `vco_lib/embedding_providers/`.
 
 **"OpenAI key validation failed"** in the launcher Settings tab: validation hits `GET https://api.openai.com/v1/models/text-embedding-3-small` — a **free** endpoint per OpenAI's docs (no token billing for `GET /v1/models/<model>`). The probe accepts HTTP 200 (key works) and HTTP 429 (rate-limited but key is valid). Anything else — 401, 403, 404, network error — means the key really is bad.
 
@@ -855,7 +853,7 @@ over-window input with a silently truncated leading window at HTTP 200.
 actually running:
 
 ```bash
-curl -s http://localhost:11440/health | python -m json.tool   # look for source_sha
+curl -s http://127.0.0.1:11440/health | python -m json.tool   # look for source_sha
 python -m vco_lib.code_embed_image --json                      # compare with the checkout
 ```
 
@@ -1033,6 +1031,7 @@ Then quit any running launcher and start the one the pull delivered:
 |---|---|
 | Linux | `launcher/dist/linux-x64/vct-launcher` |
 | macOS (Apple Silicon) | `launcher/dist/macos-arm64/vct-launcher` |
+| macOS (Intel) | `launcher/dist/macos-x64/vct-launcher` (not in git: `install.py --update` downloads it) |
 | Windows | `launcher\dist\windows-x64\vct-launcher.exe` |
 
 `--tags --force` is needed because release tags are re-pointed after the binaries are
@@ -1045,6 +1044,38 @@ commits or uncommitted edits to shipped files), do not force it: follow
 which covers keeping local work (merge / rebase) and starting over from a backup branch.
 Once you are on a working launcher, its divergence dialog offers the same choices (merge
 and rebase; from v0.2.100 also a reset that saves your work first).
+
+## Your uncommitted changes disappeared after an update (`update_local_changes_in_stash`)
+
+An orchestrator update sets the uncommitted changes in the clone aside (`git --autostash`), merges, and puts them back.
+When git cannot put them back (another git command holds `.git/index.lock`, or a file was written in between) it keeps
+them as a stash entry named `autostash`, prints a line, and reports success. **Nothing is lost.** Up to v0.2.112 the
+launcher took that for a clean restore and said nothing.
+
+Since v0.2.113 the update looks for its own entry in the stash, applies exactly that commit with a few retries, and then
+file by file, which also works while the index is locked. It removes the entry only after it read every file again and
+no other git command is running; otherwise the changes are back and a spare copy stays, with a command that checks and
+removes it. A file that
+was edited on the same lines meanwhile is left as it is; the update's final message and an `update_local_changes_in_stash`
+entry (Preferences → Updates, and `UPDATE_DEFERRED.md`) then name it, together with the command:
+
+```bash
+git stash show -p <commit>                                                                # look first
+python -m vco_lib.update_autostash restore --folder <orchestrator root> --sha <commit>    # put them back
+```
+
+If git could not even list the changes in the stash (another process held it), the update stores them itself. When that
+fails too, it keeps the commit under `refs/vco/autostash/`, where git's cleanup cannot remove it, and the message gives
+the full commit id; the same `restore` command takes it.
+
+`restore` changes only files where your edit fits, names the others, and can be run again. An entry an **earlier** update
+left is reported at launcher start, at the end of an update and by `vco doctor`, never applied: it may be old. When HEAD's
+reflog does not tie the entry to a VCO update, the text says that VCO cannot tell whose it is. If you do
+not need the changes, dismiss the entry; the stash is not touched.
+
+**Continue update** after you finished the merge in a terminal works the same way: it says what is kept and applies
+nothing. It adds a stash entry in one case only: no file holds any of the changes, the stash does not list them, and
+they would have gone in without a conflict, so git probably lost them.
 
 ## Update Bundle deferrals: `UPDATE_DEFERRED.md`
 
@@ -1170,7 +1201,7 @@ Failure mode: the assertion compares `AdoptionReport { adopted, deferred, no_cha
 
 The CodeSage-Large-v2 GPU build is shipped through `claude_mcp_servers/code_embedding_service/Dockerfile.cuda` (CUDA 12.6) and `Dockerfile.cuda128` (CUDA 12.8, for the RTX 50 series and newer; `python -m vco_lib.cuda_build` prints which one the GPU needs) and is selected automatically on hosts where the bootstrap envelope reports `gpu.vendor == "nvidia"` AND the NVIDIA Container Toolkit is reachable. The plain `Dockerfile` is the CPU-only image (sentence-transformers on CPU, slow).
 
-Apple Silicon (`gpu.vendor == "metal"`) and Intel macOS do NOT have a Metal-accelerated build of the code-embedding service in v0.2.53. The fallback path is Ollama-served `qwen3-embedding:0.6b` for code embeddings (CPU); since v0.2.111 the same model is served by the local model server (llama.cpp). Configure by setting `CODE_EMBED_BACKEND=ollama` in `.claude/settings.json env` (see `docs/CONFIGURATION.md` → "Embedding configuration"). Code-graph search quality is lower than CodeSage on a CUDA host, but the system stays functional. Metal-backed code embeddings are on the v0.2.5x backlog; track via the `code-embed-metal` label on GitHub.
+Apple Silicon (`gpu.vendor == "metal"`) and Intel macOS do NOT have a Metal-accelerated build of the code-embedding service in v0.2.53. The fallback path is `qwen3-embedding:0.6b` on the local model server (llama.cpp) for code embeddings (CPU). Configure by setting `CODE_EMBED_BACKEND=ollama` in `.claude/settings.json env` (see `docs/CONFIGURATION.md` → "Embedding configuration"). Code-graph search quality is lower than CodeSage on a CUDA host, but the system stays functional. Metal-backed code embeddings are on the v0.2.5x backlog; track via the `code-embed-metal` label on GitHub.
 
 ## SELinux: bind-mount layouts need a `:Z` flag
 
@@ -1267,7 +1298,6 @@ For a deeper failure, also attach `state/logs/install.jsonl` (the structured per
 
 - GitHub Issues: <https://github.com/hotak92/vibecoded-orchestrator/issues>
 - Community channel: (TBD — linked from vibecodedtools.com at launch)
-- Commercial support: Pro tier includes email support.
 
 ### "API Error: 400 messages.N.content.1.server_tool_use.id: String should match pattern '^srvtoolu_…'"
 

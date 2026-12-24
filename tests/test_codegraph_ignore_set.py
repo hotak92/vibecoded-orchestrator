@@ -336,7 +336,7 @@ def test_find_files_skip_wt_worktree_dir(analyzer_mod, tmp_path):
     (wt / "main.py").write_text("def dup():\n    return 1\n", encoding="utf-8")
 
     inst = _make_bare_analyzer(analyzer_mod, index_dot_claude=True)
-    found = [str(p) for p in inst._find_python_files(tmp_path)]
+    found = [p.as_posix() for p in inst._find_python_files(tmp_path)]
     assert any(p.endswith("/src/main.py") and ".wt" not in p for p in found), (
         "first-party src/main.py must be found"
     )

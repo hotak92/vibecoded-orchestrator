@@ -696,19 +696,35 @@ async fn build_with_tick(
     ))
 }
 
-/// True iff `image_ref` exists in the local image store. Never raises: an
-/// engine that cannot even answer `image inspect` counts as "not present"
-/// (the caller's build/run will surface the real engine error).
-pub async fn image_present(runtime: &str, image_ref: &str) -> bool {
-    let status = Command::new(runtime)
-        .silent()
-        .args(["image", "inspect", image_ref])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await;
-    matches!(status, Ok(s) if s.success())
+/// Is `image_ref` in the local image store? `Err` when the engine did not
+/// answer (still starting, stopped, not installed): that says nothing about the
+/// image. A failed `image inspect` alone cannot tell the two apart (docker exits
+/// 1 for both), so the engine must also answer a listing before the image is
+/// called missing; the second inspect covers an engine that came up in between.
+pub async fn image_present(runtime: &str, image_ref: &str) -> Result<bool, String> {
+    async fn run(runtime: &str, args: &[&str]) -> Result<(), String> {
+        let out = Command::new(runtime)
+            .silent()
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+    let inspect = ["image", "inspect", image_ref];
+    if run(runtime, &inspect).await.is_ok() {
+        return Ok(true);
+    }
+    run(runtime, &["images", "-q"]).await.map_err(|e| {
+        format!(
+            "{runtime} does not answer, so the bundled image {image_ref} could not be checked: {e}"
+        )
+    })?;
+    Ok(run(runtime, &inspect).await.is_ok())
 }
 
 /// Which CUDA build the local image `image_ref` is: its [`CUDA_BUILD_LABEL`],
@@ -797,12 +813,7 @@ pub async fn ensure_bundled_image_reporting(
         return Ok((String::new(), EnsureImageOutcome::Present));
     }
     let root = crate::services::install_root::resolve_current_exe_without_db()
-        .map_err(|e| {
-            format!(
-                "module {}: cannot locate the orchestrator checkout: {}",
-                manifest.id, e
-            )
-        })?
+        .map_err(|e| format!("cannot locate the orchestrator checkout: {e}"))?
         .path;
     let gpu = cuda_build::ask(&root);
     ensure_bundled_image_in_reporting(&root, manifest, gpu_mode, runtime, gpu, on_progress).await
@@ -848,7 +859,7 @@ pub async fn ensure_bundled_image_in_reporting(
     // the image the first one built.
     let lock = image_lock(&image_ref);
     let _building = lock.lock().await;
-    let present = image_present(runtime, &image_ref).await;
+    let present = image_present(runtime, &image_ref).await?;
     if present && gpu_mode != Some(GpuMode::Cuda) {
         return Ok((image_ref, EnsureImageOutcome::Present));
     }
@@ -873,8 +884,13 @@ pub async fn ensure_bundled_image_in_reporting(
          GPU variant); rebuilding from {}",
         root.display()
     );
-    let variant = build_variant(gpu_mode, gpu).await?;
-    container_build_reporting(runtime, &image_ref, &variant, &inputs, on_progress).await?;
+    let rebuilt = async {
+        let variant = build_variant(gpu_mode, gpu).await?;
+        container_build_reporting(runtime, &image_ref, &variant, &inputs, on_progress).await
+    };
+    rebuilt.await.map_err(|e| {
+        format!("the bundled image {image_ref} is missing and could not be rebuilt: {e}")
+    })?;
     Ok((image_ref, EnsureImageOutcome::Rebuilt))
 }
 
@@ -1786,10 +1802,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_present_is_false_when_the_engine_cannot_answer() {
-        // A binary that does not exist cannot report success: the probe
-        // counts as "not present" instead of raising (the caller's build
-        // or run surfaces the real engine error).
-        assert!(!image_present("no-such-engine", "x:y").await);
+    async fn an_engine_that_cannot_answer_is_not_a_missing_image() {
+        assert!(image_present("no-such-engine", "x:y").await.is_err());
+    }
+
+    /// An engine still starting at hub boot fails every command. The start is
+    /// refused with its own error; no build is attempted.
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn a_starting_engine_refuses_the_start_and_builds_nothing() {
+        let root = checkout_with();
+        let builds = root.path().join("builds.txt");
+        #[cfg(unix)]
+        let engine = script(
+            root.path(),
+            "starting-engine",
+            &format!(
+                "#!/bin/sh\n[ \"$1\" = build ] && echo x >> '{}'\n\
+                 echo 'cannot connect to the engine' >&2\nexit 1\n",
+                builds.display()
+            ),
+        );
+        #[cfg(windows)]
+        let engine = {
+            let path = root.path().join("starting-engine.cmd");
+            let body = [
+                "@echo off",
+                "if /i \"%~1\"==\"build\" echo x>\"%~dp0builds.txt\"",
+                "1>&2 echo cannot connect to the engine",
+                "exit /b 1",
+            ]
+            .join("\r\n");
+            std::fs::write(&path, body).unwrap();
+            path
+        };
+        let err = ensure_bundled_image_in(
+            root.path(),
+            &manifest(),
+            Some(GpuMode::Cpu),
+            engine.to_str().unwrap(),
+            no_gpu_question(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("cannot connect to the engine"), "{err}");
+        assert!(!err.contains("missing"), "{err}");
+        assert!(!builds.exists(), "a build was attempted");
     }
 }

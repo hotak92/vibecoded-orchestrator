@@ -40,6 +40,7 @@
     removedTitle,
   } from './code-folder-labels';
   import { invoke, listen } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { pickDirectory } from '$lib/dialog';
   import { toast } from '$lib/stores/toast';
   import { projects as projectsStore } from '$lib/stores/projects';
@@ -72,6 +73,7 @@
 
   let rows = $state<ExtraPath[]>([]);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   let adding = $state(false);
   // Per-row in-flight markers so we can disable just the row's buttons
   // during its own mutation. Keyed by path.
@@ -118,13 +120,14 @@
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
       const list = await listExtraPaths(projectId);
       // Server sorts newest-first; mirror it client-side as defence.
       list.sort((a, b) => b.added_at - a.added_at);
       rows = list;
     } catch (e) {
-      toast.error(e);
+      loadError = e;
       rows = [];
     } finally {
       loading = false;
@@ -461,6 +464,8 @@
 
   {#if loading}
     <p class="extras-loading">Loading paths…</p>
+  {:else if loadError !== null}
+    <LoadError what="the code folders" message={loadError} onRetry={() => void load()} />
   {:else if rows.length === 0}
     <p class="extras-empty">{CODE_FOLDER.empty}</p>
   {:else}

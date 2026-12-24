@@ -101,10 +101,7 @@ def _wire(monkeypatch, *, per_collection, effective_project="MyProj",
         lambda *_a, **_k: _FakeClient(per_collection),
     )
     monkeypatch.setattr(srv, "DUAL_EMBEDDING_ENABLED", False, raising=False)
-    monkeypatch.setattr(
-        srv, "_parse_csv_env",
-        lambda name: (access_list.split(",") if (name == "VCT_CODE_GRAPH_ACCESS_LIST" and access_list) else []),
-    )
+    monkeypatch.setenv("VCT_CODE_GRAPH_ACCESS_LIST", access_list)
 
     # The shared retrieval pipeline: identity passthrough (trim to limit).
     def _fake_pipeline(rows, *_a, **_k):

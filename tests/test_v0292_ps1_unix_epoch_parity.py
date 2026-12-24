@@ -186,11 +186,14 @@ def test_the_broken_idioms_really_are_broken_on_this_host(tmp_path):
     version = _pwsh_version(exe, tmp_path)
     named = version or "(unknown version)"
     ours = int(time.time())
-    broken = _eval_ps(
-        exe,
-        '[int][double]::Parse(((Get-Date) - (Get-Date "1970-01-01Z")).TotalSeconds)',
-        tmp_path,
-    )
+    try:
+        broken = _eval_ps(
+            exe,
+            '[int][double]::Parse(((Get-Date) - (Get-Date "1970-01-01Z")).TotalSeconds)',
+            tmp_path,
+        )
+    except ValueError:  # no number at all: Parse reads "1,5" on a comma locale
+        return
     if abs(broken - ours) > TOLERANCE_S:
         return  # the premise is confirmed on this interpreter — the gate has teeth
     if _known_to_drift(version):

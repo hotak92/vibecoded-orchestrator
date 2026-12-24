@@ -74,33 +74,107 @@ async fn probe_url(url: &str) -> bool {
 /// PR-15 G2 (v0.2.11): detect zombie containers (Podman state-DB desync —
 /// `podman ps` says "Up X minutes" but the main PID is dead).
 ///
-/// Returns `true` when the container exists, `inspect` reports a main PID,
-/// and that PID is not alive on the host (Linux `/proc/<pid>` absent). Skipped
-/// on non-Linux: inside a podman-machine VM the host PID cross-check is
-/// meaningless. Soft-fail: any subprocess error returns `false`.
-async fn detect_container_zombie(runtime_binary: &std::path::Path, container_name: &str) -> bool {
-    if !cfg!(target_os = "linux") {
+/// The facts are gathered here and judged by [`container_is_zombie`]; the
+/// remote question is asked last, only for a PID that is not on this host.
+/// Soft-fail: any subprocess error returns `false`.
+async fn detect_container_zombie(
+    runtime: vct_launcher_core::services::runtime::ContainerRuntime,
+    runtime_binary: &std::path::Path,
+    container_name: &str,
+) -> bool {
+    async fn ask(binary: &std::path::Path, args: &[&str]) -> Option<String> {
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::process::Command::new(binary)
+                .silent()
+                .args(args)
+                .output(),
+        )
+        .await;
+        match out {
+            Ok(Ok(out)) if out.status.success() => {
+                Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+            }
+            _ => None,
+        }
+    }
+    if !(cfg!(target_os = "linux") && runtime.binary() == "podman") {
         return false;
     }
-    let inspect = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        tokio::process::Command::new(runtime_binary)
-            .silent()
-            .args(["inspect", "--format", "{{.State.Pid}}", container_name])
-            .output(),
+    let Some(pid) = ask(
+        runtime_binary,
+        &["inspect", "--format", "{{.State.Pid}}", container_name],
+    )
+    .await
+    .and_then(|p| p.parse::<u32>().ok()) else {
+        return false;
+    };
+    let on_this_host = std::path::PathBuf::from(format!("/proc/{pid}")).exists();
+    if pid == 0 || on_this_host {
+        return false;
+    }
+    let remote = ask(
+        runtime_binary,
+        &["info", "--format", "{{.Host.ServiceIsRemote}}"],
     )
     .await;
-    let pid_str = match inspect {
-        Ok(Ok(out)) if out.status.success() => {
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
+    let mut engine_is_here = remote.as_deref() == Some("false");
+    if !engine_is_here {
+        let named = ask(
+            runtime_binary,
+            &["info", "--format", "{{.Host.Hostname}} {{.Host.Kernel}}"],
+        )
+        .await;
+        let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+        engine_is_here = engine_names_this_host(
+            named.as_deref(),
+            read("/proc/sys/kernel/hostname").trim(),
+            read("/proc/sys/kernel/osrelease").trim(),
+        );
+        if engine_is_here {
+            let record = ask(
+                runtime_binary,
+                &["inspect", "--format", "{{.ConmonPidFile}}", container_name],
+            )
+            .await;
+            engine_is_here = engine_keeps_the_pid_here(record.as_deref(), pid);
         }
-        _ => return false,
-    };
-    let pid: i32 = match pid_str.parse() {
-        Ok(p) if p > 0 => p,
-        _ => return false, // PID 0 means stopped, not zombied
-    };
-    !std::path::PathBuf::from(format!("/proc/{}", pid)).exists()
+    }
+    container_is_zombie(pid, on_this_host, engine_is_here)
+}
+
+/// The engine names this host's own hostname and kernel: how an old podman
+/// (which does not know `ServiceIsRemote`) or one reached through its socket
+/// (which says "true") shows it runs right here. Never under WSL, where a
+/// podman machine shares both. MUST MATCH `vco_engine_is_this_host` in
+/// `templates/hooks/_lib/container-pid.sh`. Pure.
+fn engine_names_this_host(named: Option<&str>, hostname: &str, kernel: &str) -> bool {
+    !hostname.is_empty()
+        && !kernel.is_empty()
+        && !kernel.to_ascii_lowercase().contains("microsoft")
+        && named == Some(format!("{hostname} {kernel}").as_str())
+}
+
+/// The engine's own record of the container is on this host's disk: `pidfile`,
+/// beside the `conmon.pid` the engine names, holding this very PID. Two hosts
+/// cloned from one image share hostname and kernel, not this. Unsure = no.
+/// MUST MATCH `vco_engine_is_this_host` in `templates/hooks/_lib/container-pid.sh`.
+fn engine_keeps_the_pid_here(conmon_pidfile: Option<&str>, pid: u32) -> bool {
+    conmon_pidfile
+        .map(std::path::Path::new)
+        .filter(|p| p.is_absolute())
+        .and_then(|p| std::fs::read_to_string(p.with_file_name("pidfile")).ok())
+        .is_some_and(|text| text.trim() == pid.to_string())
+}
+
+/// A container (podman on Linux, the caller's gate) is dead only on positive
+/// proof: a main PID that is not in this host's `/proc`, and an engine that
+/// runs on this host. A PID from a podman machine or a remote engine belongs to another
+/// kernel. MUST MATCH `templates/hooks/_lib/container-pid.{sh,ps1}`, except
+/// PID 0: the caller here has not asked whether the container is running, and
+/// a stopped one reports 0. Pure.
+fn container_is_zombie(pid: u32, pid_on_this_host: bool, engine_is_here: bool) -> bool {
+    pid > 0 && !pid_on_this_host && engine_is_here
 }
 
 /// Is Weaviate already answering where this machine reaches it? A
@@ -842,7 +916,7 @@ pub async fn services_status() -> Result<ServicesRuntimeSnapshot, String> {
         // probe. It is read-only; recovery (below) is mode-gated.
         if !running && state.mode != Some(EndpointMode::AdoptedExternal) {
             if let (Some(cn), Some(ri)) = (state.container_name.as_ref(), runtime_info.as_ref()) {
-                state.zombie = detect_container_zombie(&ri.binary_path, cn).await;
+                state.zombie = detect_container_zombie(ri.runtime, &ri.binary_path, cn).await;
             }
         }
     }
@@ -1810,6 +1884,50 @@ mod services_lifecycle_tests {
             services_start_line1("Docker"),
             "Starting VCT services via Docker"
         );
+    }
+
+    /// A PID is judged only when the engine runs on this very host: a podman
+    /// machine or remote engine reports PIDs of another kernel.
+    #[test]
+    fn a_container_is_a_zombie_only_with_proof_from_a_local_engine() {
+        assert!(container_is_zombie(4242, false, true));
+        assert!(!container_is_zombie(4242, false, false), "remote or silent");
+        assert!(!container_is_zombie(4242, true, true), "alive");
+        assert!(!container_is_zombie(0, false, true), "stopped");
+    }
+
+    #[test]
+    fn an_engine_that_names_this_host_is_local_except_under_wsl() {
+        let here = |named, kernel| engine_names_this_host(named, "box", kernel);
+        assert!(here(Some("box 6.8.0-1"), "6.8.0-1"));
+        assert!(
+            !here(Some("localhost.localdomain 6.8.0-1"), "6.8.0-1"),
+            "a machine"
+        );
+        assert!(
+            !here(Some("box 6.9.7-200.fc40"), "6.8.0-1"),
+            "another kernel"
+        );
+        assert!(!here(None, "6.8.0-1"), "engine silent");
+        let wsl = "5.15.167.4-microsoft-standard-WSL2";
+        assert!(
+            !here(Some(format!("box {wsl}").as_str()), wsl),
+            "WSL shares both"
+        );
+        assert!(!engine_names_this_host(Some(" "), "", ""), "nothing read");
+    }
+
+    #[test]
+    fn a_cloned_host_has_no_record_of_the_other_ones_container() {
+        let dir = tempfile::tempdir().unwrap();
+        let conmon = dir.path().join("conmon.pid");
+        let named = conmon.to_str();
+        assert!(!engine_keeps_the_pid_here(named, 4242), "no record");
+        std::fs::write(dir.path().join("pidfile"), "4242\n").unwrap();
+        assert!(engine_keeps_the_pid_here(named, 4242));
+        assert!(!engine_keeps_the_pid_here(named, 77), "another container");
+        assert!(!engine_keeps_the_pid_here(None, 4242), "engine silent");
+        assert!(!engine_keeps_the_pid_here(Some(""), 4242), "field unknown");
     }
 
     /// R11 L6: the start path says a refused pin was refused and WHY —

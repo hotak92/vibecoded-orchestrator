@@ -41,7 +41,9 @@ from typing import Iterable, Mapping, Optional
 
 from vco_lib import config_projection as cp
 from vco_lib.atomic import atomic_rewrite_text
+from vco_lib.console_text import read_stdin_utf8
 from vco_lib.envfile import parse_env_line
+from vco_lib.loopback_address import same_service_address
 
 CLAUDE_ENV_REL = ".claude/env"
 
@@ -110,7 +112,7 @@ def strip_claude_env(
         # The writer's own grammar (it escapes `\` and `"` inside quotes).
         pair = parse_env_line(line, writer_escapes=True)
         if pair is not None and pair[0] in wanted:
-            if expected is not None and expected.get(pair[0]) == pair[1]:
+            if expected is not None and same_service_address(expected.get(pair[0]), pair[1]):
                 removed.add(pair[0])
                 continue
             left.add(pair[0])
@@ -189,7 +191,7 @@ def strip_routing_keys(
 
 def _cli_strip_routing(args: argparse.Namespace) -> int:
     try:
-        request = json.loads(sys.stdin.read() or "{}")
+        request = json.loads(read_stdin_utf8() or "{}")
         keys = request.get("keys") if isinstance(request, dict) else None
         if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
             raise ValueError('stdin must be {"keys": ["KEY", ...]}')

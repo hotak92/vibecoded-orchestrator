@@ -9,7 +9,8 @@
   // variable names only. Rules: `$lib/mcp/mcp-view.ts`.
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { invoke, safeInvoke, isTauriRuntime } from '$lib/tauri';
+  import { invoke, isTauriRuntime } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import Toast from '$lib/components/Toast.svelte';
   import Term from '$lib/components/Term.svelte';
@@ -49,6 +50,7 @@
 
   let servers = $state<McpServer[]>([]);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
 
   let query = $state('');
   let filter = $state<McpFilter>('all');
@@ -93,12 +95,12 @@
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
-      // Soft read — null means browser preview, render placeholder.
-      const result = await safeInvoke<McpServer[]>('get_mcp_servers');
-      servers = result ?? [];
+      // Browser preview: the placeholder above says it needs the app.
+      servers = inTauri ? await invoke<McpServer[]>('get_mcp_servers') : [];
     } catch (e) {
-      toast.error(e);
+      loadError = e;
     } finally {
       loading = false;
     }
@@ -137,7 +139,6 @@
           command: nCommand.trim(),
           args: parseArgsText(nArgs),
           env: parseEnvText(nEnv),
-          min_tier: 'free',
           port: null,
           configurable: true,
           settings: {},
@@ -256,6 +257,8 @@
 
     {#if loading}
       <p class="mcp-empty">Loading…</p>
+    {:else if loadError !== null}
+      <LoadError what="the MCP servers" message={loadError} onRetry={() => void load()} />
     {:else if servers.length === 0}
       <p class="mcp-empty">No MCP servers configured.</p>
     {:else if shown.length === 0}
@@ -274,7 +277,6 @@
               {/if}
             </button>
             <span class="pill" class:ok={s.enabled}>{s.enabled ? 'enabled' : 'disabled'}</span>
-            <span class="mcp-tier mcp-tier-{s.min_tier}">{s.min_tier}</span>
             <span class="pill">{s.configurable ? 'custom' : 'system'}</span>
             <label class="mcp-toggle" title={s.enabled ? 'Disable' : 'Enable'}>
               <input
@@ -322,7 +324,6 @@
         <p class="dr-sub"><code>{s.id}</code></p>
         <div class="dr-badges">
           <span class="pill" class:ok={s.enabled}>{s.enabled ? 'enabled' : 'disabled'}</span>
-          <span class="mcp-tier mcp-tier-{s.min_tier}">{s.min_tier}</span>
           <span class="pill">{s.configurable ? 'custom' : 'system-managed'}</span>
         </div>
         {#if s.description}<p class="dr-desc">{s.description}</p>{/if}
@@ -422,9 +423,6 @@
   .mcp-id { font-family: ui-monospace, monospace; font-size: 11px; color: #888; }
   .pill { font-size: 10.5px; padding: 2px 8px; border-radius: 8px; background: rgba(255,255,255,0.07); color: #c8cfe6; white-space: nowrap; }
   .pill.ok { background: rgba(0,191,166,0.15); color: #0fc; }
-  .mcp-tier { font-size: 10.5px; padding: 2px 8px; border-radius: 8px; background: rgba(255,255,255,0.08); color: #ccc; }
-  .mcp-tier-free { background: rgba(0,191,166,0.15); color: #0fc; }
-  .mcp-tier-pro { background: rgba(123,95,255,0.15); color: #c4b3ff; }
   .mcp-toggle { display: flex; align-items: center; cursor: pointer; }
 
   .dr-title { margin: 0 44px 4px 0; font-size: 18px; }
@@ -450,6 +448,6 @@
   .dr-error { margin: 0; color: #ff8fa3; font-size: 12px; }
   @media (max-width: 760px) {
     .mcp-row { grid-template-columns: 10px minmax(0, 1fr) auto; }
-    .mcp-row > .pill, .mcp-row > .mcp-tier { display: none; }
+    .mcp-row > .pill { display: none; }
   }
 </style>

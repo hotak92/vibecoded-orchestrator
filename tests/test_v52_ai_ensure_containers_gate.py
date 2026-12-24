@@ -13,8 +13,7 @@ These tests invoke the bash hook against a controlled VCT_STATE_DIR
 We stub out everything after the lockfile check so the hook exits
 quickly — the goal is to pin the gate, not the container logic.
 
-PowerShell parity is a static check (assert .ps1 contains the same
-phrase) since spawning PowerShell from a Linux pytest run is unreliable.
+The .ps1 gate runs for real wherever ``pwsh`` is installed.
 
 See v0.2.52 backlog § V52-AI.
 """
@@ -33,6 +32,8 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+from tests.common.pwsh import PWSH_BASE_FLAGS  # noqa: E402
 
 
 def _has_bash() -> bool:
@@ -129,6 +130,40 @@ class EnsureContainersHookGateTests(unittest.TestCase):
             proc.returncode, 99,
             "corrupt lockfile should NOT block container startup",
         )
+
+
+    def test_a_folder_name_is_never_code(self) -> None:
+        """The path was pasted into the Python text: a quote, or the ``\\U`` of
+        ``C:\\Users``, broke it and the hook started containers mid-update."""
+        self.state_dir = self.state_dir / ("o'brien" if sys.platform == "win32" else "o'brien\\Users")
+        self.state_dir.mkdir()
+        self.lockfile = self.state_dir / ".update-in-progress.json"
+        self.test_fresh_lockfile_skips()
+
+
+@unittest.skipUnless(shutil.which("pwsh"), "requires pwsh")
+class EnsureContainersPs1GateTests(unittest.TestCase):
+    """The .ps1 gate, run."""
+
+    def _exit_code(self, hours: "float | None") -> int:
+        text = (PROJECT_ROOT / "templates" / "hooks" / "ensure-containers.ps1").read_text(
+            encoding="utf-8-sig")
+        prologue, found, _rest = text.partition('. "$PSScriptRoot/_lib/stderr-cap.ps1"')
+        self.assertTrue(found, "gate prologue marker missing from ensure-containers.ps1")
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "gate.ps1"
+            script.write_text(prologue + "\nexit 99\n", encoding="utf-8")
+            if hours is not None:
+                until = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=hours)
+                (Path(tmp) / ".update-in-progress.json").write_text(json.dumps(
+                    {"expected_completion_by": until.strftime("%Y-%m-%dT%H:%M:%SZ")}))
+            return subprocess.run(
+                ["pwsh", *PWSH_BASE_FLAGS, "-File", str(script)],
+                env={**os.environ, "VCT_STATE_DIR": tmp, "TZ": "Asia/Tokyo"}, capture_output=True, timeout=60,
+            ).returncode
+
+    def test_only_a_fresh_lock_skips(self) -> None:
+        self.assertEqual([self._exit_code(h) for h in (1, -1, None)], [0, 99, 99])
 
 
 class PowerShellSiblingParityTests(unittest.TestCase):

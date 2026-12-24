@@ -611,6 +611,9 @@ ROUTING_CASES = [
 ]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "bash .sh leg; Windows runs the .ps1 sibling: "
+    "tests/test_v02101_async_posttooluse_dispatcher.py::test_ps1_dispatcher_routes_exactly_the_derived_set"))
 @pytest.mark.skipif(not _needs_bash(), reason="bash/md5sum unavailable")
 @pytest.mark.parametrize("case_id,payload", ROUTING_CASES, ids=[c[0] for c in ROUTING_CASES])
 def test_sh_dispatcher_routes_exactly_the_derived_set(sh_rig, case_id, payload):
@@ -1026,8 +1029,15 @@ def _nudge_env(home: Path) -> dict:
     return env
 
 
-@pytest.mark.skipif(not _needs_bash(), reason="bash unavailable")
-def test_kg_update_nudge_survives_a_payload_above_max_arg_strlen(tmp_path):
+@pytest.mark.parametrize("hook", [
+    pytest.param("sh", id="sh", marks=[
+        pytest.mark.skipif(not _needs_bash(), reason="bash unavailable"),
+        pytest.mark.skipif(sys.platform == "win32", reason=(
+            "bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param"))]),
+    pytest.param("ps1", id="ps1", marks=pytest.mark.skipif(
+        shutil.which("pwsh") is None, reason="pwsh not installed")),
+])
+def test_kg_update_nudge_survives_a_payload_above_max_arg_strlen(tmp_path, hook):
     """200 KB payload (> Linux MAX_ARG_STRLEN = 128 KB) through the REAL
     hook: empty stderr, exit 0, and the state row PROVES the embedded Python
     ran. Before the fix bash printed `<hook>: line N: <python>: Argument
@@ -1047,22 +1057,24 @@ def test_kg_update_nudge_survives_a_payload_above_max_arg_strlen(tmp_path):
         # the bloat driver: a huge tool_response riding the hook stdin
         "tool_response": {"output": "x" * 200_000},
     }
+    argv = (["bash", str(NUDGE_SH)] if hook == "sh"
+            else ["pwsh", *PWSH_BASE_FLAGS, "-File", str(NUDGE_PS1)])
     result = subprocess.run(
-        ["bash", str(NUDGE_SH)],
+        argv,
         input=json.dumps(payload),
         capture_output=True, text=True, env=_nudge_env(home),
         timeout=60, cwd=str(home),
     )
     assert result.returncode == 0, result.stderr
     assert result.stderr.strip() == "", (
-        "kg-update-nudge.sh spoke on stderr for a large payload (the E2BIG "
+        f"kg-update-nudge.{hook} spoke on stderr for a large payload (the E2BIG "
         f"transcript-record class): {result.stderr.strip()[:300]!r}"
     )
     state = home / ".vct" / "metrics" / "kg_update_tokens.jsonl"
     assert state.is_file(), "the embedded Python never ran (no state row)"
     sessions = [
         json.loads(ln).get("session_id")
-        for ln in state.read_text(encoding="utf-8").splitlines() if ln.strip()
+        for ln in state.read_text(encoding="utf-8-sig").splitlines() if ln.strip()
     ]
     assert "e2big-regression" in sessions, sessions
 

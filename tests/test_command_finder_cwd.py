@@ -22,6 +22,8 @@ import subprocess
 import re
 from pathlib import Path
 
+from tests.common.windows_shell import native_path
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -109,7 +111,7 @@ def test_command_finder_launch_simulation(tmp_path: Path):
         assert out.returncode == 0, (
             f"{path.name} harness exit {out.returncode}; stderr={out.stderr!r}"
         )
-        final_cwd = out.stdout.strip().splitlines()[-1]
+        final_cwd = native_path(out.stdout.strip().splitlines()[-1])
         expected = str(scratch.parent.resolve())
         assert final_cwd == expected, (
             f"{path.name} did NOT cd into its own script dir; "

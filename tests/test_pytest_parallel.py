@@ -76,7 +76,20 @@ def test_the_parallel_shards_are_the_pytest_gate() -> None:
     # One pytest job runs the suite: no serial copy beside the shards.
     pytest_jobs = [k for k, j in jobs.items()
                    if any("pytest tests/" in str(s.get("run", "")) for s in j.get("steps", []))]
-    assert pytest_jobs == ["python-shards"]
+    assert pytest_jobs == ["python-shards", "python-windows-shards"]
+
+
+def test_the_windows_shards_are_a_gate_too() -> None:
+    jobs = _ci_jobs()
+    shards, gate = jobs["python-windows-shards"], jobs["python-windows"]
+    assert shards["runs-on"] == "windows-latest"
+    assert "continue-on-error" not in shards and shards["strategy"]["fail-fast"] is False
+    assert shards["strategy"]["matrix"]["shard"] == list(range(8))
+    assert shards["env"]["VCO_TEST_SHARD"] == "${{ matrix.shard }}/8"
+    (run,) = [s["run"] for s in shards["steps"] if s.get("name") == "pytest"]
+    assert "pytest tests/ " in run and "--reruns" not in run and " -k " not in run
+    assert gate["needs"] == "python-windows-shards" and gate["if"] == "${{ !cancelled() }}"
+    assert 'test "${{ needs.python-windows-shards.result }}" = "success"' in gate["steps"][0]["run"]
 
 
 def test_the_required_pytest_check_fails_when_any_shard_fails() -> None:

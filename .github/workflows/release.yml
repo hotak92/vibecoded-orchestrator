@@ -28,13 +28,13 @@
 #          orchestrator-managed-paths.txt, MIGRATION-<version>.md
 #      Plus .sha256 sidecar per archive.
 #
-# Intel Macs (x86_64) intentionally NOT shipped: the `macos-13` GitHub
-# runner image was fully deprecated 2025-12-04 (actions/runner-images
-# #13046) and v0.1.5's matrix entry caused a 23h47m queue hang because
-# no runner picks up that label anymore. Apple stopped selling Intel
-# Macs in late 2023, so the cohort is negligible for a tier-2 alpha.
-# Revisit if user demand surfaces — cross-compile path:
-# `--target x86_64-apple-darwin` from the arm64 runner.
+# Intel Macs (x86_64), best effort since v0.2.113: `build-macos-x64` calls
+# build-macos-x64.yml (runner `macos-15-intel`) beside the matrix, and
+# `publish-macos-x64` attaches its zip once the other platforms are built. No
+# other job needs either of them, so a failed or never-scheduled Intel build
+# only means a release without that zip; those Macs then build from source.
+# (The former `macos-13` label was retired 2025-12-04; v0.1.5's matrix entry
+# on it queued for 23h47m, which is why this is not a matrix entry.)
 #
 # macOS BEST-EFFORT (v0.2.40) — Apple Developer ID + notarization
 # deferred until credentials are provisioned. We DO ship ad-hoc
@@ -579,11 +579,7 @@ jobs:
             binary: vct-launcher.exe
           # macOS Apple Silicon (M1/M2/M3). `macos-latest` defaults to ARM
           # since the GitHub-hosted runner image transition (Sept 2024+).
-          # macOS Intel (x86_64) entry was removed 2026-05-01 — the
-          # macos-13 runner image was fully deprecated 2025-12-04 and
-          # caused v0.1.5's release run to hang in queue for 23+ hours.
-          # See .claude/context/macos-x64-build-investigation-2026-05-01.md
-          # in the orchestrator host repo.
+          # Intel is NOT an entry here on purpose: see `build-macos-x64`.
           - os: macos-latest
             target: macos-arm64
             binary: vct-launcher
@@ -846,10 +842,7 @@ jobs:
           mkdir -p "$stage"
           hub_bin="${{ steps.hub_meta.outputs.binary }}"
           updater_bin="${{ steps.updater_meta.outputs.binary }}"
-          # v0.2.40 X1: macos-x64 axis dropped — GitHub-runner constraint
-          # (no actions/runner-images label produces Intel macs anymore
-          # after macos-13 deprecation 2025-12-04, confirmed by user
-          # 2026-05-30). Only macos-arm64 (Apple Silicon) ships.
+          # macos-x64 (Intel) is built by its own workflow, not here.
           case "${{ matrix.target }}" in
             macos-arm64)
               cp "$dist/${{ matrix.binary }}" "$stage/vct-launcher-${{ matrix.target }}-experimental"
@@ -1103,6 +1096,62 @@ jobs:
             dist/${{ steps.archive_meta.outputs.archive_name }}
             dist/${{ steps.archive_meta.outputs.archive_name }}.sha256
           if-no-files-found: error
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # build-macos-x64 + publish-macos-x64 (v0.2.113, Intel Macs, best effort)
+  #
+  # Same gates as `build`, in parallel with it. NO other job may `needs:`
+  # either of these two (pinned by tests/test_v02113_intel_mac_ci.py): that is
+  # what keeps an Intel failure, or an Intel runner that never comes, away from
+  # the other platforms' assets, the dist commit and the Supabase deploy.
+  # ─────────────────────────────────────────────────────────────────────────
+  build-macos-x64:
+    name: Intel Mac build (best effort)
+    needs: [refresh-guard, pre-release-gate, tri-os-smoke, zip-install-smoke]
+    if: needs.refresh-guard.outputs.is_binary_refresh != 'true'
+    uses: ./.github/workflows/build-macos-x64.yml
+    with:
+      best_effort: true
+
+  publish-macos-x64:
+    name: Attach the Intel Mac zip to the release (best effort)
+    # Needs `build` too: the release is created by the platforms every user
+    # depends on, never by this job.
+    needs: [build, build-macos-x64]
+    if: |
+      startsWith(github.ref, 'refs/tags/v')
+      && needs.build.result == 'success'
+      && needs.build-macos-x64.outputs.built == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    env:
+      ARCHIVE_BASE: ${{ needs.build-macos-x64.outputs.archive_base }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build-macos-x64.outputs.archive_base }}
+          path: intel
+      - name: Check the zip belongs to this tag and matches its checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$ARCHIVE_BASE" = "vibecoded-orchestrator-${GITHUB_REF#refs/tags/v}-macos-x64"
+          cd intel
+          sha256sum --check "$ARCHIVE_BASE.zip.sha256"
+          unzip -q "$ARCHIVE_BASE.zip" "$ARCHIVE_BASE/launcher/dist/macos-x64/vct-*"
+      - name: Generate build provenance attestation
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            intel/${{ needs.build-macos-x64.outputs.archive_base }}/launcher/dist/macos-x64/vct-launcher
+            intel/${{ needs.build-macos-x64.outputs.archive_base }}/launcher/dist/macos-x64/vct-hub
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            intel/${{ needs.build-macos-x64.outputs.archive_base }}.zip
+            intel/${{ needs.build-macos-x64.outputs.archive_base }}.zip.sha256
 
   # ─────────────────────────────────────────────────────────────────────────
   # commit-dist-binaries

@@ -148,10 +148,14 @@ def _python_sites() -> list[Site]:
                     for e in elts[i + 2:]:
                         if isinstance(e, ast.Starred):
                             strict = False
+                            # `"--agent", *ids`: the splat holds the flag's
+                            # own values, so one stands in for them.
+                            if toks and toks[-1] is not VALUE and toks[-1].startswith("--"):
+                                toks.append(VALUE)
                             break
                         toks.append(e.value if isinstance(e, ast.Constant)
                                     and isinstance(e.value, str) else VALUE)
-                    out.append(Site(f"{path.relative_to(REPO)}:{node.lineno}",
+                    out.append(Site(f"{path.relative_to(REPO).as_posix()}:{node.lineno}",
                                     b.value, tuple(toks), strict))
     return out
 
@@ -271,7 +275,7 @@ def _rust_sites() -> list[Site]:
     out: list[Site] = []
     for path in _walk(RS_ROOT, ".rs"):
         text = _strip_rust_comments(path.read_text(encoding="utf-8"))
-        rel = path.relative_to(REPO)
+        rel = path.relative_to(REPO).as_posix()
 
         # 1. Literal arrays / vecs: ["-m", "vco_lib.x", ...] and vec!["-m".into(), ...]
         #    (plus any .arg/.args chained after an `.args([...])` array).
@@ -318,7 +322,7 @@ def _rust_sites() -> list[Site]:
                     out.append(Site(f"{rel}:{line}", module, tuple(toks), False))
 
         # 3b. Argv vecs a bridge prefixes with `-m <module>` (see RUST_VERB_VECS).
-        for module, verbs in RUST_VERB_VECS.get(str(path.relative_to(RS_ROOT)), {}).items():
+        for module, verbs in RUST_VERB_VECS.get(path.relative_to(RS_ROOT).as_posix(), {}).items():
             for m in re.finditer(r"vec!\[(.*?)\]", text, re.S):
                 toks = _rs_array_tokens(m.group(1))
                 if toks and toks[0] in verbs:

@@ -18,6 +18,7 @@ fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 export VCT_SECRETS_DIR="$TMP/store"
+unset CLAUDECODE  # set when an agent runs this suite; `get` reads it
 
 PASS=0
 FAIL=0
@@ -67,14 +68,19 @@ t_set_refuses_value_argv() {
     grep -q "forbidden" "$TMP/err" || return 1
 }
 
+# The mode a file shows after `chmod`. Git Bash on Windows shows 644 whatever
+# was set: there the check has nothing to read, and answers "as asked".
+mode_is() {
+    case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac
+    [ "$(stat -c '%a' "$2")" = "$1" ]
+}
+
 # --- Test: set stores via stdin, chmod 600 ---
 t_set_stdin() {
     printf 'topsecretvalue' | "$VCT" set --project demo --key API_KEY 2>/dev/null || return 1
     local f="$VCT_SECRETS_DIR/projects/demo/API_KEY"
     [ -f "$f" ] || return 1
-    local mode
-    mode=$(stat -c '%a' "$f")
-    [ "$mode" = "600" ] || { echo "    mode=$mode not 600"; return 1; }
+    mode_is 600 "$f" || { echo "    mode is not 600"; return 1; }
     [ "$(cat "$f")" = "topsecretvalue" ] || return 1
 }
 
@@ -186,9 +192,7 @@ EOF
     [ ! -f "$env" ] || return 1
     [ -f "$env.migrated" ] || return 1
     # chmod 600 on imported
-    local mode
-    mode=$(stat -c '%a' "$VCT_SECRETS_DIR/projects/mproj/FOO")
-    [ "$mode" = "600" ] || return 1
+    mode_is 600 "$VCT_SECRETS_DIR/projects/mproj/FOO" || return 1
 }
 
 # --- Test: migrate-from-env --dry-run leaves source intact ---
@@ -219,12 +223,12 @@ t_doctor() {
     printf 'x' | "$VCT" set --project docp --key DKEY 2>/dev/null
     local f="$VCT_SECRETS_DIR/projects/docp/DKEY"
     chmod 644 "$f"
-    local mode
-    mode=$(stat -c '%a' "$f")
-    [ "$mode" = "644" ] || return 1
-    "$VCT" doctor 2>/dev/null
-    mode=$(stat -c '%a' "$f")
-    [ "$mode" = "600" ] || { echo "    mode after doctor=$mode"; return 1; }
+    mode_is 644 "$f" || return 1
+    "$VCT" doctor 2>"$TMP/doc.err" || true
+    mode_is 600 "$f" || { echo "    mode after doctor is not 600"; return 1; }
+    # A second run has nothing left to fix (on Windows: nothing it could fix).
+    "$VCT" doctor 2>"$TMP/doc.err" || true
+    if grep -q "fixing" "$TMP/doc.err"; then echo "    doctor fixes the same files again"; return 1; fi
 }
 
 # --- Test: detect-project walks up ---
@@ -250,6 +254,31 @@ t_copy() {
     printf 'copyval' | "$VCT" set --project src_p --key CKEY 2>/dev/null
     "$VCT" copy --from-project src_p --to-project dst_p --key CKEY --yes 2>/dev/null || return 1
     [ "$(cat "$VCT_SECRETS_DIR/projects/dst_p/CKEY")" = "copyval" ] || return 1
+}
+
+# --- Test (v0.2.113): inside Claude Code, get needs --trusted even off a TTY ---
+t_get_refuses_an_agent_without_trusted() {
+    printf 'agentval' | "$VCT" set --project ap --key K 2>/dev/null
+    local out err
+    if out=$(CLAUDECODE=1 "$VCT" get --project ap --key K 2>"$TMP/agent.err"); then
+        echo "    get printed for an agent"; return 1
+    fi
+    err=$(cat "$TMP/agent.err")
+    [ -z "$out" ] || { echo "    stdout not empty"; return 1; }
+    case "$err" in *agentval*) echo "    the value is in the message"; return 1 ;; esac
+    case "$err" in *"vct exec"*--trusted*) : ;; *) echo "    no remedy: $err"; return 1 ;; esac
+    out=$(CLAUDECODE=1 "$VCT" get --project ap --key K --trusted 2>/dev/null)
+    [ "$out" = "agentval" ] || { echo "    --trusted did not serve: $out"; return 1; }
+    # exec is the sanctioned route and is untouched.
+    out=$(CLAUDECODE=1 "$VCT" exec --project ap --secret K=V -- sh -c 'printf %s "$V"')
+    [ "$out" = "agentval" ]
+}
+
+t_readme_prints_the_key_doc() {
+    "$VCT" readme >/dev/null 2>&1 && { echo "    no doc, yet exit 0"; return 1; }
+    mkdir -p "$VCT_SECRETS_DIR/shared"
+    printf 'what each key is for\n' > "$VCT_SECRETS_DIR/shared/_README.md"
+    [ "$("$VCT" readme)" = "what each key is for" ]
 }
 
 # --- Test (v0.2.54 S-2): get/exec default to shared scope without --project ---
@@ -336,7 +365,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if body:
             payload = body
         else:
-            payload = b'{"error":{"code":"forbidden"}}' if status != 200 else b'{"K":"v"}'
+            payload = b'{"error":{"code":"forbidden"}}' if status != 200 else (
+                b'{"key":"K","present":true}' if "/env/presence" in self.path else b'{"K":"v"}')
         self.send_response(status)
         self.send_header("Content-Type","application/json")
         self.send_header("Content-Length",str(len(payload)))
@@ -392,7 +422,7 @@ class H(http.server.BaseHTTPRequestHandler):
             payload = b'{"error":{"code":"keychain_unavailable","message":"timed out"}}'
             status = 503
         else:
-            payload = b'{"K":"v"}'
+            payload = b'{"key":"K","present":true}'  # /env/presence, name-level
             status = 200
         self.send_response(status)
         self.send_header("Content-Type","application/json")
@@ -858,6 +888,8 @@ run_test "doctor fixes chmod"          t_doctor
 run_test "detect-project walks up"     t_detect_project
 run_test "get works in non-TTY"        t_get_non_tty
 run_test "copy between projects"       t_copy
+run_test "get refuses an agent without --trusted" t_get_refuses_an_agent_without_trusted
+run_test "readme prints the key doc" t_readme_prints_the_key_doc
 run_test "get/exec default to shared (S-2)" t_shared_default_get_exec
 run_test "can-read exit codes (S-5)"   t_can_read
 run_test "resolve prints source path (S-5)" t_resolve_path

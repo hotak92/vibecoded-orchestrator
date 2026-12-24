@@ -26,24 +26,26 @@ Backend ladder (in order; one home: templates/scripts/summary_backends.py):
   1. `claude` CLI on PATH      → best quality, requires CLI install (Max sub or API key)
                                  v0.2.23 C10: gated by a smoke-test, not just --version,
                                  so an installed-but-unauthenticated CLI doesn't get picked.
-  2. z.ai GLM                  → only when the vendor key resolves through the gateway
-                                 registry (subscription — no consent gate).
-  3. QwenCloud                 → same rule as z.ai (subscription — no consent gate).
-  4. Local model server       → http://localhost:11435; skipped when the model is not
+  2. The cloud vendors         → the KG commit reviewer's rungs, in its order
+                                 (vco_lib/kg_reviewer_config.toml: Kimi, z.ai GLM,
+                                 QwenCloud); each only when the vendor key resolves
+                                 through the gateway registry (subscription — no
+                                 consent gate).
+  3. Local model server       → http://127.0.0.1:11435; skipped when the model is not
                                  pulled (never pulled at runtime); deferred while a
                                  code-graph walk runs or free VRAM is below the floor
                                  sized from the model (not applied when already loaded).
-  5. OpenAI API (opt-in)       → the ONLY consent-gated tier: `kg_summary_openai_consent`
+  4. OpenAI API (opt-in)       → the ONLY consent-gated tier: `kg_summary_openai_consent`
                                  app_state key (default false; launcher Preferences → KG
                                  Summaries). Bypass via `--force-api`. Costs apply.
-  6. ANTHROPIC_API_KEY direct  → legacy opt-in fallback. Cost warning logged.
-  7. Silent skip               → friendly log line, exits 0
+  5. ANTHROPIC_API_KEY direct  → legacy opt-in fallback. Cost warning logged.
+  6. Silent skip               → friendly log line, exits 0
 A model refusal never descends to a lower tier (owner ruling 2026-10-18):
 the node is left without a summary, flagged as refused in the sidecar, and
 the NEXT ordinary sync tries it again — the flag is a record, not a skip.
 
 Env overrides:
-  KG_SUMMARY_BACKEND        → force "cli" | "zai" | "qwen" | "ollama" | "openai" | "api" | "skip"
+  KG_SUMMARY_BACKEND        → force "cli" | "kimi" | "zai" | "qwen" | "ollama" | "openai" | "api" | "skip"
                               (auto-detect default; "api" = Anthropic, "openai" = OpenAI).
                               Unset: the launcher Preferences backend pin
   KG_SUMMARY_OLLAMA_MODEL   → model tag (Ollama-style id; env name kept). Unset: the machine's generation
@@ -53,10 +55,11 @@ Env overrides:
                               free-VRAM floor the card meets — qwen3.5:9b,
                               else qwen3.5:4b; gemma4:e4b on a capable CPU
                               with no GPU; qwen3.5:0.8b floor)
-  KG_SUMMARY_OLLAMA_URL     → local model server base URL (default: http://localhost:11435)
+  KG_SUMMARY_OLLAMA_URL     → local model server base URL (default: http://127.0.0.1:11435)
   KG_SUMMARY_OPENAI_MODEL   → OpenAI model name (default: gpt-4o-mini — cheapest
                               summary-capable model as of 2026-05-21)
-  KG_SUMMARY_TIMEOUT        → per-call timeout seconds (default: 180)
+  KG_SUMMARY_TIMEOUT        → per-call timeout seconds (default: 180; 600 for the
+                              cloud vendors)
 
 Flags:
   --force-api               → bypass the openai-consent gate (operator override; use
@@ -65,6 +68,10 @@ Flags:
 
 For multi-chunk nodes: generates both a whole-node summary and per-chunk summaries.
 For single-chunk nodes: generates description + summary only.
+The whole note is sent (cut in the middle, and said so in the prompt, only
+where the answering model's window is smaller). A stored text is always
+strictly shorter than the note; a note too short to summarize gets no model
+call and an entry that says so (vco_lib/summary_length.py).
 
 v0.2.73 M2: the 4-tier backend ladder was EXTRACTED verbatim into the sibling
 module ``summary_backends.py`` (one home — the code-summary generator is the
@@ -147,8 +154,8 @@ def __getattr__(name: str):
         return getattr(_sb, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-# SAME dict object as the shared module's cache (main() reads
-# _BACKEND_CACHE["choice"] for the sidecar entry's `backend` field).
+# SAME dict object as the shared module's cache (the sidecar entry's `backend`
+# field reads it through `_sb.served_backend()`).
 # Cleared on (re)import so a freshly-loaded script module starts with no
 # cached backend choice — exactly the pre-extraction semantics, where the
 # cache was a module-level dict of THIS module (the consent tests re-import
@@ -265,23 +272,30 @@ def content_hash(text: str) -> str:
 
 
 def read_node(file_path: Path) -> tuple[str, str, str]:
-    """Read a KG node file. Returns (title, full_text, body)."""
+    """Read a KG node file. Returns (title, full_text, body).
+
+    The title is the one the Weaviate sync stores the node under
+    (``sync_knowledge_graph.parse_markdown_node``): the frontmatter's, else the
+    first H1, else the FILE NAME. The chunk lookup filters by it. Empty only
+    for a file with no text to summarize.
+    """
+    from vco_lib.kg_node_status import split_frontmatter
+
     text = file_path.read_text(encoding="utf-8")
     title = ""
-    body = text
-    if text.startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) >= 3:
-            fm = parts[1]
-            body = parts[2].strip()
-            for line in fm.splitlines():
-                if line.startswith("title:"):
-                    title = line.split(":", 1)[1].strip().strip("'\"")
+    header, body = split_frontmatter(text)
+    if header is not None:
+        body = body.strip()
+        for line in header.splitlines():
+            if line.startswith("title:"):
+                title = line.split(":", 1)[1].strip().strip("'\"")
     if not title:
         for line in body.splitlines():
             if line.startswith("# "):
                 title = line[2:].strip()
                 break
+    if not title and body.strip():
+        title = file_path.stem
     return title, text, body
 
 
@@ -290,6 +304,12 @@ def read_node(file_path: Path) -> tuple[str, str, str]:
 #: ARCHIVED_MARKER`` — the launcher counts a node carrying it as skipped
 #: (``nodes_unchanged``), never failed or succeeded.
 ARCHIVED_SKIP_MARKER = "archived, skipping"
+
+
+#: Stable substring of the per-node line printed when a note is too short to
+#: summarize and its entry says so. MUST MATCH ``kg_summary.rs::
+#: OWN_TEXT_MARKER`` — the launcher counts it as ``nodes_unchanged``.
+OWN_TEXT_MARKER = "short note, shown as it is"
 
 
 def _archived_reason(file_path: Path, full_text: str) -> str:
@@ -460,37 +480,109 @@ def call_llm(prompt: str) -> str:
 # ──────────────────────────────────────────────────────────────────────
 # Prompts
 # ──────────────────────────────────────────────────────────────────────
+# Every text is asked for with a character limit scaled to its source, and is
+# stored only when it is strictly shorter than it (owner 2026-12-23; the rule
+# and the reasons an entry records: vco_lib/summary_length.py). The whole text
+# is sent; ``summary_backends.SourcePrompt`` fits it to the tier that answers.
 def generate_description(title: str, body: str) -> str:
-    body_trunc = body[:3000] + ("..." if len(body) > 3000 else "")
-    prompt = f"""Summarize this knowledge node in exactly 3-4 sentences.
+    from vco_lib.summary_length import length_limit
+
+    limit = length_limit(body, at_most=1000, share=2)
+    if limit < 600:
+        shape = ("Summarize this knowledge node in 1-2 sentences: what it is, "
+                 "and its key technical detail.")
+    else:
+        shape = """Summarize this knowledge node in exactly 3-4 sentences, covering all of it, not only its beginning.
 Sentence 1: What it is (definition/purpose).
 Sentence 2-3: Key technical details or implementation specifics.
-Sentence 4: Why it matters / when to use it.
-
-Title: {title}
-
-Content:
-{body_trunc}"""
-    return call_llm(prompt)
+Sentence 4: Why it matters / when to use it."""
+    return _sb.ask_shorter(call_llm, shape, f"Title: {title}\n\nContent:\n",
+                           body, limit)
 
 
 def generate_summary(title: str, body: str) -> str:
-    body_trunc = body[:4000] + ("..." if len(body) > 4000 else "")
-    prompt = f"""Write a 1-2 sentence summary of this knowledge node. Be maximally specific and technical. Include the single most important fact.
+    from vco_lib.summary_length import length_limit
 
-Title: {title}
-
-Content:
-{body_trunc}"""
-    return call_llm(prompt)
+    limit = length_limit(body, at_most=500, share=4)
+    shape = ("Write a 1-2 sentence summary of this knowledge node. Be maximally "
+             "specific and technical. Include the single most important fact.")
+    return _sb.ask_shorter(call_llm, shape, f"Title: {title}\n\nContent:\n",
+                           body, limit)
 
 
 def generate_chunk_summary(title: str, chunk_num: int, total: int, chunk_content: str) -> str:
-    prompt = f"""Write a 1-sentence summary of this section (chunk {chunk_num}/{total}) of the knowledge node "{title}". Be specific about what THIS chunk covers.
+    from vco_lib.summary_length import length_limit
 
-Content:
-{chunk_content[:2000]}"""
-    return call_llm(prompt)
+    limit = length_limit(chunk_content, at_most=300, share=4)
+    shape = (f"Write a 1-sentence summary of this section (chunk {chunk_num}/{total}) "
+             f'of the knowledge node "{title}". Be specific about what THIS chunk covers.')
+    return _sb.ask_shorter(call_llm, shape, "Content:\n", chunk_content, limit)
+
+
+def too_short_to_summarize(body: str) -> bool:
+    """A note this short is its own best summary: no model is called."""
+    from vco_lib.summary_length import MIN_NOTE_CHARS
+
+    return len(body.strip()) < MIN_NOTE_CHARS
+
+
+def own_text_entry(title: str, c_hash: str) -> dict:
+    """The sidecar entry of a note too short to summarize. Readers show the
+    note's own text; nothing is missing and nothing is asked again."""
+    from vco_lib.summary_length import NOTE_LEVELS, OMIT_SOURCE_SHORT, OMITTED_FIELD
+
+    return {
+        "title": title,
+        OMITTED_FIELD: {level: OMIT_SOURCE_SHORT for level in NOTE_LEVELS},
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "content_hash": c_hash,
+    }
+
+
+def build_node_entry(title: str, body: str, c_hash: str, rel_path: str) -> dict:
+    """Generate one node's texts (the model calls) and return its entry.
+
+    A text the model would not write shorter than the note is recorded as
+    omitted. Raises what the ladder raises (refusal, non-answer, no backend).
+    """
+    from vco_lib.summary_length import OMIT_NOT_SHORTER, OMITTED_FIELD
+
+    entry: dict = {"title": title}
+    omitted: dict = {}
+    for level, generate in (("description", generate_description),
+                            ("summary", generate_summary)):
+        try:
+            entry[level] = generate(title, body)
+        except _sb.AnswerNotShorter:
+            omitted[level] = OMIT_NOT_SHORTER
+    if omitted:
+        entry[OMITTED_FIELD] = omitted
+    entry["generated_at"] = datetime.now(timezone.utc).isoformat()
+    entry["content_hash"] = c_hash
+    entry["backend"] = _sb.served_backend()
+    entry["model"] = _sb.tier_model(_sb.served_backend())
+
+    chunks = get_chunks_from_weaviate(title, rel_path)
+    total_chunks = len(chunks) if chunks else 1
+    if total_chunks > 1:
+        print(f"  Multi-chunk node ({total_chunks} chunks), generating per-chunk summaries...")
+        chunk_summaries = {}
+        for cn, chunk_content in chunks:
+            if too_short_to_summarize(chunk_content):
+                continue
+            try:
+                cs = generate_chunk_summary(title, cn, total_chunks, chunk_content)
+            except RuntimeError as exc:
+                # Includes NonAnswerResponse and AnswerNotShorter. Omitting the
+                # chunk keeps the (valid) whole-node texts; caching a
+                # non-answer here would make the entry unusable.
+                log(f"    Chunk {cn}: not stored — {exc}")
+                continue
+            chunk_summaries[str(cn)] = cs
+        if chunk_summaries:
+            entry["chunk_summaries"] = chunk_summaries
+        entry["total_chunks"] = total_chunks
+    return entry
 
 
 def get_chunks_from_weaviate(title: str, file_path: str = "") -> list[tuple[int, str]]:
@@ -544,7 +636,7 @@ def get_chunks_from_weaviate(title: str, file_path: str = "") -> list[tuple[int,
         # home on every case, so the two cannot drift.
         _weaviate_url_env = (os.getenv("WEAVIATE_URL") or "").strip()
         _weaviate_port_env = (os.getenv("WEAVIATE_PORT") or "").strip()
-        WEAVIATE_URL = _weaviate_url_env or f"http://localhost:{_weaviate_port_env or 8081}"
+        WEAVIATE_URL = _weaviate_url_env or f"http://127.0.0.1:{_weaviate_port_env or 8081}"
         weaviate_url = urlparse(WEAVIATE_URL)
         weaviate_host = weaviate_url.hostname or "localhost"
         weaviate_port = weaviate_url.port or 8081
@@ -556,7 +648,16 @@ def get_chunks_from_weaviate(title: str, file_path: str = "") -> list[tuple[int,
             disable_weaviate_client_pypi_check()
         except Exception:
             pass
-        client = weaviate.connect_to_local(host=weaviate_host, port=weaviate_port, grpc_port=weaviate_grpc)
+        additional_config = None
+        try:
+            from vco_lib.loopback_address import connect_host
+            from vco_lib.weaviate_helpers import direct_grpc_config
+            additional_config = direct_grpc_config(weaviate_host)
+            weaviate_host = connect_host(weaviate_host, weaviate_port)
+        except ImportError:
+            pass
+        client = weaviate.connect_to_local(host=weaviate_host, port=weaviate_port, grpc_port=weaviate_grpc,
+                                           additional_config=additional_config)
         coll = client.collections.get(kg_collection)
         chunk_filter = Filter.by_property("title").equal(title)
         if file_path:
@@ -577,8 +678,13 @@ def get_chunks_from_weaviate(title: str, file_path: str = "") -> list[tuple[int,
         return []
 
 
-def stored_entry_is_usable(entry: dict) -> bool:
+def stored_entry_is_usable(entry: dict, body: "str | None" = None) -> bool:
     """True when a cached sidecar entry actually holds summaries.
+
+    With *body* (the note's text), a stored text that is not shorter than it
+    is not a summary either: the next ordinary run rewrites the entry, once —
+    what it writes is shorter, or recorded as ``omitted``. How much of the note
+    the older generator read is NOT a reason: such entries stay as they are.
 
     v0.2.92 WP-Q: the content-hash gate is correct and stays (it is why an
     unchanged node costs 0 s instead of ~34 s). What it must NOT do is
@@ -593,10 +699,16 @@ def stored_entry_is_usable(entry: dict) -> bool:
     """
     if not isinstance(entry, dict):
         return False
-    if _sb.is_non_answer(entry.get("description")):
-        return False
-    if _sb.is_non_answer(entry.get("summary")):
-        return False
+    from vco_lib.summary_length import NOTE_LEVELS, is_omitted, is_shorter
+
+    for level in NOTE_LEVELS:
+        text = entry.get(level)
+        if not text and is_omitted(entry, level):
+            continue
+        if _sb.is_non_answer(text):
+            return False
+        if body is not None and not is_shorter(text, body):
+            return False
     # Chunk summaries are optional ENRICHMENT: a stored one that is a
     # non-answer invalidates the entry, but a MISSING one does not. Absent
     # is not poisoned, and treating it as poisoned would re-run the two
@@ -669,8 +781,8 @@ def _record_refusal(formats: dict, rel_path: str, title: str, c_hash: str,
         "refused_at": datetime.now(timezone.utc).isoformat(),
         "refusal": str(exc),
         "content_hash": c_hash,
-        "backend": _BACKEND_CACHE.get("choice", "?"),
-        "model": _sb.tier_model(_BACKEND_CACHE.get("choice", "?")),
+        "backend": _sb.served_backend(),
+        "model": _sb.tier_model(_sb.served_backend()),
     }
 
 
@@ -680,7 +792,8 @@ def _process_node_bulk(
     """Process one node in ``--all`` mode. Returns a status string.
 
     Status values: ``"skipped"``, ``"generated"``, ``"dry_run"``,
-    ``"archived"``, ``"archived_dropped"``, ``"untitled"``,
+    ``"archived"``, ``"archived_dropped"``, ``"empty"``, ``"own_text"``
+    (too short to summarize: recorded, no model call),
     ``"refused:<msg>"``, ``"nonanswer:<msg>"``, ``"error:<msg>"`` (the first four keep the
     retired bulk generator's contract, so the progress/tally lines callers
     parse are unchanged). Every LLM call goes through the shared ladder.
@@ -702,7 +815,7 @@ def _process_node_bulk(
         # as an ``error:`` it made every ``--all`` exit 1, so kg-sync re-raised
         # ``kg_node_formats_refresh_failed`` after every sync and no retry
         # could ever clear it. A named skip, like the single-file mode's.
-        return "untitled"
+        return "empty"
     rel_path = _sidecar_key(file_path)
 
     # Archived nodes skip the summarization entirely (owner decision
@@ -720,15 +833,17 @@ def _process_node_bulk(
     if (
         not force
         and existing.get("content_hash") == c_hash
-        and stored_entry_is_usable(existing)
+        and stored_entry_is_usable(existing, body)
     ):
         return "skipped"
     if dry_run:
         return "dry_run"
+    if too_short_to_summarize(body):
+        formats[rel_path] = own_text_entry(title, c_hash)
+        return "own_text"
 
     try:
-        description = generate_description(title, body)
-        summary = generate_summary(title, body)
+        formats[rel_path] = build_node_entry(title, body, c_hash, rel_path)
     except _sb.ContentRefusal as exc:
         # Owner ruling 2026-10-18: a refusal does NOT descend tiers and is
         # NOT an error — the node is flagged refused in the sidecar (a
@@ -736,44 +851,14 @@ def _process_node_bulk(
         # it, since the flagged entry is never a usable one.
         _record_refusal(formats, rel_path, title, c_hash, exc)
         return f"refused:{exc}"
-    except _sb.NonAnswerResponse as exc:
-        # A non-refusal non-answer: never cached (the hash gate must not
-        # freeze it) and NOT an error for the exit code — with nothing
+    except (_sb.NonAnswerResponse, _sb.IncompleteReply) as exc:
+        # A non-refusal non-answer, or no complete text from the last tier:
+        # never cached (the hash gate must not freeze it) and NOT an error for the exit code — with nothing
         # cached the next ordinary sync retries the node anyway.
         return f"nonanswer:{exc}"
     except RuntimeError as exc:
         return f"error:{exc}"
 
-    entry: dict = {
-        "title": title,
-        "description": description,
-        "summary": summary,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "content_hash": c_hash,
-        "backend": _BACKEND_CACHE.get("choice", "?"),
-        "model": _sb.tier_model(_BACKEND_CACHE.get("choice", "?")),
-    }
-
-    chunks = get_chunks_from_weaviate(title, rel_path)
-    total_chunks = len(chunks) if chunks else 1
-    if total_chunks > 1:
-        chunk_summaries = {}
-        for cn, chunk_content in chunks:
-            try:
-                cs = generate_chunk_summary(title, cn, total_chunks, chunk_content)
-            except RuntimeError as exc:
-                # Includes NonAnswerResponse. Omitting the chunk keeps the
-                # (valid) whole-node description + summary; caching a
-                # non-answer here would make the entry unusable AND
-                # hash-frozen. The omission is regenerated next run.
-                log(f"    Chunk {cn}: not stored — {exc}")
-                continue
-            chunk_summaries[str(cn)] = cs
-        if chunk_summaries:
-            entry["chunk_summaries"] = chunk_summaries
-        entry["total_chunks"] = total_chunks
-
-    formats[rel_path] = entry
     return "generated"
 
 
@@ -796,8 +881,8 @@ def _run_bulk(args: argparse.Namespace) -> int:
     * ``0`` — the pass COMPLETED. Nodes may have been skipped (unchanged,
       archived), refused (``refused:`` — flagged in the sidecar, retried by
       the next ordinary sync; owner ruling 2026-10-18) or unanswered
-      (``nonanswer:`` — nothing cached), or have no title (``untitled`` —
-      nothing to summarize under; each is named, and listed again after the
+      (``nonanswer:`` — nothing cached), or have no text (``empty`` —
+      nothing to summarize; each is named, and listed again after the
       tally): those ARE success; the tally line names the counts so nothing
       is invisible.
     * ``1`` — a node errored for a non-refusal reason (a tier's transport
@@ -856,8 +941,8 @@ def _run_bulk(args: argparse.Namespace) -> int:
 
     total = len(files)
     skipped = generated = errors = dry_count = archived_count = 0
-    nonanswers = refused = 0
-    untitled: list = []
+    nonanswers = refused = own_text = 0
+    empty: list = []
     started = time.time()
     for i, file_path in enumerate(files, 1):
         node_start = time.time()
@@ -874,12 +959,14 @@ def _run_bulk(args: argparse.Namespace) -> int:
             # The marker substring is load-bearing (ARCHIVED_SKIP_MARKER —
             # the launcher's ARCHIVED_MARKER matches it).
             print(f"[{i}/{total}] SKIP  {rel} (archived, skipping)")
-        elif status == "untitled":
-            untitled.append(rel)
+        elif status == "empty":
+            empty.append(rel)
             print(
-                f"[{i}/{total}] SKIP  {rel} (no title: neither a frontmatter "
-                f"title nor an H1 — add one to get a summary)"
+                f"[{i}/{total}] SKIP  {rel} (no text to summarize)"
             )
+        elif status == "own_text":
+            own_text += 1
+            print(f"[{i}/{total}] SKIP  {rel} ({OWN_TEXT_MARKER})")
         elif status == "dry_run":
             dry_count += 1
             print(f"[{i}/{total}] DRY   {rel}")
@@ -909,7 +996,7 @@ def _run_bulk(args: argparse.Namespace) -> int:
         # kill mid-run leaves a valid sidecar holding everything finished so
         # far. Dry-run writes nothing; unchanged runs rewrite nothing.
         if not args.dry_run and (
-            status in ("generated", "archived_dropped")
+            status in ("generated", "own_text", "archived_dropped")
             or status.startswith("refused:")
         ):
             # Merge ONLY this node's key into the sidecar as it is on disk
@@ -926,14 +1013,17 @@ def _run_bulk(args: argparse.Namespace) -> int:
         f"refused: {refused}, "
         f"non-answer: {nonanswers}, "
         f"dry-run: {dry_count}, errors: {errors}, archived: {archived_count}"
-        + (f", no title: {len(untitled)}" if untitled else "")
+        + (f", no text: {len(empty)}" if empty else "")
+        + (f", short notes shown as they are: {own_text}" if own_text else "")
     )
-    if untitled:
+    if empty:
         print(
-            f"Skipped {len(untitled)} node(s) without a title (not an error; "
-            f"add a frontmatter `title:` or an H1): " + ", ".join(untitled)
+            f"Skipped {len(empty)} node(s) without any text (not an error): "
+            + ", ".join(empty)
         )
-    if not args.dry_run and (generated or archived_count or refused):
+    if not args.dry_run and (
+        generated or archived_count or refused or own_text
+    ):
         print(f"Sidecar saved incrementally to {FORMATS_PATH}")
     return 1 if errors else 0
 
@@ -979,8 +1069,7 @@ def main():
 
     title, full_text, body = read_node(file_path)
     if not title:
-        # Pre-write hook should have blocked this, but guard anyway.
-        log(f"  No title in {rel_path} (pre-write hook should have caught this), skipping")
+        log(f"  No text in {rel_path}, skipping")
         sys.exit(0)
 
     c_hash = content_hash(full_text)
@@ -1013,7 +1102,7 @@ def main():
 
     existing = formats.get(rel_path, {})
     if not args.force and existing.get("content_hash") == c_hash:
-        if stored_entry_is_usable(existing):
+        if stored_entry_is_usable(existing, body):
             print(f"  {title}: unchanged (hash match), skipping")
             sys.exit(0)
         # Wording deliberately avoids the phrase the launcher and
@@ -1025,12 +1114,17 @@ def main():
         if existing.get("refused"):
             log(f"  {title}: flagged refused on an earlier run — retrying now")
         else:
-            log(f"  {title}: cached entry holds a non-answer, not a summary — "
-                f"regenerating it now")
+            log(f"  {title}: cached entry holds no usable summary (a "
+                f"non-answer, or a text as long as the note) — rewriting it now")
 
     if args.dry_run:
         # Before backend selection: a dry run neither probes nor calls a model.
         print(f"  {title}: dry-run — would generate summaries (nothing written)")
+        sys.exit(0)
+
+    if too_short_to_summarize(body):
+        save_one_entry(rel_path, own_text_entry(title, c_hash))
+        log(f"  {title}: {OWN_TEXT_MARKER} (no model call)")
         sys.exit(0)
 
     if select_backend() == "skip":
@@ -1039,8 +1133,7 @@ def main():
     log(f"  Generating summaries for: {title}")
 
     try:
-        description = generate_description(title, body)
-        summary = generate_summary(title, body)
+        entry = build_node_entry(title, body, c_hash, rel_path)
     except _sb.ContentRefusal as exc:
         # Owner ruling 2026-10-18: the model REFUSED the content. Do not
         # descend tiers, do not cache anything as a summary — flag the node
@@ -1052,7 +1145,7 @@ def main():
         _record_refusal(formats, rel_path, title, c_hash, exc)
         save_one_entry(rel_path, formats[rel_path])
         sys.exit(0)
-    except _sb.NonAnswerResponse as exc:
+    except (_sb.NonAnswerResponse, _sb.IncompleteReply) as exc:
         # Writing this would poison the sidecar and the hash gate would
         # then freeze it. Fail loudly instead: the launcher records the
         # node as failed and the user can see why.
@@ -1061,40 +1154,8 @@ def main():
     except RuntimeError as exc:
         log(f"  {title}: summary generation failed — {exc}")
         sys.exit(1)
-    print(f"  Description: {description[:80]}...")
-    print(f"  Summary: {summary[:80]}...")
-
-    entry: dict = {          # mixed value types (str + int + dict)
-        "title": title,
-        "description": description,
-        "summary": summary,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "content_hash": c_hash,
-        "backend": _BACKEND_CACHE.get("choice", "?"),
-        "model": _sb.tier_model(_BACKEND_CACHE.get("choice", "?")),
-    }
-
-    chunks = get_chunks_from_weaviate(title, rel_path)
-    total_chunks = len(chunks) if chunks else 1
-
-    if total_chunks > 1:
-        print(f"  Multi-chunk node ({total_chunks} chunks), generating per-chunk summaries...")
-        chunk_summaries = {}
-        for cn, chunk_content in chunks:
-            try:
-                cs = generate_chunk_summary(title, cn, total_chunks, chunk_content)
-            except RuntimeError as exc:
-                # Includes NonAnswerResponse. Omitting the chunk keeps the
-                # (valid) whole-node description + summary; caching a
-                # non-answer here would make the entry unusable AND
-                # hash-frozen. The omission is regenerated next run.
-                log(f"    Chunk {cn}: not stored — {exc}")
-                continue
-            chunk_summaries[str(cn)] = cs
-            print(f"    Chunk {cn}: {cs[:60]}...")
-        if chunk_summaries:
-            entry["chunk_summaries"] = chunk_summaries
-        entry["total_chunks"] = total_chunks
+    for level in ("description", "summary", "chunk_summaries"):
+        print(f"  {level}: {str(entry.get(level) or 'none stored')[:80]}")
 
     save_one_entry(rel_path, entry)
     log(f"  Saved {rel_path} via {entry['backend']}")

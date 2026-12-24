@@ -344,7 +344,7 @@ class PackRetirementTransitionTests(_PackCase):
             _FIXTURE_TABLE, encoding="utf-8")
         # A plain update orphan-removes the unmodified former-default copy.
         upd = self._install(update_mode=True)
-        self.assertIn(str(Path(".claude/agents/alpha-agent.md")),
+        self.assertIn(Path(".claude/agents/alpha-agent.md").as_posix(),
                       upd["actions"]["orphan-deleted"])
         self.assertFalse(installed.exists())
 

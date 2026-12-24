@@ -366,6 +366,15 @@ if [ -n "$AGENT_ID" ] && [ -f "$SCRIPT_DIR/_lib/worktree-records.sh" ]; then
     fi
 fi
 
+# v0.2.113: an agent that once stopped before it finished and now ended a turn
+# normally is off that list (vco_lib/agent_stopped.py). No row of THIS agent,
+# no interpreter. The quoted form is what that module writes.
+if [ -n "$AGENT_ID" ] && [ -f "$STATE_DIR/agent_stopped.jsonl" ] && \
+    grep -qF "\"agent_id\": \"$AGENT_ID\"" "$STATE_DIR/agent_stopped.jsonl" 2>/dev/null && \
+    command -v vco_agent_alerts_payload >/dev/null 2>&1; then
+    printf '%s' "$HOOK_STDIN" | vco_agent_alerts_payload "$SCRIPT_DIR" "$PROJECT_ROOT" finished || true
+fi
+
 # Step 1b (v0.2.102 W6-Q follow-up; v0.2.107 REAP-INTERIM): decide the agent's
 # worktree, but NEVER remove it here. worktree-guard creates every isolated
 # agent's worktree, and for a hook-created worktree the harness neither

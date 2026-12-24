@@ -38,7 +38,7 @@ def get_git_dates(file_path: Path) -> Tuple[Optional[str], Optional[str]]:
         result = subprocess.run(
             ["git", "log", "--follow", "--diff-filter=A", "--format=%aI", "--", str(file_path)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             check=True
         )
         created_iso = result.stdout.strip().split('\n')[-1] if result.stdout.strip() else None
@@ -52,7 +52,7 @@ def get_git_dates(file_path: Path) -> Tuple[Optional[str], Optional[str]]:
         result = subprocess.run(
             ["git", "log", "--follow", "-1", "--format=%aI", "--", str(file_path)],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             check=True
         )
         updated_iso = result.stdout.strip()
@@ -187,7 +187,7 @@ def add_frontmatter(file_path: Path, dry_run: bool = False, update: bool = False
         rel_path = file_path.name
 
     # Read current content
-    content = file_path.read_text()
+    content = file_path.read_text(encoding="utf-8")
 
     # Check for existing frontmatter
     has_fm = has_frontmatter(content)
@@ -234,7 +234,7 @@ def add_frontmatter(file_path: Path, dry_run: bool = False, update: bool = False
         print(f"     Title: {title}, Type: {node_type}, Status: {status}")
         print(f"     Created: {created}, Updated: {updated}")
     else:
-        file_path.write_text(new_content)
+        file_path.write_text(new_content, encoding="utf-8")
         print(f"  ✅ {'Updated' if action == 'update' else 'Added'} frontmatter: {rel_path}")
 
     return True
@@ -313,4 +313,7 @@ def main():
 
 
 if __name__ == "__main__":
+    from vco_lib.console_text import harden_stdio
+
+    harden_stdio()
     exit(main())

@@ -305,11 +305,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if found is None:
             sys.stdout.write(json.dumps({"ok": False, "error": "a settings file could not be read"}) + "\n")
             return 1
-        sys.stdout.write(json.dumps({"ok": True, "found": found}, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps({"ok": True, "found": found}) + "\n")
         return 0
     outcome = anchor_relative_hooks(folder, dry_run=args.dry_run)
     ok = not outcome["refused"]
-    sys.stdout.write(json.dumps({"ok": ok, "dry_run": args.dry_run, **outcome}, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps({"ok": ok, "dry_run": args.dry_run, **outcome}) + "\n")
     return 0 if ok else 1
 
 

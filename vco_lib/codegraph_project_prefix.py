@@ -34,13 +34,16 @@ Resolution order (:func:`resolve`)
    (``config_projection`` pins the binding prefix there);
 3. the binding row read straight from ``launcher.db``
    (:meth:`vco_lib.project_identity.ProjectIdentity.authoritative_codegraph_prefix`);
-4. a NAME, only when no binding exists — ``PROJECT_NAME`` from the settings
-   env, the registered name, or the folder basename (the analyzer's own
+4. ``CODE_GRAPH_PROJECT`` in ``.claude/env``, the shell-sourced copy of the same
+   projection (v0.2.113: after the binding, because nothing refreshes a shell
+   file a user edits);
+5. a NAME, only when no binding exists — ``PROJECT_NAME`` from the project's
+   env (settings, then ``.claude/env``), the registered name, or the folder basename (the analyzer's own
    ``--project`` default), with the collision and unreadable-registry refusals
    documented on :func:`_derived_name`. Consumers sanitize it exactly as the
    analyzer does (``sanitize_collection_prefix`` is idempotent on a prefix).
 
-Tiers 1-3 are AUTHORITATIVE; a caller that must not act on a guess passes
+Tiers 1-4 are AUTHORITATIVE; a caller that must not act on a guess passes
 ``authoritative_only=True``.
 
 Third-party auto-heal (:func:`heal_slug_prefix_divergence`)
@@ -128,7 +131,7 @@ def _hub_prefix(folder: Path) -> str:
         from vco_lib.project_config import resolve as _hub_resolve
 
         return (_hub_resolve(folder).code_graph_collection_prefix or "").strip()
-    except Exception:  # noqa: BLE001 — the hub is one tier of four
+    except Exception:  # noqa: BLE001 — the hub is one tier of five
         return ""
 
 
@@ -150,7 +153,7 @@ def _env_str(env: dict, key: str) -> str:
 
 
 def _derived_name(folder: Path, env: dict, snapshot: Any, registered: Any) -> str:
-    """Tier 4 — a NAME, used only when no binding answered.
+    """Tier 5 — a NAME, used only when no binding answered.
 
     * ``PROJECT_NAME`` from the settings env, else the registered name;
     * an unregistered folder on a readable registry → the basename (the
@@ -182,6 +185,17 @@ def _derived_name(folder: Path, env: dict, snapshot: Any, registered: Any) -> st
     return "" if _pid.normalise_for_match(basename) in taken else basename
 
 
+def _shell_env_value(folder: Path, key: str) -> str:
+    """``key`` from the project's env files, or "" when they cannot be read: a
+    broken settings file must not keep a project from its own code graph."""
+    try:
+        from vco_lib.knowledge_residue import project_env_value
+
+        return project_env_value(folder, key) or ""
+    except Exception:  # noqa: BLE001 — the next source answers
+        return ""
+
+
 def resolve(folder: Path | str) -> PrefixResolution:
     """Resolve ``folder``'s code-graph collection prefix (module docstring
     for the order). Never raises; ``PrefixResolution("")`` when nothing
@@ -204,7 +218,12 @@ def resolve(folder: Path | str) -> PrefixResolution:
             bound = registered.authoritative_codegraph_prefix()
             if bound:
                 return PrefixResolution(bound, SOURCE_BINDING)
-        name = _derived_name(folder, env, snap, registered)
+        shell_cg = _shell_env_value(folder, "CODE_GRAPH_PROJECT")
+        if shell_cg:
+            return PrefixResolution(shell_cg, SOURCE_SETTINGS)
+        name = _derived_name(
+            folder, {"PROJECT_NAME": _shell_env_value(folder, "PROJECT_NAME")},
+            snap, registered)
     except Exception:  # noqa: BLE001 — could not look is never a verdict
         return PrefixResolution("")
     return PrefixResolution(name, SOURCE_DERIVED if name else "")
@@ -213,7 +232,7 @@ def resolve(folder: Path | str) -> PrefixResolution:
 def resolve_codegraph_prefix(folder: Path | str, *,
                              authoritative_only: bool = False) -> str:
     """The prefix (or "" when unresolved). With ``authoritative_only`` a
-    tier-4 name is refused too — for callers that have their own default."""
+    tier-5 name is refused too — for callers that have their own default."""
     res = resolve(folder)
     if authoritative_only and not res.authoritative:
         return ""

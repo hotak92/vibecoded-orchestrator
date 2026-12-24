@@ -40,13 +40,18 @@ def _bash() -> str:
     return exe
 
 
+#: The smoke starts the launcher in its own session (Linux; macOS and Git Bash
+#: have no such command).
+needs_setsid = pytest.mark.skipif(shutil.which("setsid") is None, reason="setsid not installed")
+
+
 def _stub_launcher(tmp_path: Path) -> Path:
     """A 'launcher' that prints the boot marker and leaves a footprint."""
     binary = tmp_path / "bin" / "vct-launcher"
     binary.parent.mkdir(parents=True)
     binary.write_text(
         "#!/bin/sh\n"
-        f"echo RAN > '{tmp_path}/ran.txt'\n"
+        f"echo RAN > '{tmp_path.as_posix()}/ran.txt'\n"
         f"echo '{MARKER}'\n"
         "sleep 5\n",
         encoding="utf-8",
@@ -72,7 +77,7 @@ def _minimal_env(tmp_path: Path, **extra: str) -> dict[str, str]:
 
 def _run(tmp_path: Path, binary: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [_bash(), str(SMOKE), str(binary), "20"],
+        [_bash(), str(SMOKE), binary.as_posix(), "20"],
         capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=120,
     )
 
@@ -89,6 +94,7 @@ def test_no_xvfb_and_a_real_display_refuses_without_running_the_launcher(tmp_pat
     )
 
 
+@needs_setsid
 def test_the_explicit_opt_in_runs_it_and_says_so(tmp_path):
     binary = _stub_launcher(tmp_path)
     proc = _run(tmp_path, binary, _minimal_env(tmp_path, VCT_BOOT_SMOKE_REAL_DISPLAY="1"))
@@ -98,18 +104,19 @@ def test_the_explicit_opt_in_runs_it_and_says_so(tmp_path):
     assert "PASS: setup complete" in proc.stdout
 
 
+@needs_setsid
 def test_a_pinned_xvfb_run_is_used_as_the_runner(tmp_path):
     binary = _stub_launcher(tmp_path)
     fake_xvfb = tmp_path / "fake-xvfb-run"
     fake_xvfb.write_text(
         "#!/bin/sh\n"
-        f"echo XVFB > '{tmp_path}/xvfb.txt'\n"
+        f"echo XVFB > '{tmp_path.as_posix()}/xvfb.txt'\n"
         '# xvfb-run signature: xvfb-run --auto-servernum <cmd...>\n'
         'shift\nexec "$@"\n',
         encoding="utf-8",
     )
     fake_xvfb.chmod(fake_xvfb.stat().st_mode | stat.S_IXUSR)
-    proc = _run(tmp_path, binary, _minimal_env(tmp_path, VCT_BOOT_SMOKE_XVFB_RUN=str(fake_xvfb)))
+    proc = _run(tmp_path, binary, _minimal_env(tmp_path, VCT_BOOT_SMOKE_XVFB_RUN=fake_xvfb.as_posix()))
     assert proc.returncode == 0, f"rc={proc.returncode}\n{proc.stdout}\n{proc.stderr}"
     assert (tmp_path / "xvfb.txt").exists(), "the pinned xvfb-run was not used"
     assert (tmp_path / "ran.txt").exists()
@@ -141,7 +148,7 @@ def test_check_display_mode_reports_the_rule_without_a_binary(tmp_path):
     fake_xvfb.write_text("#!/bin/sh\nshift\nexec \"$@\"\n", encoding="utf-8")
     fake_xvfb.chmod(fake_xvfb.stat().st_mode | stat.S_IXUSR)
     pinned = subprocess.run([_bash(), str(SMOKE), "--check-display"], capture_output=True, text=True,
-                            env=_minimal_env(tmp_path, VCT_BOOT_SMOKE_XVFB_RUN=str(fake_xvfb)),
+                            env=_minimal_env(tmp_path, VCT_BOOT_SMOKE_XVFB_RUN=fake_xvfb.as_posix()),
                             cwd=str(tmp_path), timeout=60)
     assert pinned.returncode == 0 and "headless via" in pinned.stdout
 
@@ -151,6 +158,7 @@ def test_check_display_mode_reports_the_rule_without_a_binary(tmp_path):
     assert opted.returncode == 0 and "explicit opt-in" in opted.stdout
 
 
+@needs_setsid
 def test_the_launcher_runs_from_a_scratch_root_and_the_checkout_stays_untouched(tmp_path):
     """The launcher resolves its install root by walking up from its own binary
     to `vct-module.json`. A binary inside the checkout therefore treats the
@@ -181,7 +189,7 @@ def test_the_launcher_runs_from_a_scratch_root_and_the_checkout_stays_untouched(
     fake_xvfb.write_text("#!/bin/sh\nshift\nexec \"$@\"\n", encoding="utf-8")
     fake_xvfb.chmod(fake_xvfb.stat().st_mode | stat.S_IXUSR)
 
-    proc = _run(tmp_path, binary, _minimal_env(tmp_path, VCT_BOOT_SMOKE_XVFB_RUN=str(fake_xvfb)))
+    proc = _run(tmp_path, binary, _minimal_env(tmp_path, VCT_BOOT_SMOKE_XVFB_RUN=fake_xvfb.as_posix()))
     assert proc.returncode == 0, f"rc={proc.returncode}\n{proc.stdout}\n{proc.stderr}"
     assert "running a copy from scratch root" in proc.stdout
     root_seen = (tmp_path / "root-seen.txt").read_text(encoding="utf-8").strip()

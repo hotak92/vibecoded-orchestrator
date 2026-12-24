@@ -210,6 +210,7 @@ def main(argv=None):
     ap.add_argument("--hook-format", action="store_true")
     ap.add_argument("--source-file")
     ap.add_argument("--exclude-file")
+    ap.add_argument("--with-symbols")
     ap.add_argument("--indexed-revision", action="store_true")
     a = ap.parse_args(argv)
     print("CODE: alpha_widget | function | def src/widget.py:1 | callers: [beta]")

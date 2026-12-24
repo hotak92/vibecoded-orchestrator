@@ -700,7 +700,7 @@ def _git(changed: List[str], deleted: List[str]):
         if "rev-parse" in cmd:
             return subprocess.CompletedProcess(cmd, 0, "abc\n", "")
         if "--name-only" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, "\n".join(changed) + "\n", "")
+            return subprocess.CompletedProcess(cmd, 0, "".join(f"{c}\0" for c in changed), "")
         out = "".join(f"D\0{d}\0" for d in deleted)
         return subprocess.CompletedProcess(cmd, 0, out, "")
     return run

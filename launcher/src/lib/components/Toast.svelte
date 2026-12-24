@@ -21,7 +21,13 @@
       onfocusin={() => toast.setHovered(t.id, true)}
       onfocusout={() => toast.setHovered(t.id, false)}
     >
-      <span class="toast-msg">{t.message}</span>
+      <span class="toast-msg">
+        {t.message}
+        {#if t.action}
+          {@const action = t.action}
+          <button class="toast-action" onclick={() => toast.act(t.id, action)}>{action.label}</button>
+        {/if}
+      </span>
       <button class="toast-x" onclick={() => toast.dismiss(t.id)} aria-label="Dismiss">×</button>
     </div>
   {/each}
@@ -46,6 +52,12 @@
   .toast-error { border-color: rgba(255,99,99,0.5); background: #2a1818; }
   .toast-info { border-color: rgba(123,95,255,0.4); }
   .toast-msg { flex: 1; line-height: 1.4; word-break: break-word; }
+  .toast-action {
+    display: block; margin-top: 6px; padding: 0;
+    background: none; border: none; color: var(--color-teal);
+    font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline;
+  }
+  .toast-action:hover { color: var(--color-teal-hover); }
   .toast-x {
     background: none; border: none; color: #888; cursor: pointer;
     font-size: 16px; line-height: 1; padding: 0 2px;

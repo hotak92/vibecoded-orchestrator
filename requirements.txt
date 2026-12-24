@@ -2,8 +2,8 @@
 # All licenses verified: MIT, Apache 2.0, or BSD-3-Clause
 
 # ─── MCP SDK ───
-# MCP Python SDK (MIT) — required for weaviate-kg, ollama, and search MCP
-# servers. All three import the bundled FastMCP submodule of the official
+# MCP Python SDK (MIT) — required for VCO's Python MCP servers (weaviate-kg).
+# They import the bundled FastMCP submodule of the official
 # Anthropic SDK via `from mcp.server.fastmcp import FastMCP`.
 # (The standalone PyPI `fastmcp` package is NOT a dependency — its only
 # call site, an unused `ToolResult` import in weaviate_mcp/server.py, was
@@ -38,7 +38,9 @@ asyncpg>=0.31.0
 
 # ─── Code embedding service (runs in container, but needed for CPU fallback) ───
 # sentence-transformers (Apache 2.0)
-sentence-transformers>=5.4.1
+# Not on an Intel Mac with Python 3.13+: it needs torch, and no torch wheel
+# exists there (see the PyTorch block below).
+sentence-transformers>=5.4.1; sys_platform != "darwin" or platform_machine != "x86_64" or python_version < "3.13"
 # transformers pinned <4.50 because CodeSage-Large-v2's
 # `modeling_codesage.py` (loaded via trust_remote_code) has TWO
 # distinct incompatibilities with newer transformers:
@@ -83,7 +85,21 @@ transformers>=4.40.0,<4.50.0
 #   pip install torch --index-url https://download.pytorch.org/whl/cpu
 #   pip install torch --index-url https://download.pytorch.org/whl/cu126
 # before running `pip install -r requirements.txt`. See KNOWN_ISSUES.md.
-torch>=2.11.0
+#
+# Intel Macs (macOS x86_64, best effort): the last PyTorch with a wheel there is
+# 2.2.2, for CPython 3.8-3.12 (https://pypi.org/project/torch/2.2.2/#files). It
+# is built against the numpy 1 ABI, hence the numpy cap. On Python 3.13+ no
+# wheel exists, so torch and sentence-transformers are left out: nothing VCO
+# runs on the host imports them (code embedding and the RL reranker run in
+# containers; without a GPU the hardware ladder picks a code model the local
+# model server serves). cryptography (needed by mcp and weaviate-client) stopped
+# shipping macOS x86_64 wheels with 49; a newer one would be compiled from
+# source with Rust + OpenSSL. MUST MATCH pyproject.toml [mcp]; locked by
+# tests/test_v02113_intel_mac_requirements.py.
+torch>=2.11.0; sys_platform != "darwin" or platform_machine != "x86_64"
+torch==2.2.2; sys_platform == "darwin" and platform_machine == "x86_64" and python_version < "3.13"
+numpy<2; sys_platform == "darwin" and platform_machine == "x86_64" and python_version < "3.13"
+cryptography<49; sys_platform == "darwin" and platform_machine == "x86_64"
 
 # ─── FastAPI (code embedding service HTTP server) ───
 # FastAPI (MIT) + uvicorn (BSD-3-Clause)

@@ -42,6 +42,8 @@ import shlex
 import sys
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
+
+from vco_lib import remedy_shell
 from vco_lib.code_embed_serving import (
     CODE_EMBED_IN_STACK_KEY,
     code_embed_in_stack,
@@ -202,10 +204,7 @@ def manual_compose_command(
     if isinstance(command, str):
         rendered = command
     elif windows:
-        # PowerShell's literal form: single-quote EVERY argv element and double
-        # embedded apostrophes. The call operator invokes the quoted exe path.
-        rendered = "& " + " ".join(
-            "'" + str(arg).replace("'", "''") + "'" for arg in command)
+        rendered = remedy_shell.powershell_line(command)
     else:
         rendered = shlex.join(command)
     host = network_bind_host(app_state)

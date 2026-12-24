@@ -13,15 +13,13 @@ if (-not (Test-Path $Target)) {
     exit 1
 }
 
-$Python = $null
-foreach ($cand in @("python", "python3", "py")) {
-    $cmd = Get-Command $cand -ErrorAction SilentlyContinue
-    if ($cmd) { $Python = $cand; break }
-}
-if (-not $Python) {
-    Write-Error "No Python interpreter found on PATH (need python, python3, or py)"
+# The hooks' interpreter lookup: the VCO venv, else a REAL Python on PATH
+# (never the Microsoft Store stub a bare `python` starts on Windows).
+. (Join-Path $ScriptDir "../hooks/_lib/find-python.ps1")
+if (-not $PY) {
+    Write-Error "No Python interpreter found"
     exit 1
 }
 
-& $Python $Target @args
+& $PY $Target @args
 exit $LASTEXITCODE

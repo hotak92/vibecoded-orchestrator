@@ -53,9 +53,9 @@
 #      fail the launch). No identifier → plain no-op.
 #   3. Derive `<toplevel>/.claude/worktrees/<sanitized-id>` and run
 #      `git worktree add --detach <path> HEAD` — or, when the repository has
-#      no commits yet (unborn HEAD), detach it at a snapshot commit of the
-#      working tree built through a throwaway index, with a notice saying so
-#      (v0.2.102 W6-Q).
+#      no commits yet (unborn HEAD), or HEAD holds only VCO's knowledge
+#      notes, detach it at a snapshot commit of the working tree built through
+#      a throwaway index, with a notice saying so (v0.2.102 W6-Q).
 #        • already a registered worktree (re-fire / retry) → idempotent
 #          success: echo it, exit 0.
 #        • `git worktree add` FAILS → LOUD abort: log the reason, print it
@@ -374,12 +374,32 @@ write_notice() {
     printf '%s\n' "$1" > "$NOTICE_DIR/notice-$WT_NAME.txt" 2>/dev/null || true
 }
 
+# inner_repos_note - for an `agent-*` launch WITHOUT a lane reservation: what
+# vco_lib.inner_repos says when the project holds git repositories of its own,
+# whose code no worktree of the project's repository contains. Prints the text
+# for the agent's notice; the module also files it for the coordinator
+# (agent-alerts-deliver). Prints nothing when there are none, or when the VCO
+# venv cannot be resolved (other hooks report that broken install). MUST MATCH
+# Get-InnerReposNote in worktree-guard.ps1.
+inner_repos_note() {
+    case "$WT_NAME" in agent-*) ;; *) return 0 ;; esac
+    [ -n "$PROJECT_ROOT" ] && [ -f "$SCRIPT_DIR/_lib/resolve-vco-venv.sh" ] || return 0
+    VCO_VENV_PYTHON=""
+    # shellcheck source=_lib/resolve-vco-venv.sh disable=SC1091
+    . "$SCRIPT_DIR/_lib/resolve-vco-venv.sh"
+    resolve_vco_venv_python "$SCRIPT_DIR"
+    [ -n "$VCO_VENV_PYTHON" ] || return 0
+    "$VCO_VENV_PYTHON" -m vco_lib.inner_repos --project "$PROJECT_ROOT" --name "$WT_NAME" \
+        --session "$LAUNCH_SESSION" || true
+}
+
 # ── Lane reservation (v0.2.102 W6-AA) ─────────────────────────────────────
 # A coordinator that wants this isolated agent's worktree in ANOTHER repo (at
 # a chosen base, on a chosen branch) reserves it first:
 #   python -m vco_lib.lane_reservation reserve --project P --repo R --base B --branch N
 # The logic (FIFO claim by atomic rename, TTL, allow-list = P + P's enabled
-# code folders via the hub, `git -C R worktree add -b`, or adopting an
+# code folders via the hub + the repositories inside them, `git -C R worktree
+# add -b`, or adopting an
 # --existing-path) lives ONCE in vco_lib/lane_reservation.py; this block only
 # calls it. No pending file → nothing below runs and the guard behaves exactly
 # as before. Consume exit 3 = nothing to consume (all expired, or not an
@@ -455,7 +475,10 @@ if [ -z "$TOPLEVEL" ]; then
     if command -v realpath >/dev/null 2>&1; then
         RUN_DIR="$(realpath "$RUN_DIR" 2>/dev/null || printf '%s' "$RUN_DIR")"
     fi
-    write_notice "VCO worktree-guard: worktree isolation is OFF for this subagent. $RUN_DIR is not inside a git repository, so no isolated worktree can be created; you are working DIRECTLY in the project folder and every edit lands there immediately. Say this in your final report. Isolation turns on by itself once the folder is a git repository (git init)."
+    INNER_NOTE="$(inner_repos_note)"
+    write_notice "VCO worktree-guard: worktree isolation is OFF for this subagent. $RUN_DIR is not inside a git repository, so no isolated worktree can be created; you are working DIRECTLY in the project folder and every edit lands there immediately. Say this in your final report. Isolation turns on by itself once the folder is a git repository (git init).${INNER_NOTE:+
+
+$INNER_NOTE}"
     log_event "in_place" "not_a_repo" "$PROPOSED_PATH" "$RUN_DIR"
     record_launch "in_place" "$RUN_DIR" "" ""
     printf 'worktree-guard: %s is not a git repository - the subagent runs in place, without worktree isolation\n' "$RUN_DIR" >&2
@@ -485,17 +508,36 @@ TOPLEVEL_ABS="$(norm_path "$TOPLEVEL")"
 # the secrets guard's `read_env_files` rule reads). When that list cannot be
 # read (python or the script missing — a broken install) the snapshot is
 # REFUSED rather than taken without the exclusion.
+#
+# The same snapshot serves a repository whose HEAD holds only notes: VCO makes
+# one first commit in the local repository it creates (knowledge/ and
+# .gitignore, vco_lib/local_repo_first_commit.py), and a worktree of THAT
+# commit would lack the project's code. Told by HEAD's top level naming
+# nothing but those two while the working tree has other files that git would
+# add; once the user commits their code, HEAD is used again.
 BASE_REF="HEAD"
 BASE_REASON="worktree_add_detached_head"
 SNAP_CRED_EXCLUDED=""
+SNAP_WHY=""
 if ! git -C "$TOPLEVEL_ABS" rev-parse --verify -q 'HEAD^{commit}' >/dev/null 2>&1; then
+    SNAP_WHY="has no commits yet"
+    SNAP_REASON="worktree_add_snapshot_no_head"
+elif SNAP_TOP="$(git -C "$TOPLEVEL_ABS" ls-tree --name-only HEAD 2>/dev/null)" \
+    && [ -n "$SNAP_TOP" ] \
+    && ! printf '%s\n' "$SNAP_TOP" | grep -qvxF -e knowledge -e .gitignore \
+    && [ -n "$(git -C "$TOPLEVEL_ABS" ls-files --cached --others --exclude-standard --directory \
+        -- . ':(exclude)knowledge' ':(exclude).gitignore' ':(exclude).claude/worktrees' 2>/dev/null | head -1)" ]; then
+    SNAP_WHY="has only knowledge notes committed so far"
+    SNAP_REASON="worktree_add_snapshot_notes_only"
+fi
+if [ -n "$SNAP_WHY" ]; then
     SNAP_SECURITY="$SCRIPT_DIR/../scripts/bash_security.py"
     SNAP_GLOBS=""
     if [ -n "${PY:-}" ] && [ -f "$SNAP_SECURITY" ]; then
         SNAP_GLOBS="$("$PY" "$SNAP_SECURITY" --credential-file-globs 2>/dev/null || true)"
     fi
     if [ -z "$SNAP_GLOBS" ]; then
-        REASON="broken install: repository at $TOPLEVEL_ABS has no commits, and the credential-file list its snapshot must exclude could not be read (${PY:-no python interpreter} / $SNAP_SECURITY) - refusing to snapshot a working tree that may hold credential files; repair it with the project's bundle update (launcher: project Settings -> Update bundle)"
+        REASON="broken install: repository at $TOPLEVEL_ABS $SNAP_WHY, and the credential-file list its snapshot must exclude could not be read (${PY:-no python interpreter} / $SNAP_SECURITY) - refusing to snapshot a working tree that may hold credential files; repair it with the project's bundle update (launcher: project Settings -> Update bundle)"
         log_event "create_failed" "$REASON" "$PROPOSED_PATH" ""
         printf 'worktree-guard: ABORT - %s\n' "$REASON" >&2
         exit 1
@@ -513,7 +555,7 @@ EOF
 $SNAP_GLOBS
 EOF
     # The credential files this snapshot leaves out (named in the notice).
-    SNAP_CRED_EXCLUDED="$(git -C "$TOPLEVEL_ABS" ls-files --cached --others --exclude-standard \
+    SNAP_CRED_EXCLUDED="$(git -C "$TOPLEVEL_ABS" -c core.quotepath=off ls-files --cached --others --exclude-standard \
         -- "${SNAP_CRED_SPECS[@]}" 2>/dev/null | sort -u | head -20 | tr '\n' ' ' || true)"
     SNAP_TMP="$(mktemp -d 2>/dev/null || true)"
     SNAP_SHA=""
@@ -526,19 +568,19 @@ EOF
                 SNAP_SHA="$(GIT_AUTHOR_NAME="VCO worktree-guard" GIT_AUTHOR_EMAIL="worktree-guard@vco.invalid" \
                     GIT_COMMITTER_NAME="VCO worktree-guard" GIT_COMMITTER_EMAIL="worktree-guard@vco.invalid" \
                     git -C "$TOPLEVEL_ABS" -c commit.gpgsign=false commit-tree "$SNAP_TREE" \
-                    -m "VCO worktree-guard: snapshot of the working tree (repository has no commits yet)" 2>/dev/null || true)"
+                    -m "VCO worktree-guard: snapshot of the working tree (repository $SNAP_WHY)" 2>/dev/null || true)"
             fi
         fi
         rm -rf "$SNAP_TMP" 2>/dev/null || true
     fi
     if [ -z "$SNAP_SHA" ]; then
-        REASON="repository at $TOPLEVEL_ABS has no commits and a snapshot commit of its working tree could not be built: ${SNAP_ERR:-git write-tree/commit-tree failed}"
+        REASON="repository at $TOPLEVEL_ABS $SNAP_WHY and a snapshot commit of its working tree could not be built: ${SNAP_ERR:-git write-tree/commit-tree failed}"
         log_event "create_failed" "$REASON" "$PROPOSED_PATH" ""
         printf 'worktree-guard: ABORT - %s\n' "$REASON" >&2
         exit 1
     fi
     BASE_REF="$SNAP_SHA"
-    BASE_REASON="worktree_add_snapshot_no_head"
+    BASE_REASON="$SNAP_REASON"
 fi
 
 # create_worktree ABS_PATH — run `git worktree add --detach ABS_PATH $BASE_REF`
@@ -548,7 +590,7 @@ fi
 # (per the strict contract — a failed create must be LOUD, never a silent
 # shared-tree fallback). Returns via exit; never returns normally on failure.
 create_worktree() {
-    local target="$1" reason existing add_err rec_mode
+    local target="$1" reason existing add_err rec_mode inner_note
     # Already registered at this exact path? (re-fire / retry) → success.
     # `git worktree list --porcelain` emits `worktree <abs-path>` lines.
     existing="$(git -C "$TOPLEVEL_ABS" worktree list --porcelain 2>/dev/null \
@@ -563,8 +605,13 @@ create_worktree() {
     # Detached HEAD is the safest base: no branch-name collisions across
     # parallel agents, and the agent gets a clean separate checkout of HEAD.
     if add_err="$(git -C "$TOPLEVEL_ABS" worktree add --detach "$target" "$BASE_REF" 2>&1)"; then
+        inner_note="$(inner_repos_note)"
         if [ "$BASE_REF" != "HEAD" ]; then
-            write_notice "VCO worktree-guard: this repository has no commits yet, so your isolated worktree ($target) starts from a SNAPSHOT of the project's working tree (commit $BASE_REF, on no branch) instead of HEAD. The main checkout is untouched by your edits. Credential files (VCO's credential-file list: *.env, *.env.*, *.credentials, *.netrc, *.pgpass and the like) are EXCLUDED from the snapshot and are not in your worktree${SNAP_CRED_EXCLUDED:+ - left out here: ${SNAP_CRED_EXCLUDED% }}; if the task needs one, ask the caller instead of recreating it. Say this in your final report and give the user the command that brings your changes back: git -C \"$target\" add -A && git -C \"$target\" diff --binary --cached $BASE_REF | git -C \"$TOPLEVEL_ABS\" apply"
+            write_notice "VCO worktree-guard: this repository $SNAP_WHY, so your isolated worktree ($target) starts from a SNAPSHOT of the project's working tree (commit $BASE_REF, on no branch) instead of HEAD. The main checkout is untouched by your edits. Credential files (VCO's credential-file list: *.env, *.env.*, *.credentials, *.netrc, *.pgpass and the like) are EXCLUDED from the snapshot and are not in your worktree${SNAP_CRED_EXCLUDED:+ - left out here: ${SNAP_CRED_EXCLUDED% }}; if the task needs one, ask the caller instead of recreating it. Say this in your final report and give the user the command that brings your changes back: git -C \"$target\" add -A && git -C \"$target\" diff --binary --cached $BASE_REF | git -C \"$TOPLEVEL_ABS\" apply${inner_note:+
+
+$inner_note}"
+        elif [ -n "$inner_note" ]; then
+            write_notice "$inner_note"
         fi
         log_event "created" "$BASE_REASON" "$PROPOSED_PATH" "$target"
         if [ "$BASE_REF" = "HEAD" ]; then rec_mode="head"; else rec_mode="snapshot"; fi

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import Dropdown from '$lib/components/Dropdown.svelte';
   import {
@@ -49,6 +50,7 @@
   // edits it through one writer (`python -m vco_lib.hooks_settings`).
   let view = $state<EffectiveHooksView | null>(null);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   let busyKey = $state<string | null>(null);
   let showAdd = $state(false);
 
@@ -131,9 +133,10 @@
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
       view = await invoke<EffectiveHooksView>('list_project_hooks_effective', { projectId });
-    } catch (e) { toast.error(e); }
+    } catch (e) { loadError = e; }
     finally { loading = false; }
   }
 
@@ -397,6 +400,8 @@
 
   {#if loading}
     <p class="ps-empty">Loading…</p>
+  {:else if loadError !== null}
+    <LoadError what="this project's hooks" message={loadError} onRetry={() => void load()} />
   {:else if readable && hooks.length === 0}
     <div class="ps-empty-state">
       <p class="ps-empty">No hooks declared in <code>{settingsPath}</code>.</p>

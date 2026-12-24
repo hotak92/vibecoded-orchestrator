@@ -279,12 +279,13 @@ Fix:
   - brew: `brew install node`
   - winget: `winget install OpenJS.NodeJS`
 
-After Node is installed, install pnpm: `npm install -g pnpm` (may need
-sudo for system-global installs).
+npm comes with Node and is all the build needs: `launcher/` has a
+`package-lock.json`, and the build scripts use the manager of the lockfile
+that exists.
 
 #### b. Tauri build deps missing (Linux)
 
-`pnpm install` succeeds but `pnpm tauri build` fails with linker errors
+`npm ci` succeeds but `npx tauri build` fails with linker errors
 about webkit2gtk, gtk, libsoup, javascriptcoregtk, or appindicator.
 
 Fix on Ubuntu/Debian:
@@ -306,7 +307,7 @@ manually and rerun.
 
 #### c. Rust toolchain missing
 
-`pnpm tauri build` errors with "cargo: command not found" or rustc
+`npx tauri build` errors with "cargo: command not found" or rustc
 version too old.
 
 Fix: install Rust via rustup:
@@ -378,8 +379,8 @@ location.
 
 ```bash
 cd <repo_root>/launcher
-pnpm install     # or: npm install
-pnpm tauri build # or: npx tauri build
+npm ci
+npx tauri build --no-bundle
 ```
 
 The build takes 5-15 minutes depending on the machine. Stream output —

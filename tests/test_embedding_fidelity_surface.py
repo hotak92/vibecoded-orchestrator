@@ -227,7 +227,7 @@ def test_a_partial_final_line_is_left_for_the_next_read(metrics_home, tmp_path,
     fid.emit_notice(project)
     assert "m: 1 chunk(s)" in capsys.readouterr().out
     marker = json.loads((project / fid.MARKER_REL).read_text(encoding="utf-8"))
-    assert marker["offset"] == len(complete) + 1
+    assert marker["offset"] == len((complete + "\n").encode("utf-8"))
 
 
 def test_notice_is_silent_when_there_is_no_jsonl_at_all(tmp_path, monkeypatch,

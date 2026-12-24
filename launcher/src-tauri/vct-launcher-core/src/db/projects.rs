@@ -628,7 +628,7 @@ impl Db {
     /// nothing rewrites them (a walk of the new root stamps the new root) and
     /// `--prune-stale` may not judge them (they are not a walked source), so
     /// they would stay forever. `vco_lib.codegraph_source_purge` deletes them
-    /// once the destination really holds rows of its own.
+    /// once a whole-repo walk of the destination has completed.
     ///
     /// The CURRENT `folder_path` is excluded here as well as by the caller's
     /// keep set (a move back to an earlier folder is history, not a lost

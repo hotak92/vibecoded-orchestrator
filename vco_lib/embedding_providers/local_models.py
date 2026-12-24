@@ -120,7 +120,7 @@ class OllamaAdapter:
 
     Attributes:
         base_url: Root URL of the local model server
-            (e.g. ``"http://localhost:11435"``). No trailing slash.
+            (e.g. ``"http://127.0.0.1:11435"``). No trailing slash.
         session: Injected ``requests.Session``.
         timeout: TOTAL per-request deadline in seconds for an embed (default
             60 s bare; EmbeddingService threads ``VCT_EMBED_REQUEST_TIMEOUT_SECS``

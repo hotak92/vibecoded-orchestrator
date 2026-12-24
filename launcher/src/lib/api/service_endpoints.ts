@@ -198,10 +198,12 @@ export function serviceLabel(name: string): string {
   return isCoreService(name) ? SERVICE_LABELS[name] : name;
 }
 
-/** `scheme://host[:port]` — the same render as the Rust/Python mirror. */
+/** `scheme://host[:port]` — the same render as the Rust/Python mirror: VCO's
+ *  own service at 127.0.0.1 where its row says `localhost`. */
 export function rowUrl(row: ServiceEndpointRow): string {
   const defaultPort = row.scheme === 'https' ? 443 : row.scheme === 'http' ? 80 : null;
-  return defaultPort === row.port ? `${row.scheme}://${row.host}` : `${row.scheme}://${row.host}:${row.port}`;
+  const host = row.mode === 'vco_managed' && row.host === 'localhost' ? '127.0.0.1' : row.host;
+  return defaultPort === row.port ? `${row.scheme}://${host}` : `${row.scheme}://${host}:${row.port}`;
 }
 
 /** The row's data mount, or `null` when none is recorded / it is unreadable. */
@@ -596,7 +598,7 @@ export function rowsFromSnapshot(
 
 /** The local model server when no snapshot (or no `local_models` entry) says
  *  otherwise — MUST MATCH the Python/Rust compiled default (port 11435). */
-export const DEFAULT_LOCAL_MODELS_URL = 'http://localhost:11435';
+export const DEFAULT_LOCAL_MODELS_URL = 'http://127.0.0.1:11435';
 
 /**
  * The ONE TS reader of the local model server's base URL (v0.2.111 P7): the

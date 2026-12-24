@@ -90,6 +90,7 @@ pub mod process;
 // re-exports this via `pub use vct_launcher_core::project_naming;`.
 pub mod project_naming;
 pub mod python_resolve;
+pub mod registered_modules;
 pub mod registry;
 // v0.2.106 (review H1): the JSON key of the project id in the removal report
 // — read by both the hub (which checks the report) and the launcher crate's

@@ -32,7 +32,7 @@ chunk is a SEPARATE POST, so bounding the POST bounds the chunk/batch and is
 never per-node, per-file, or per-process.
 
 :func:`bounded_post` runs the ``session.post`` under a hard *total* wall-clock
-deadline using a single worker thread + :meth:`concurrent.futures.Future.result`.
+deadline on a daemon thread of its own + :meth:`concurrent.futures.Future.result`.
 If the full request (connect + send + receive headers + receive body) has not
 completed within ``timeout`` seconds, the call abandons the in-flight socket
 and raises ``requests.Timeout`` — which every adapter already wraps as
@@ -54,41 +54,59 @@ faster floor for the clean connection-refused / fully-silent-socket cases.
 
 Thread-abandonment caveat
 --------------------------
-When the deadline fires we cannot forcibly kill the worker thread (Python has
-no safe thread-cancel). The worker is a *daemon* thread, so it does not block
-interpreter exit, and the abandoned socket is reclaimed by the OS /
-``requests`` connection pool. In the wedge case the thread is parked in
-I/O-wait and will unwind when the socket is eventually closed or the process
-exits — it holds no locks the caller needs. This is the standard, accepted
-trade-off for bounding an un-cancellable blocking C-level socket read.
+When the deadline fires we cannot forcibly kill the thread (Python has no safe
+thread-cancel); it is parked in I/O-wait. Its socket is shut down
+(:func:`_hang_up`), so the read it waits in ends and the thread unwinds: a run
+against a backend that never finishes holds a thread and a socket per request in
+flight, not per request ever sent. It holds no locks the caller needs.
+
+Each POST gets its OWN daemon thread (v0.2.113), not a slot in a pool. Before,
+a pool of four served every POST: after four abandoned ones each later request
+waited in the queue for the whole deadline and failed without being sent. Pool
+threads are also joined at interpreter exit, so a single abandoned request kept
+the process from ending. A thread is created at most once per embed request,
+which costs microseconds against a request of milliseconds to minutes.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
+import socket
+import sys
 import threading
 
 import requests
 
-# A single shared daemon thread pool for ALL bounded embed POSTs across every
-# adapter in the process. 4 workers: embedding is sequential within a sync loop
-# (one chunk at a time), and a wedged worker is simply abandoned while the next
-# POST spins up a fresh one — 4 gives headroom so a single stuck daemon worker
-# can't starve the pool. Daemon threads never block interpreter shutdown.
-_EXECUTOR_LOCK = threading.Lock()
-_EXECUTOR: "concurrent.futures.ThreadPoolExecutor | None" = None
+#: How long :func:`_hang_up` looks for the read an abandoned thread waits in.
+_HANG_UP_TRIES = 50
+_HANG_UP_PAUSE_S = 0.01
 
 
-def _get_executor() -> "concurrent.futures.ThreadPoolExecutor":
-    """Lazily create the shared daemon thread pool (thread-safe)."""
-    global _EXECUTOR
-    with _EXECUTOR_LOCK:
-        if _EXECUTOR is None:
-            _EXECUTOR = concurrent.futures.ThreadPoolExecutor(
-                max_workers=4,
-                thread_name_prefix="embed-bounded-post",
-            )
-        return _EXECUTOR
+def _hang_up(thread: threading.Thread) -> None:
+    """Shut down the socket *thread* is reading its HTTP answer from.
+
+    Every such read, of the headers or the body, plain or TLS, waits inside
+    ``socket.SocketIO.readinto``, whose frame names the socket. Neither
+    ``requests`` nor ``urllib3`` hands it out before the headers are in, and
+    closing the response from here would wait for the lock that read holds. The
+    thread is outside that call only for the moment it takes in a byte, hence
+    the few tries. A thread not found reading (still connecting or sending) is
+    ended by the timeout ``requests`` was given.
+    """
+    for _ in range(_HANG_UP_TRIES):
+        frame = sys._current_frames().get(thread.ident or 0)
+        while frame is not None:
+            reader = frame.f_locals.get("self") if frame.f_code.co_name == "readinto" else None
+            if isinstance(reader, socket.SocketIO):
+                try:
+                    reader._sock.shutdown(socket.SHUT_RDWR)  # type: ignore[attr-defined]
+                except (OSError, AttributeError):
+                    pass  # closed in this very moment
+                return
+            frame = frame.f_back
+        thread.join(_HANG_UP_PAUSE_S)
+        if not thread.is_alive():
+            return
 
 
 def bounded_post(
@@ -142,15 +160,24 @@ def bounded_post(
     def _do_post() -> requests.Response:
         return session.post(url, timeout=timeout, **post_kwargs)  # type: ignore[arg-type]
 
-    future = _get_executor().submit(_do_post)
+    future: "concurrent.futures.Future[requests.Response]" = concurrent.futures.Future()
+
+    def _run() -> None:
+        try:
+            future.set_result(_do_post())
+        except BaseException as exc:  # noqa: BLE001 — re-raised by future.result()
+            future.set_exception(exc)
+
+    thread = threading.Thread(target=_run, name="embed-bounded-post", daemon=True)
+    thread.start()
     try:
         return future.result(timeout=timeout)
     except concurrent.futures.TimeoutError as exc:
         # The request made no forward progress within the total deadline.
-        # Abandon the in-flight socket (the daemon worker unwinds when the OS
-        # reclaims it) and surface a Timeout the adapters already handle. We do
-        # NOT call future.cancel() — the worker is mid-blocking-IO and cannot be
-        # cancelled; leaving it as a daemon is the accepted trade-off.
+        # Hang up, so the worker's read ends and it unwinds, and surface a
+        # Timeout the adapters already handle. We do NOT call future.cancel():
+        # the worker is mid-blocking-IO and cannot be cancelled.
+        _hang_up(thread)
         raise requests.Timeout(
             f"embed request to {url} exceeded total deadline of {timeout}s "
             "(no forward progress — wedged/dribbling backend); failing this "

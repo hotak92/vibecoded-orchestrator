@@ -55,7 +55,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.delenv("VCT_DISABLE_BOOT_SERVICE", raising=False)
     monkeypatch.delenv("VCT_MODEL_GATEWAY_SECRET_PROJECT", raising=False)
     monkeypatch.delenv("VCT_VENV", raising=False)
-    monkeypatch.setattr(bs.shutil, "which", lambda name: None)
+    monkeypatch.setattr(bs.shutil, "which", lambda name, **_kw: None)
     return home, state
 
 
@@ -107,7 +107,7 @@ def _fake_tools(monkeypatch) -> list:
     acceptance is an integration gap, named as one.
     """
     calls: list[list[str]] = []
-    monkeypatch.setattr(bs.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(bs.shutil, "which", lambda name, **_kw: f"/usr/bin/{name}")
 
     class _Done:
         returncode = 0
@@ -314,7 +314,8 @@ def test_the_verified_argv_is_what_lands_in_the_artefact(tmp_path, monkeypatch, 
 
     assert result.registered is True
     facts = bs.installed_gateway_facts(home=home, system=os_key, state_dir=state)
-    assert facts.argv == (venv_python, "-m", "model_router", "serve")
+    assert (Path(facts.argv[0]), *facts.argv[1:]) == (
+        Path(venv_python), "-m", "model_router", "serve")
 
 
 def test_the_update_leg_creates_nothing_on_a_machine_that_never_opted_in(

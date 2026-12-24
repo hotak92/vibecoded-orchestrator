@@ -214,15 +214,3 @@ export function noCodegraphText(
       };
   }
 }
-
-/** The grants to write when the access dialog is saved: only the projects
- *  whose answer changed, so an untouched grant is never rewritten. */
-export function accessChanges(
-  before: ReadonlySet<string>,
-  after: ReadonlySet<string>,
-): Array<{ projectId: string; level: 'read' | 'none' }> {
-  return [
-    ...[...after].filter((id) => !before.has(id)).map((id) => ({ projectId: id, level: 'read' as const })),
-    ...[...before].filter((id) => !after.has(id)).map((id) => ({ projectId: id, level: 'none' as const })),
-  ];
-}

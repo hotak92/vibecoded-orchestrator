@@ -315,7 +315,7 @@ class InstallBundlePreservesDisabledTests(unittest.TestCase):
         self.assertEqual(result["errors"], [])
         self.assertTrue(self._agent_dest("foo").exists())
         self.assertIn(
-            str(Path(".claude") / "agents" / "foo.md"),
+            (Path(".claude") / "agents" / "foo.md").as_posix(),
             result["actions"]["create"],
         )
         self.assertEqual(result["actions"]["skip-disabled"], [])
@@ -351,7 +351,7 @@ class InstallBundlePreservesDisabledTests(unittest.TestCase):
         )
         # The action was classified as skip-disabled.
         self.assertIn(
-            str(Path(".claude") / "agents" / "foo.md"),
+            (Path(".claude") / "agents" / "foo.md").as_posix(),
             result["actions"]["skip-disabled"],
             f"expected skip-disabled action, got: {result['actions']}",
         )
@@ -397,16 +397,16 @@ class InstallBundlePreservesDisabledTests(unittest.TestCase):
             "the .disabled/ copy was modified by install-bundle --update",
         )
         self.assertIn(
-            str(Path(".claude") / "agents" / "foo.md"),
+            (Path(".claude") / "agents" / "foo.md").as_posix(),
             second["actions"]["skip-disabled"],
         )
         # Sanity: we did NOT also record this as a create / overwrite.
         self.assertNotIn(
-            str(Path(".claude") / "agents" / "foo.md"),
+            (Path(".claude") / "agents" / "foo.md").as_posix(),
             second["actions"]["create"],
         )
         self.assertNotIn(
-            str(Path(".claude") / "agents" / "foo.md"),
+            (Path(".claude") / "agents" / "foo.md").as_posix(),
             second["actions"]["overwrite"],
         )
 
@@ -460,7 +460,7 @@ class InstallBundlePreservesDisabledTests(unittest.TestCase):
             "the .disabled/ skill SKILL.md was modified by --update",
         )
         # The skill's SKILL.md op was classified as skip-disabled.
-        skill_md_rel = str(Path(".claude") / "skills" / "example-skill" / "SKILL.md")
+        skill_md_rel = (Path(".claude") / "skills" / "example-skill" / "SKILL.md").as_posix()
         self.assertIn(
             skill_md_rel,
             second["actions"]["skip-disabled"],
@@ -485,7 +485,7 @@ class InstallBundlePreservesDisabledTests(unittest.TestCase):
         )
 
         self.assertEqual(result["errors"], [])
-        skill_md_rel = str(Path(".claude") / "skills" / "example-skill" / "SKILL.md")
+        skill_md_rel = (Path(".claude") / "skills" / "example-skill" / "SKILL.md").as_posix()
         # Pin: ONLY skip-disabled.
         for bucket in ("create", "overwrite", "preserve", "skip-existing",
                        "always-overwrite", "noop"):
@@ -534,7 +534,7 @@ class InstallBundlePreservesDisabledTests(unittest.TestCase):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         files = manifest.get("files", {})
         self.assertNotIn(
-            str(Path(".claude") / "agents" / "foo.md"),
+            (Path(".claude") / "agents" / "foo.md").as_posix(),
             files,
             "skip-disabled must NOT record a manifest entry "
             "(the enabled file doesn't exist; we own nothing here)",

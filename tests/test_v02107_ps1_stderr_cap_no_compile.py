@@ -83,9 +83,9 @@ def test_cap_truncates_and_keeps_the_exit_code(tmp_path):
                "exit 3\n",
                STDERR_CAP_BYTES="40")
     assert res.returncode == 3, res
-    err = res.stderr.decode("utf-8", "replace").replace("\r\n", "\n")
-    assert err.startswith("0123456789\nabcz"), err
-    assert len(err) == 40, (len(err), err)
+    err = res.stderr.decode("utf-8", "replace")
+    assert err.replace("\r\n", "\n").startswith("0123456789\nabcz"), err
+    assert len(err) == 40, (len(err), err)  # Windows' line end is two of them
 
 
 @needs_pwsh

@@ -432,25 +432,29 @@ def test_analyzer_stale_probe_replaces_filtered_aggregate():
 
 def test_resource_exhausted_logs_collection_and_call_site_and_returns_no_rows(monkeypatch, caplog):
     target = types.SimpleNamespace(uuid="target", properties={
-        "full_name": "pkg.target", "project_source": ""})
+        "full_name": "pkg.target", "project_source": "", "project": "P"})
     calls = []
+
+    def first_leaf(flt):  # the project clause is ANDed after it
+        return getattr((getattr(flt, "filters", None) or [flt])[0], "target", "")
 
     class Query:
         def fetch_objects(self, **kwargs):
             calls.append(kwargs)
             if len(calls) == 1:
                 return types.SimpleNamespace(objects=[target])
-            if getattr(kwargs.get("filters"), "target", "") == "call_names":
+            if first_leaf(kwargs.get("filters")) == "call_names":
                 raise RuntimeError("RESOURCE_EXHAUSTED: received message larger than max")
             return types.SimpleNamespace(objects=[])
 
     coll = types.SimpleNamespace(name="P_CodeFunction", query=Query())
     client = types.SimpleNamespace(collections=types.SimpleNamespace(get=lambda _name: coll))
     monkeypatch.setattr(srv, "get_weaviate_client", lambda: client)
+    monkeypatch.setattr(srv, "CODE_GRAPH_PROJECT", "P")
     with caplog.at_level("ERROR"):
         payload = json.loads(srv.query_code_structure("callers", "pkg.target", project=""))
     assert payload["success"] is True and payload["results"] == [], payload
-    caller_reads = [c for c in calls if getattr(c.get("filters"), "target", "") == "call_names"]
+    caller_reads = [c for c in calls if first_leaf(c.get("filters")) == "call_names"]
     assert len(caller_reads) == 1, "the oversized read was retried"
     messages = [r.getMessage() for r in caplog.records if "RESOURCE_EXHAUSTED" in r.getMessage()]
     assert len(messages) == 1, messages

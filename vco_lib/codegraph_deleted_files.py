@@ -138,12 +138,14 @@ def filter_changed_files(
             return files
         lhs = since_commit
     try:
-        result = run(['git', 'diff', '--name-only', lhs, 'HEAD'], cwd=repo_path,
+        result = run(['git', 'diff', '--name-only', '-z', lhs, 'HEAD'], cwd=repo_path,
                      capture_output=True, **_text_kwargs(), check=True)
     except subprocess.CalledProcessError:
         print("⚠️  Git not available or not a git repo, analyzing all files")
         return files
-    changed = {repo_path / line.strip() for line in result.stdout.split('\n') if line.strip()}
+    # `-z`: without it git prints a non-ASCII path quoted and octal-escaped
+    # (`"caf\\303\\251.py"`), which names no file on disk.
+    changed = {repo_path / rel for rel in result.stdout.split('\0') if rel}
     return add_rust_module_dependents([f for f in files if f in changed], files, repo_path)
 
 

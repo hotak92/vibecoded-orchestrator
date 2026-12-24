@@ -2256,8 +2256,9 @@ mod tests {
             );
             assert!(!status.available);
             let err = status.error.unwrap_or_default();
+            // `exit status: 128`, on Windows `exit code: 128`.
             assert!(
-                err.contains("exit status"),
+                err.contains("(git exit ") && err.contains(": 128)"),
                 "the fetch error keeps its evidence: {err}"
             );
         }

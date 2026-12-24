@@ -39,6 +39,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -1031,14 +1032,14 @@ def test_a_filesystem_error_before_staging_is_a_failed_row_not_a_raise(
 
 def test_a_temp_file_that_cannot_be_created_fails_only_its_row(
         world: World, dest: Path, monkeypatch: pytest.MonkeyPatch):
-    real_mkstemp = pv.tempfile.mkstemp
+    real_mkstemp = tempfile.mkstemp
 
     def refusing_mkstemp(*args: Any, **kwargs: Any) -> Any:
         if str(kwargs.get("prefix", "")).startswith(f".{CHAT_FILE}."):
             raise PermissionError(errno.EACCES, "Permission denied")
         return real_mkstemp(*args, **kwargs)
 
-    monkeypatch.setattr(pv.tempfile, "mkstemp", refusing_mkstemp)
+    monkeypatch.setattr(tempfile, "mkstemp", refusing_mkstemp)
     results = pv.provision(world.specs(CHAT, QWEN, GEMMA), dest=dest, ollama_store=world.store)
 
     assert [r.status for r in results] == ["failed", "reused_ollama_blob", "downloaded"]

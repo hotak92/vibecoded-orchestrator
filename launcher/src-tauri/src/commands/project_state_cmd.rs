@@ -724,14 +724,50 @@ fn set_project_mcp_permission_with_claude_json(
     }
     // A project that isn't registered yet has no folder to key the map on:
     // only the launcher's own row records the choice then.
-    if let Some(project) = db.get_project(project_id)? {
+    let project = db.get_project(project_id)?;
+    let folder = project.as_ref().map(|p| Path::new(&p.folder_path));
+    let mut was_disabled = !enabled;
+    if let Some(folder) = folder {
+        was_disabled = crate::mcp_registration::current_disabled_mcps(
+            &crate::json_file::read_json_or_empty(claude_json)?,
+            folder,
+        )
+        .iter()
+        .any(|n| n == server_id);
         crate::mcp_registration::set_project_mcp_disabled(
             claude_json,
-            Path::new(&project.folder_path),
+            folder,
             server_id,
             !enabled,
         )?;
     }
+    record_project_mcp_permission(db, project_id, server_id, enabled).map_err(|e| {
+        // The caller reports "not changed", so the file must say the same.
+        let undone = match folder {
+            Some(folder) if was_disabled == enabled => {
+                crate::mcp_registration::set_project_mcp_disabled(
+                    claude_json,
+                    folder,
+                    server_id,
+                    was_disabled,
+                )
+            }
+            _ => Ok(()),
+        };
+        match undone {
+            Ok(()) => e,
+            Err(u) => format!("{e} (and ~/.claude.json could not be put back: {u})"),
+        }
+    })
+}
+
+/// The launcher's own record of the choice, in the permission and registry rows.
+fn record_project_mcp_permission(
+    db: &Db,
+    project_id: &str,
+    server_id: &str,
+    enabled: bool,
+) -> Result<(), String> {
     if enabled {
         db.delete_project_permission_by_key(
             project_id,
@@ -2488,6 +2524,73 @@ mod tests {
             read_json(&claude_json),
             serde_json::json!({ "projects": {} })
         );
+        std::fs::remove_dir_all(&project_dir).ok();
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The other way round: the file was written, then the launcher's own
+    /// record failed. The switch reports an error, so the file goes back.
+    #[test]
+    fn a_failed_launcher_record_puts_the_file_back() {
+        let (db, project_dir, tmp, claude_json) = mcp_toggle_fixture("pundo");
+        let key = crate::mcp_registration::project_key_for_claude_json(&project_dir);
+        db.lock()
+            .execute_batch("DROP TABLE project_permissions")
+            .unwrap();
+        for (names, enabled) in [(vec!["users-own"], false), (vec!["notes-api"], true)] {
+            let before = serde_json::json!({
+                "projects": { &key: { "history": [1], "disabledMcpServers": names } }
+            });
+            for toggle in [
+                set_project_mcp_permission_with_claude_json,
+                set_project_mcp_server_enabled_with_claude_json,
+            ] {
+                std::fs::write(&claude_json, before.to_string()).unwrap();
+                assert!(toggle(&db, "pundo", "notes-api", enabled, &claude_json).is_err());
+                let after = read_json(&claude_json);
+                // The entry is as it was. On Windows "off" may also stand
+                // under the other drive-letter spelling, with the same names.
+                assert_eq!(after["projects"][&key], before["projects"][&key]);
+                let off = |json| crate::mcp_registration::current_disabled_mcps(json, &project_dir);
+                assert_eq!(off(&after), off(&before));
+                if !cfg!(windows) {
+                    assert_eq!(after, before);
+                }
+            }
+        }
+        std::fs::remove_dir_all(&project_dir).ok();
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// A switch set before v0.2.113 is honoured by the next update; one the
+    /// user turned on again since, and a name VCO did not record, are left.
+    #[cfg(windows)]
+    #[test]
+    fn an_update_honours_the_switch_claude_code_never_read() {
+        let (db, project_dir, tmp, claude_json) = mcp_toggle_fixture("pold");
+        let set = |on| {
+            set_project_mcp_permission_with_claude_json(&db, "pold", "notes-api", on, &claude_json)
+                .unwrap()
+        };
+        set(false);
+        let stored = project_dir.to_string_lossy().to_string();
+        let old = serde_json::json!({ "projects": {
+            &stored: { "disabledMcpServers": ["notes-api", "not-ours"] }
+        }});
+        std::fs::write(&claude_json, old.to_string()).unwrap();
+        let fix = || crate::mcp_registration::honour_unread_opt_outs(&db, &claude_json).unwrap();
+        assert_eq!(fix(), ["pold: notes-api"]);
+        let ids = ["notes-api", "not-ours"];
+        let on: Vec<bool> = list_mcp_perms_in(&db, "pold", &ids, &claude_json)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.enabled)
+            .collect();
+        assert_eq!(on, [false, true]);
+        assert!(fix().is_empty(), "once");
+        set(true);
+        std::fs::write(&claude_json, old.to_string()).unwrap();
+        assert!(fix().is_empty(), "turned on again since");
         std::fs::remove_dir_all(&project_dir).ok();
         std::fs::remove_dir_all(&tmp).ok();
     }

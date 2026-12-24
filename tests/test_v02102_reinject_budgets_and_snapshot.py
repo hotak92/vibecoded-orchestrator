@@ -35,6 +35,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -53,7 +54,9 @@ TPLS = [LINUX, WINDOWS]
 BUDGETS = HOOKS / "_lib" / "reinject-budgets.txt"
 PWSH = shutil.which("pwsh") or "pwsh"
 HAVE_PWSH = shutil.which("pwsh") is not None
-_SHELLS = ["sh", pytest.param("ps1", marks=pytest.mark.skipif(
+_SHELLS = [pytest.param("sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")), pytest.param("ps1", marks=pytest.mark.skipif(
     not HAVE_PWSH, reason="pwsh not installed"))]
 MARKER = "[VCO: output cut at "
 DEFAULT_CAP = 9500
@@ -65,6 +68,7 @@ def _env(project: Path, **extra: str) -> dict:
                 "VCO_SNAPSHOT_MAX_AGE", "VCO_SNAPSHOT_FILELIST_N"):
         env.pop(key, None)
     env["CLAUDE_PROJECT_DIR"] = str(project)
+    env["VCT_VENV"] = sys.prefix  # the snapshot's file list runs vco_lib
     env.update(extra)
     return env
 
@@ -574,9 +578,7 @@ def test_snapshot_filelist_boundary_is_chat_start_without_marker(impl, tmp_path)
 def test_sh_filelist_says_so_when_no_python_resolves(tmp_path):
     """W6-K review F3 (LOW): a python-less machine must get an EXPLICIT
     notice — in the snapshot section AND on stderr — not a silently empty
-    section under a heading that promised a file list. The .ps1 sibling
-    needs no interpreter for its listing (native PowerShell), so this arm
-    is .sh-only by construction."""
+    section under a heading that promised a file list."""
     proj = _project(tmp_path)
     stub_bin = tmp_path / "bin"
     stub_bin.mkdir()
@@ -587,7 +589,10 @@ def test_sh_filelist_says_so_when_no_python_resolves(tmp_path):
         src = shutil.which(name)
         assert src, name
         os.symlink(src, stub_bin / name)
-    env = _env(proj, VCO_FIND_PYTHON_PATH_ONLY="1", PATH=str(stub_bin))
+    env = _env(proj, VCO_FIND_PYTHON_PATH_ONLY="1", PATH=str(stub_bin),
+               VCT_VENV=str(tmp_path / "none"), HOME=str(tmp_path),
+               VCT_STATE_DIR=str(tmp_path / "vct"))
+    env.pop("VCT_ORCHESTRATOR_ROOT", None)
     res = subprocess.run(
         ["bash", str(HOOKS / "pre-compact-save.sh")],
         input=json.dumps({"session_id": "s1", "trigger": "manual"}),

@@ -770,10 +770,10 @@ def on_function(item_id: int):
     assert by_endpoint["/on-method"].extras["parameters"] == ["item_id"]
 
 
-def test_handler_edge_omitted_when_the_function_has_no_row(ctx, tmp_path):
+def test_handler_edge_of_a_nested_handler_names_that_handler(ctx, tmp_path):
     """A route on a function nested inside a factory (the Flask app-factory
-    pattern) gets NO CodeFunction row — record the endpoint, but never point
-    the edge at a same-named function that is not the handler."""
+    pattern): the edge names the nested function (it has a row since
+    v0.2.113), never a same-named function that is not the handler."""
     src = '''
 from flask import Flask
 
@@ -795,7 +795,7 @@ def create_app():
     fx = _extract(ctx, tmp_path, src)
     api = _apis(fx)[0]
     assert api.extras["endpoint"] == "/"
-    assert "_handler_full_name" not in api.extras
+    assert api.extras["_handler_full_name"] == "api.create_app.index"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -833,7 +833,7 @@ def create_order(payload: dict):
     assert "module" not in row["references"]
 
 
-def test_writer_drops_an_unresolvable_handler_edge(ctx, tmp_path):
+def test_writer_links_a_nested_handler(ctx, tmp_path):
     src = '''
 from flask import Flask
 
@@ -851,7 +851,7 @@ def create_app():
     ctx.write_file_extraction(fx)
     row = list(ctx.apis_collection.store.values())[0]
     assert row["properties"]["endpoint"] == "/nested"
-    assert not row.get("references")
+    assert row["references"] == {"handler": ctx.function_cache["api.create_app.nested"]}
 
 
 def test_same_endpoint_different_methods_are_distinct_rows(ctx, tmp_path):

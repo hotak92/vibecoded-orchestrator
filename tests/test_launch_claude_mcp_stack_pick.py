@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -449,12 +450,15 @@ def test_override_absolute_path(tmp_path: Path):
     abs_override = tmp_path / "elsewhere" / "custom.override.yaml"
     abs_override.parent.mkdir()
     abs_override.write_text("services: {}\n")
+    named = str(abs_override)
+    if sys.platform == "win32":  # an absolute path as Git Bash spells it
+        named = f"/{named[0].lower()}{abs_override.as_posix()[2:]}"
     rc, out, _ = _call_pick_with_env(
         "podman-compose", "cpu", str(tmp_path),
-        {"VCT_STACK_COMPOSE_OVERRIDE": str(abs_override)},
+        {"VCT_STACK_COMPOSE_OVERRIDE": named},
     )
     assert rc == 0
-    assert out == f"podman-compose -f compose.yaml -f {abs_override}"
+    assert out == f"podman-compose -f compose.yaml -f {named}"
 
 
 def test_override_default_env_value_resolves(tmp_path: Path):

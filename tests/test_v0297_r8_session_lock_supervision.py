@@ -277,7 +277,7 @@ def test_ensure_containers_returns_inside_its_timeout_while_the_work_finishes(tm
     m = _Machine(tmp_path, SENTINEL_MANAGED, {"vco_weaviate": "missing"})
     held = _HeldSessionLock(m, 5.0)
     started = time.monotonic()
-    proc = _run_hook(m, shell, FAKE_RECONCILE_SLEEP="7", VCT_COMPOSE_CMD=_slow_compose(m))
+    proc = _run_hook(m, shell, to_the_end=False, FAKE_RECONCILE_SLEEP="7", VCT_COMPOSE_CMD=_slow_compose(m))
     elapsed = time.monotonic() - started
     held.join()
     timeout = _registered_timeouts()[("settings.json.linux.template", "ensure-containers")]

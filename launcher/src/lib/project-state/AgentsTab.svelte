@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import type { ProjectAgent } from '$lib/types/project-state';
   import Dropdown from '$lib/components/Dropdown.svelte';
@@ -16,6 +17,7 @@
 
   let agents = $state<ProjectAgent[]>([]);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
 
   // Register form
   let showAdd = $state(false);
@@ -26,10 +28,11 @@
 
   async function load() {
     loading = true;
+    loadError = null;
     try {
       agents = await invoke<ProjectAgent[]>('list_project_agents', { projectId });
     } catch (e) {
-      toast.error(e);
+      loadError = e;
     } finally {
       loading = false;
     }
@@ -168,6 +171,8 @@
 
   {#if loading}
     <p class="ps-loading">Loading…</p>
+  {:else if loadError !== null}
+    <LoadError what="this project's agents" message={loadError} onRetry={() => void load()} />
   {:else if agents.length === 0}
     <div class="ps-empty-state">
       <p class="ps-empty">No agents registered.</p>

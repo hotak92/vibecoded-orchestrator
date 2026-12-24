@@ -15,7 +15,7 @@
 //! MCP entries (`weaviate-kg`, `playwright` — Ollama was dropped in v0.2.11,
 //! `search` was deleted and the diagram wrappers `mermaid`/`excalidraw`
 //! retired from default shipping in v0.2.101, then deleted outright in
-//! v0.2.102; `vct-coordination` is Pro-tier and intentionally omitted
+//! v0.2.102; `vct-coordination` is an optional module and intentionally omitted
 //! here) and writes them via `register_mcp` above.
 //! Same function is
 //! invoked both from the launcher's `install_orchestrator()` Tauri command
@@ -34,6 +34,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use vct_launcher_core::services::service_endpoints::CONNECT_LOOPBACK;
+
 // The lock / read / atomic-write primitives below used to live in this file.
 // They moved to `crate::json_file` when a second user-owned-JSON call-site
 // appeared (`commands::artifact_tool`, which edits `~/.claude/settings.json`);
@@ -47,24 +49,18 @@ use vct_launcher_core::services::stale_mcp::{looks_absolute_path, stale_mcp_path
 /// target is "the bytes from just before the write that broke it".
 const CLAUDE_JSON_BACKUP: BackupPolicy = BackupPolicy::EveryWrite { ext: "bak" };
 
-/// `~/.claude.json` — the user's home as the ONE Rust home resolver answers
-/// it (`vct_launcher_core::paths::user_home_dir`), plus the file name.
-///
-/// The resolver is the one seam that steers this path on EVERY OS. The home
-/// directory comes from `directories` (the known-folder API on Windows),
-/// which ignores `HOME` / `USERPROFILE` — so on Windows a test that fakes
-/// `$HOME` still reads and writes the developer's REAL file (measured: the
-/// launcher crate's unit tests rewrote it). A test isolates itself with the
+/// `~/.claude.json`: `vct_launcher_core` holds the one path (the hub reads
+/// the file too). A test isolates itself with the
 /// `vct_launcher_core::test_env` guards (`state_dir_guard`, `home_guard`),
 /// the only sanctioned way to set the test home
 /// (`tests/state_dir_env_lint.rs` bans a hand-rolled `set_var` /
-/// `remove_var` of it). Never build this path from a home directory here or
-/// anywhere else: this function and the resolver are its two homes.
-pub fn user_claude_json() -> PathBuf {
-    vct_launcher_core::paths::user_home_dir()
-        .map(|home| home.join(".claude.json"))
-        .unwrap_or_else(|| PathBuf::from(".claude.json"))
-}
+/// `remove_var` of it).
+pub use vct_launcher_core::registered_modules::{
+    disabled_mcps as current_disabled_mcps, project_key_for_claude_json, user_claude_json,
+};
+use vct_launcher_core::registered_modules::{
+    disabled_names, is_leftover_key, keys_to_create, matching_project_keys,
+};
 
 /// Resolve the project-scoped `.mcp.json` path for a given project folder.
 ///
@@ -143,103 +139,6 @@ pub fn deregister_mcp(target: &Path, mcp_name: &str) -> Result<(), String> {
 // `projects[<path>].disabledMcpServers`, and this module (the owner of
 // `~/.claude.json` writes) is the ONE home for it.
 
-/// The `~/.claude.json` `projects` key to CREATE for a project folder.
-///
-/// Claude Code keys the map by the path the session was OPENED in: the
-/// literal, as-entered folder path, not a symlink-resolved/canonicalized one.
-/// Keying by `fs::canonicalize` produced a physical path Claude Code never
-/// reads whenever the folder is reached through a symlink. On Windows it
-/// writes that path with forward slashes, whatever the launcher stored.
-///
-/// Only for creating an entry: an existing one may be spelled differently, so
-/// readers and writers find it through [`matching_project_keys`].
-pub fn project_key_for_claude_json(project_folder: &Path) -> String {
-    let path = project_folder.to_string_lossy();
-    if cfg!(windows) {
-        path.replace('\\', "/")
-    } else {
-        path.into_owned()
-    }
-}
-
-/// True iff `key` names `folder`. POSIX: exact match. Windows: separators and
-/// letter case are ignored (Claude Code writes both `c:/x` and `C:/x`).
-fn is_key_of_folder(key: &str, folder: &str, windows: bool) -> bool {
-    if !windows {
-        return key == folder;
-    }
-    let norm = |p: &str| p.replace('\\', "/").to_lowercase();
-    norm(key) == norm(folder)
-}
-
-/// True iff Claude Code never reads this key: on Windows, one spelled with
-/// backslashes. Older launcher versions wrote those.
-fn is_leftover_key(key: &str, windows: bool) -> bool {
-    windows && key.contains('\\')
-}
-
-/// The keys a folder needs for a choice to hold however it is opened. On
-/// Windows Claude Code looks up the drive letter as the session was opened
-/// (`c:/x` from VS Code, `C:/x` from a terminal), so that is both; with one
-/// alone the launcher would say "off" while the other kind runs the server.
-fn keys_to_create(key: &str, windows: bool) -> Vec<String> {
-    let mut chars = key.chars();
-    match (chars.next(), chars.next()) {
-        (Some(drive), Some(':')) if windows && drive.is_ascii_alphabetic() => vec![
-            format!("{}{}", drive.to_ascii_lowercase(), &key[1..]),
-            format!("{}{}", drive.to_ascii_uppercase(), &key[1..]),
-        ],
-        _ => vec![key.to_string()],
-    }
-}
-
-/// Every key of the `projects` map that names this folder: the ONE home of
-/// the matching, for the reader and the writer.
-fn matching_project_keys(
-    projects: &serde_json::Map<String, serde_json::Value>,
-    project_folder: &Path,
-) -> Vec<String> {
-    let folder = project_folder.to_string_lossy();
-    projects
-        .keys()
-        .filter(|key| is_key_of_folder(key, &folder, cfg!(windows)))
-        .cloned()
-        .collect()
-}
-
-/// The `disabledMcpServers` names of one `projects` entry.
-fn disabled_names(entry: &serde_json::Value) -> Vec<String> {
-    entry
-        .get("disabledMcpServers")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
-        .map(str::to_string)
-        .collect()
-}
-
-/// The names turned off for a project in a parsed `~/.claude.json`: the union
-/// over every spelling of the folder that Claude Code reads. A leftover
-/// backslash key is not part of it, because a name found only there is a
-/// server Claude Code still runs.
-pub(crate) fn current_disabled_mcps(
-    root: &serde_json::Value,
-    project_folder: &Path,
-) -> Vec<String> {
-    let Some(projects) = root.get("projects").and_then(|p| p.as_object()) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = matching_project_keys(projects, project_folder)
-        .iter()
-        .filter(|key| !is_leftover_key(key, cfg!(windows)))
-        .flat_map(|key| disabled_names(&projects[key.as_str()]))
-        .collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
 /// Turn ONE MCP server off (or back on) for a project in `~/.claude.json`.
 ///
 /// A delta on `projects[<key>].disabledMcpServers`: only `name` is added or
@@ -261,6 +160,39 @@ pub fn set_project_mcp_disabled(
             names.push(name.to_string());
         }
     })
+}
+
+/// Windows, every install and update: a server turned off for one project
+/// before v0.2.113 was recorded under a key Claude Code never reads, so it kept
+/// running. What the launcher recorded as off and that key still names is
+/// turned off where it counts. Returns `project: server` for each.
+pub fn honour_unread_opt_outs(
+    db: &vct_launcher_core::db::Db,
+    claude_json: &Path,
+) -> Result<Vec<String>, String> {
+    let mut done = Vec::new();
+    if !cfg!(windows) || !claude_json.exists() {
+        return Ok(done);
+    }
+    let root = read_json_or_empty(claude_json)?;
+    let Some(entries) = root.get("projects").and_then(|p| p.as_object()) else {
+        return Ok(done);
+    };
+    for project in db.list_projects()? {
+        let folder = Path::new(&project.folder_path);
+        let unread: Vec<String> = matching_project_keys(entries, folder)
+            .iter()
+            .filter(|key| is_leftover_key(key, true))
+            .flat_map(|key| disabled_names(&entries[key.as_str()]))
+            .collect();
+        for name in crate::commands::project_state_cmd::disabled_mcp_names(db, &project.id)? {
+            if unread.contains(&name) {
+                set_project_mcp_disabled(claude_json, folder, &name, true)?;
+                done.push(format!("{}: {}", project.name, name));
+            }
+        }
+    }
+    Ok(done)
 }
 
 /// The ONE writer of `projects[<key>].disabledMcpServers`.
@@ -421,7 +353,7 @@ pub const DEFAULT_CODE_EMBED_PORT: u16 = 11440;
 
 /// Where the registered MCPs reach the core services. Built by
 /// [`machine_service_ports`] from the launcher.db `service_endpoints` rows;
-/// the default is the compiled defaults on localhost.
+/// the default is the compiled defaults on this machine.
 ///
 /// v0.2.97: carries the rendered URLs too — the row's HOST, not only its
 /// port. Before, the entries were `http://localhost:<port>`, so an adopted
@@ -444,9 +376,9 @@ impl Default for ServicePorts {
             ollama_port: DEFAULT_OLLAMA_PORT,
             grpc_port: DEFAULT_GRPC_PORT,
             code_embed_port: DEFAULT_CODE_EMBED_PORT,
-            weaviate_url: format!("http://localhost:{}", DEFAULT_WEAVIATE_PORT),
-            ollama_url: format!("http://localhost:{}", DEFAULT_OLLAMA_PORT),
-            code_embed_url: format!("http://localhost:{}", DEFAULT_CODE_EMBED_PORT),
+            weaviate_url: format!("http://{CONNECT_LOOPBACK}:{DEFAULT_WEAVIATE_PORT}"),
+            ollama_url: format!("http://{CONNECT_LOOPBACK}:{DEFAULT_OLLAMA_PORT}"),
+            code_embed_url: format!("http://{CONNECT_LOOPBACK}:{DEFAULT_CODE_EMBED_PORT}"),
         }
     }
 }
@@ -1554,7 +1486,7 @@ mod tests {
         let names: Vec<&str> = entries.iter().map(|(n, _, _)| n.as_str()).collect();
         // Note: Ollama MCP was dropped from the default install in v0.2.11
         // (see install.py:_check_ollama_mcp_remnants); we explicitly do NOT
-        // include it here. vct-coordination is Pro-tier and likewise excluded.
+        // include it here. vct-coordination is an optional module and likewise excluded.
         // v0.2.101: `search` (module deleted) and the diagram wrapper MCPs
         // (`mermaid`/`excalidraw`, registration retired) were removed from the
         // builder. F-1 (v0.2.73): playwright stays — default-enabled.
@@ -1576,7 +1508,7 @@ mod tests {
                     .unwrap()
                     .ends_with("weaviate_mcp\\server.py")
         );
-        assert_eq!(weaviate["env"]["WEAVIATE_URL"], "http://localhost:8081");
+        assert_eq!(weaviate["env"]["WEAVIATE_URL"], "http://127.0.0.1:8081");
         assert_eq!(weaviate["env"]["GRPC_PORT"], "50052");
         assert!(
             weaviate["env"].get("KG_COLLECTION").is_none(),
@@ -2388,9 +2320,14 @@ mod tests {
         plant_stale_identity_manifest(&install_root, "orchestrator");
         // Rebase absolute-looking fixture paths beneath a fresh temp dir. The
         // old install roots are therefore guaranteed absent on every host.
+        // In this system's separators, as an install there writes them.
         let rebase = |value: &str| {
             tmp.path()
-                .join(value.trim_start_matches(['/', '\\']))
+                .join(
+                    value
+                        .trim_start_matches('/')
+                        .replace('/', std::path::MAIN_SEPARATOR_STR),
+                )
                 .to_string_lossy()
                 .into_owned()
         };
@@ -2411,6 +2348,15 @@ mod tests {
         scan_stale_mcp_entries(&install_root, Some(&target))
     }
 
+    /// The reported path is the entry's own, ending in the components `rel`.
+    fn assert_stale_path(entry: &StaleMcpEntry, rel: &str) {
+        assert!(
+            Path::new(&entry.stale_path).ends_with(rel),
+            "{} does not end with {rel}",
+            entry.stale_path
+        );
+    }
+
     #[test]
     fn removed_clone_via_claude_mcp_servers_path_is_stale() {
         let stale = scan_entry(
@@ -2419,9 +2365,10 @@ mod tests {
             &[],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/claude_mcp_servers/custom_mcp/server.py"));
+        assert_stale_path(
+            &stale[0],
+            "removed-vco/claude_mcp_servers/custom_mcp/server.py",
+        );
     }
 
     #[test]
@@ -2432,9 +2379,7 @@ mod tests {
             &["/removed-vco/claude_mcp_servers/custom_mcp/server.py"],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/.venv/bin/python"));
+        assert_stale_path(&stale[0], "removed-vco/.venv/bin/python");
     }
 
     #[test]
@@ -2445,9 +2390,7 @@ mod tests {
             &["-m", "claude_mcp_servers.wrappers.example_proxy"],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/.venv/bin/python"));
+        assert_stale_path(&stale[0], "removed-vco/.venv/bin/python");
     }
 
     #[test]
@@ -2458,9 +2401,7 @@ mod tests {
             &["serve.py"],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/.venv/bin/python"));
+        assert_stale_path(&stale[0], "removed-vco/.venv/bin/python");
     }
 
     #[test]
@@ -2481,9 +2422,7 @@ mod tests {
             &["/removed-vco/claude_mcp_servers/search_mcp/wrapper.sh"],
         );
         assert_eq!(stale.len(), 1);
-        assert!(stale[0]
-            .stale_path
-            .ends_with("/removed-vco/.venv/bin/python"));
+        assert_stale_path(&stale[0], "removed-vco/.venv/bin/python");
     }
 
     #[test]
@@ -2749,14 +2688,30 @@ mod tests {
     fn project_keys_match_loosely_on_windows_and_exactly_elsewhere() {
         let stored = r"C:\Work\my-shop";
         for key in ["c:/Work/my-shop", "C:/work/my-shop", stored] {
-            assert!(is_key_of_folder(key, stored, true), "{key}");
+            assert!(
+                vct_launcher_core::registered_modules::is_key_of_folder(key, stored, true),
+                "{key}"
+            );
         }
         for key in ["C:/Work/my-shop-2", "C:/Work", "D:/Work/my-shop"] {
-            assert!(!is_key_of_folder(key, stored, true), "{key}");
+            assert!(
+                !vct_launcher_core::registered_modules::is_key_of_folder(key, stored, true),
+                "{key}"
+            );
         }
-        assert!(is_key_of_folder("/w/my-shop", "/w/my-shop", false));
-        assert!(!is_key_of_folder("/w/My-Shop", "/w/my-shop", false));
-        assert!(!is_key_of_folder("/w/a/b", r"/w/a\b", false));
+        assert!(vct_launcher_core::registered_modules::is_key_of_folder(
+            "/w/my-shop",
+            "/w/my-shop",
+            false
+        ));
+        assert!(!vct_launcher_core::registered_modules::is_key_of_folder(
+            "/w/My-Shop",
+            "/w/my-shop",
+            false
+        ));
+        assert!(!vct_launcher_core::registered_modules::is_key_of_folder(
+            "/w/a/b", r"/w/a\b", false
+        ));
 
         assert!(is_leftover_key(stored, true));
         assert!(!is_leftover_key("c:/Work/my-shop", true));

@@ -1196,7 +1196,7 @@ pub const ENV_ORPHAN_MCP_REAP: &str = "VCT_LAUNCHER_ORPHAN_MCP_REAP";
 /// VCO's own stdio MCP server scripts, relative to the orchestrator root —
 /// the only processes the boot reaper may end. `weaviate-kg` is the server
 /// VCO registers (`vct_launcher_core::types::default_mcp_servers`);
-/// `vct-coordination` is the VCO-exclusive Pro-tier server that installs into
+/// `vct-coordination` is the optional-module server that installs into
 /// the same `claude_mcp_servers/` folder of the root, and the reason the
 /// reaper exists (its pre-v0.2.71 server ignored stdin EOF and piled up one
 /// orphan per closed session). Anything else — another checkout's

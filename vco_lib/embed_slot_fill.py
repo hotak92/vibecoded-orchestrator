@@ -46,12 +46,33 @@ def declared_slots(name: str, weaviate_url: Optional[str]) -> Optional[set]:
     return set((schema.get("vectorConfig") or {}).keys())
 
 
+#: Where :func:`slot_filled_to_the_end` starts reading: ids are spread evenly,
+#: so the last sixteenth of a class starts at ``f``. A small class may have no
+#: object there; the next cursor is then earlier, the last one the start.
+_TAIL_CURSORS = tuple(f"{c}0000000-0000-0000-0000-000000000000" for c in "fc80")
+
+
+def slot_filled_to_the_end(name: str, weaviate_url: Optional[str], slot: str,
+                           limit: int) -> Optional[bool]:
+    """Do ``limit`` objects near the END of ``name`` all hold ``slot``?
+
+    A fill writes objects in cursor order, so the first page of a class is full
+    as soon as the fill has begun: a sample of it says nothing about the rest.
+    The end is filled last. ``None`` when it could not be read."""
+    for cursor in _TAIL_CURSORS:
+        population, sampled = sample_slot_population(name, weaviate_url, limit, after=cursor)
+        if sampled > 0:
+            return population.get(slot, (0, 0))[1] == sampled
+    return None
+
+
 def sample_slot_population(
-    name: str, weaviate_url: Optional[str], limit: int,
+    name: str, weaviate_url: Optional[str], limit: int, *, after: Optional[str] = None,
 ) -> "tuple[dict[str, tuple[int, int]], int]":
     """``({slot: (dim, objects_holding_it)}, sampled)`` for up to ``limit``
     stored objects — the per-slot populations of ONE sample, in first-seen
-    order. ``({}, 0)`` on an empty class or any failure (no verdict, never a
+    order, from the start of the class or from the ``after`` id on.
+    ``({}, 0)`` on an empty class or any failure (no verdict, never a
     guess).
 
     This is the raw read; the two consumers differ in what they conclude:
@@ -60,14 +81,14 @@ def sample_slot_population(
     (:func:`vco_lib.kg_embed_model.record_from_live`) follows a MAJORITY slot,
     so a handful of objects rewritten target-only cannot empty the answer
     (W6-J, review F1)."""
-    from vco_lib.codegraph_cursor import CursorUndeterminable, rest_first_page
+    from vco_lib.codegraph_cursor import NIL_UUID, CursorUndeterminable, rest_first_page
 
     try:
         # v0.2.107 (CG-2): from the nil-uuid cursor - a cursorless sample read
         # returned nothing on a populated class.
         objs = rest_first_page(
             name, "embed_slot_fill.sample_slot_population", limit=limit,
-            include_vector=True, weaviate_url=weaviate_url,
+            include_vector=True, after=after or NIL_UUID, weaviate_url=weaviate_url,
         )
     except CursorUndeterminable:
         return {}, 0

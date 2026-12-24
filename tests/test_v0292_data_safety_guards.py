@@ -57,7 +57,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -70,7 +70,7 @@ from tests.common.launcher_db_fixture import (  # noqa: E402
     create_foreign_schema_launcher_db,
     seed_launcher_db,
 )
-from vco_lib import launcher_db_reader, project_identity, project_init  # noqa: E402
+from vco_lib import launcher_db_reader, project_identity, project_init, remedy_shell  # noqa: E402
 
 URL = "http://localhost:8081"
 
@@ -534,7 +534,7 @@ class EmittedCommandCarriesTheFolderTests(_Case):
         for payload in payloads:
             compile(payload, "<emitted>", "exec")  # syntax-valid Python
             self.assertIn("_legacy_kg_drop_revalidated(n, f)", payload)
-            self.assertIn(str(self.proj), payload)
+            self.assertIn(self.proj.as_posix(), payload.replace("\\", "/"))
 
     def test_codegraph_command_payload_is_valid_python_and_passes_the_folder(self):
         cmd = project_init._format_legacy_codegraph_command(
@@ -544,7 +544,7 @@ class EmittedCommandCarriesTheFolderTests(_Case):
         for payload in payloads:
             compile(payload, "<emitted>", "exec")
             self.assertIn("_legacy_codegraph_drop_revalidated(n, f)", payload)
-            self.assertIn(str(self.proj), payload)
+            self.assertIn(self.proj.as_posix(), payload.replace("\\", "/"))
 
     def test_running_the_emitted_payload_refuses_a_settings_pinned_class(self):
         """END-TO-END: execute the payload VCO tells the user to paste.
@@ -574,6 +574,43 @@ class EmittedCommandCarriesTheFolderTests(_Case):
         self.assertEqual(deleted, [],
                          "the emitted command DELETED a settings-pinned live class")
         self.assertTrue(printed and printed[0].startswith("REFUSED"), printed)
+
+    def test_a_windows_folder_survives_every_shell_unchanged(self):
+        """v0.2.113: Git Bash halves doubled backslashes inside double quotes,
+        so the pasted command named a folder that does not exist and the
+        settings pin was never read."""
+        folder = PureWindowsPath("C:/VCO/new\\tools/proj")
+        for render, cands in (
+                (project_init._format_legacy_kg_command, self.KG_CANDS),
+                (project_init._format_legacy_codegraph_command, self.CODE_CANDS)):
+            payload = self._payloads(render(REG_NAME, URL, cands, project_folder=folder))[0]
+            self.assertIn("f='C:/VCO/new/tools/proj'", payload)
+
+    def test_a_folder_that_is_gone_refuses_the_drop(self):
+        """Its settings pins cannot be read, so the class cannot be called dead."""
+        self.seed_registered()
+        gone = str(self.proj / "gone")
+        with self.pin():
+            self.assertFalse(project_init._legacy_kg_drop_revalidated(
+                "Nobody_KnowledgeGraph", gone))
+            self.assertFalse(project_init._legacy_codegraph_drop_revalidated(
+                "Nobody_CodeFunction", gone))
+
+    def test_the_refusal_names_the_folder_that_is_gone(self):
+        """v0.2.113: it blamed a live binding, a settings pin or launcher.db."""
+        self.seed_registered()
+        gone = self.proj / "gone"
+        for render, cands in (
+                (project_init._format_legacy_kg_command, self.KG_CANDS),
+                (project_init._format_legacy_codegraph_command, self.CODE_CANDS)):
+            printed: list[str] = []
+            with self.pin(), mock.patch.object(project_init, "_delete_class") as delete:
+                exec(compile(self._payloads(render(REG_NAME, URL, cands, project_folder=gone))[0],
+                             "<emitted>", "exec"),
+                     {"__builtins__": __builtins__, "print": printed.append})
+            delete.assert_not_called()
+            self.assertIn(f"the project folder {gone.as_posix()} does not exist", printed[0])
+            self.assertNotIn("binding", printed[0])
 
     def test_running_the_emitted_payload_still_drops_a_genuine_orphan(self):
         """ACT side of the same end-to-end: the remediation must still work."""
@@ -605,7 +642,7 @@ class EmittedCommandCarriesTheFolderTests(_Case):
         no guard at all.
         """
         weird = Path("/tmp/it's a \"project\"")
-        self.assertEqual(project_init._embeddable_project_folder(weird), "")
+        self.assertEqual(remedy_shell.python_literal_folder(weird), "")
         cmd = project_init._format_legacy_kg_command(
             REG_NAME, URL, self.KG_CANDS, project_folder=weird)
         for payload in self._payloads(cmd):
@@ -1296,7 +1333,7 @@ class BootstrapCollectionsArgvShapeTests(_Case):
         ns = _assert_project_init_argv_parses(self, cmd)
         self.assertEqual(ns.subcommand, "bootstrap-collections")
         self.assertEqual(ns.name, REG_NAME)
-        self.assertEqual(ns.project_folder, str(self.proj))
+        self.assertEqual(Path(ns.project_folder), self.proj)
 
     def test_emitted_bootstrap_line_parses_without_a_folder(self):
         ns = _assert_project_init_argv_parses(

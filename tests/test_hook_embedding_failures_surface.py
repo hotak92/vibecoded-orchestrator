@@ -22,6 +22,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from tests.common.windows_shell import native_path
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK_SH = REPO_ROOT / "templates" / "hooks" / "embedding-failures-surface.sh"
@@ -212,7 +214,7 @@ def test_hook_surfaces_hint_when_present(tmp_path):
     result = _run_hook(tmp_path)
     assert result.returncode == 0, f"unexpected non-zero exit: {result.stderr}"
     # Path must be surfaced so Claude knows where to find the source.
-    assert str(hint_file) in result.stdout, (
+    assert str(hint_file) in native_path(result.stdout), (
         f"hint file path missing from stdout. Got:\n{result.stdout}"
     )
     # Hint body must be inlined (Claude sees both pointer + content).

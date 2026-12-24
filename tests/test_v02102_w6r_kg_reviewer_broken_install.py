@@ -74,7 +74,11 @@ def test_missing_chain_script_is_named_and_nothing_is_spawned(tmp_path, sibling)
     assert not capture.exists(), "a broken install must not spawn an unguarded reviewer"
 
 
-_STUB_CHAIN = """import pathlib, sys
+_STUB_CHAIN = """import pathlib, subprocess, sys
+if sys.argv[1] == 'commits':
+    sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+    print(chr(31).join(('', sha, sha[:7], 'subject')))
+    raise SystemExit(0)
 pathlib.Path(sys.argv[sys.argv.index('--log') + 1]).with_name('chain-ran.marker').write_text(
     ' '.join(sys.argv[1:]))
 """

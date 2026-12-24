@@ -558,6 +558,72 @@ def test_live_read_still_prefers_a_complete_target_and_refuses_a_split_sample(kg
     assert kem.record_from_live(COLL, ARCTIC) is None, "no majority → no verdict (no guess)"
 
 
+@pytest.mark.parametrize("filled, served", [
+    (25, QWEN3),    # the fill has passed the first 20 rows, 175 are missing
+    (199, QWEN3),   # even one missing row at the end is a fill in progress
+    (200, ARCTIC),  # the fill is complete
+])
+def test_a_fill_in_progress_is_not_a_finished_switch(monkeypatch, filled, served):
+    """v0.2.113: launcher.db cannot be read (no record, no fill marker). The
+    sample's rows are the first ones a fill writes, so they alone looked like a
+    finished switch and searches moved to a nearly empty slot."""
+    import json
+
+    ids = [f"{i * 0x1000000 + 1:08x}-0000-0000-0000-000000000000" for i in range(200)]
+    ids = sorted(ids)
+
+    def request(_method, url, **_kw):
+        after = url.split("after=")[1].split("&")[0]
+        page = [(n, i) for n, i in enumerate(ids) if i > after][:20]
+        return 200, json.dumps({"objects": [
+            {"id": i, "vectors": {"qwen3_embed": [0.1] * 1024,
+                                  **({"arctic2_embed": [0.2] * 1024} if n < filled else {})}}
+            for n, i in page]}).encode()
+
+    from vco_lib import weaviate_helpers
+
+    monkeypatch.setattr(weaviate_helpers, "http_request", request)
+    monkeypatch.setattr(weaviate_helpers, "http_count_objects", lambda *a, **k: len(ids))
+    monkeypatch.setattr(kem, "read_fill", lambda _c: None)
+    rec = kem.record_from_live(COLL, ARCTIC, weaviate_url="http://w")
+    assert rec is not None and rec.model == served
+
+
+def test_a_failed_tail_read_is_asked_again(monkeypatch):
+    """v0.2.113: one failed read of the collection's end kept searches on the
+    old slot for the life of the process."""
+    both = {"qwen3_embed": (1024, 20), "arctic2_embed": (1024, 20)}
+    tail = {"answers": False, "reads": 0}
+
+    def sample(_name, _url, _limit, *, after=None):
+        if after is None:
+            return both, 20
+        tail["reads"] += 1
+        return (both, 20) if tail["answers"] else ({}, 0)
+
+    clock = [1000.0]
+    monkeypatch.setattr(kem.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(esf, "sample_slot_population", sample)
+    monkeypatch.setattr(kem, "read_fill", lambda _c: None)
+    kem._LIVE_CACHE.clear()
+
+    def served():
+        rec = kem._live_record_cached(COLL, ARCTIC)
+        assert rec is not None
+        return rec.model
+
+    assert served() == QWEN3
+    failed_reads = tail["reads"]
+    assert served() == QWEN3 and tail["reads"] == failed_reads, "not on every search"
+    tail["answers"] = True
+    clock[0] += kem._RECORD_TTL_SECS + 1
+    assert served() == ARCTIC
+    proven = tail["reads"]
+    clock[0] += 10_000
+    assert served() == ARCTIC and tail["reads"] == proven, "a proven answer is kept"
+    kem._LIVE_CACHE.clear()
+
+
 def test_inline_fallback_labels_the_vector_with_the_model_that_made_it(monkeypatch):
     """F2 (W6-I review): with no EmbeddingService in hand, the inline leg of
     the MCP's `_get_all_kg_embeddings` stored the vector

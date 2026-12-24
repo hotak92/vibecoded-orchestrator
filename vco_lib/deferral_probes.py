@@ -42,10 +42,10 @@ import platform
 import re
 import shutil
 import sys
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
+from vco_lib.service_probe_http import open_url
 
 #: Matches a backticked upstream sidecar path inside an entry's prose, e.g.
 #: ``docs/X.md.from-upstream-5a9ae53``. The emitter
@@ -1332,7 +1332,7 @@ def hub_answers_health() -> Optional[bool]:
         return None
     url = f"http://127.0.0.1:{port}/api/v1/health"
     try:
-        with urllib.request.urlopen(
+        with open_url(
             url, timeout=_HUB_HEALTH_TIMEOUT_SECONDS
         ) as resp:
             return resp.status < 400
@@ -1500,6 +1500,22 @@ def codegraph_extra_rows_missing_probe(ctx: ProbeContext) -> Optional[bool]:
     return bool(missing)
 
 
+def codegraph_left_out_notice_current(ctx: ProbeContext) -> Optional[bool]:
+    """``codegraph_folders_left_out_by_default`` — is the note younger than two
+    weeks and one of its folders still left out
+    (:func:`vco_lib.codegraph_left_out.still_current`)? ``None`` for an entry
+    that does not name its graph."""
+    from vco_lib.codegraph_left_out import still_current
+
+    graph = str((getattr(ctx.entry, "dismiss_fields", None) or {}).get("graph") or "")
+    if not graph:
+        return None
+    try:
+        return still_current(Path(ctx.folder), graph)
+    except Exception:  # noqa: BLE001 — could not look is not a verdict
+        return None
+
+
 def claude_code_below_min_version(ctx: ProbeContext) -> Optional[bool]:
     """``claude_code_below_min_version`` clear probe (v0.2.110, lane HOOKEXEC).
 
@@ -1523,6 +1539,15 @@ def claude_code_below_min_version(ctx: ProbeContext) -> Optional[bool]:
     if supported is None:
         return None
     return not supported
+
+
+def update_autostash_still_kept(ctx: ProbeContext) -> Optional[bool]:
+    """``update_local_changes_in_stash`` — does the clone's stash still hold an
+    autostash entry? The doctor probe's own reading
+    (:func:`vco_lib.update_autostash.kept_entries`)."""
+    from vco_lib import update_autostash
+
+    return update_autostash.still_kept(Path(ctx.folder))
 
 
 PROBES: dict[str, ProbeFn] = {
@@ -1565,6 +1590,8 @@ PROBES: dict[str, ProbeFn] = {
     "codegraph_orphan_interactions_still_present": (
         codegraph_orphan_interactions_still_present),
     "codegraph_extra_rows_missing": codegraph_extra_rows_missing_probe,
+    "update_autostash_still_kept": update_autostash_still_kept,
+    "codegraph_left_out_notice_current": codegraph_left_out_notice_current,
 }
 
 

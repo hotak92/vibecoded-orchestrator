@@ -4214,24 +4214,23 @@ mod tests {
     }
 
     #[test]
-    fn hub_unreachable_fallback_preserves_cli_guidance() {
-        // The command's hub-down branch returns this exact result shape.
-        // Assert the CLI-fallback text (unchanged from the prior stub) is
-        // what SecretsTab's error panel will render, and nothing "migrated".
-        let down = MigrateEnvSecretsResult {
-            ok: false,
-            migrated: vec![],
-            failed: vec![],
-            error: Some(HUB_UNREACHABLE_CLI_FALLBACK.to_string()),
-            scope: "shared".to_string(),
-        };
+    fn hub_migration_failure_names_the_cause_and_a_remedy_that_works() {
+        // The command's hub-failure branch returns this exact result shape;
+        // SecretsTab renders `error` as is (v0.2.113, A-083: it used to drop
+        // the cause and name an install.py flag that migrates no secret).
+        let down = hub_migration_failed("hub returned 503");
         assert!(!down.ok);
-        assert!(down.migrated.is_empty());
-        let err = down.error.expect("fallback error present");
+        assert!(down.migrated.is_empty() && down.failed.is_empty());
+        let err = down.error.expect("error present");
         assert!(
-            err.contains("python install.py --update --apply-deferred"),
-            "CLI-fallback guidance preserved: {}",
-            err
+            err.contains("hub returned 503"),
+            "the cause is shown: {err}"
+        );
+        assert!(err.contains("Migrate from .env"), "remedy: {err}");
+        assert!(err.contains(".env file was not changed"), "{err}");
+        assert!(
+            !err.contains("install.py"),
+            "no command that migrates nothing: {err}"
         );
     }
 }
@@ -4279,12 +4278,23 @@ pub struct MigrateEnvSecretsResult {
     pub scope: String,
 }
 
-/// The CLI-fallback guidance surfaced when the hub can't be reached. Kept
-/// verbatim from the prior stub so SecretsTab's error panel is unchanged.
-const HUB_UNREACHABLE_CLI_FALLBACK: &str =
-    "Could not reach the local vct-hub to migrate secrets. Make sure the \
-     launcher / vct-hub is running, or use the CLI fallback: \
-     `python install.py --update --apply-deferred` at the project root.";
+/// The answer when the hub did not take the keys: the real cause, then what
+/// works. There is no CLI for this migration, so none is named. `cause` comes
+/// from [`post_secrets_to_hub`], whose errors carry transport and status text,
+/// never a key's value.
+fn hub_migration_failed(cause: &str) -> MigrateEnvSecretsResult {
+    MigrateEnvSecretsResult {
+        ok: false,
+        migrated: vec![],
+        failed: vec![],
+        error: Some(format!(
+            "the launcher's hub did not complete the migration ({cause}). The .env file was \
+             not changed. Restart the launcher (it starts the hub), then click \"Migrate from \
+             .env\" again — or save the keys by hand with \"Open secrets panel\"."
+        )),
+        scope: "shared".to_string(),
+    }
+}
 
 /// One `{key, error}` failure row as returned by the hub's
 /// `/api/v1/secrets/migrate` response.
@@ -4433,18 +4443,10 @@ pub async fn migrate_env_secrets_from_dotenv(
     //    orchestrator root). The id is already resolved above — pre-GAP-1
     //    it was used only to find `.env` and then dropped, which is the bug
     //    that migrated a per-project secret into the shared bucket.
-    //    Hub-unreachable → CLI-fallback, nothing written.
+    //    A hub failure → its cause and a remedy, nothing written.
     let hub = match post_secrets_to_hub(&candidates, Some(&project_id)).await {
         Ok(h) => h,
-        Err(_) => {
-            return Ok(MigrateEnvSecretsResult {
-                ok: false,
-                migrated: vec![],
-                failed: vec![],
-                error: Some(HUB_UNREACHABLE_CLI_FALLBACK.to_string()),
-                scope: "shared".to_string(),
-            });
-        }
+        Err(cause) => return Ok(hub_migration_failed(&cause)),
     };
 
     // 4. Rewrite `.env` for the hub-confirmed keys — through the ONE `.env`

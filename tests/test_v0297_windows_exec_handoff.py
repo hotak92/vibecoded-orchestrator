@@ -82,7 +82,8 @@ def _windows(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_posix_still_execs(prims):
+def test_posix_still_execs(prims, monkeypatch):
+    monkeypatch.setattr(ic.sys, "platform", "linux")
     ic.hand_off("/venv/bin/python", ["/venv/bin/python", "install.py", "--update"], {"K": "v"})
     assert prims["execve"] == [("/venv/bin/python", ["/venv/bin/python", "install.py", "--update"], {"K": "v"})]
     assert prims["runs"] == []
@@ -330,6 +331,7 @@ def test_the_windows_rerun_hint_never_prints_a_secret_flag_value(root, prims, mo
 
 
 def test_posix_rebuild_still_execs_the_base_interpreter(root, prims, monkeypatch):
+    monkeypatch.setattr(ic.sys, "platform", "linux")
     install._run_lightweight(_rebuild())  # the recorded execve returns, so this then refuses
     ((path, argv, env),) = prims["execve"]
     base = os.environ[ic.ENV_BASE_PYTHON]

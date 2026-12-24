@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 from dataclasses import dataclass
@@ -246,8 +247,10 @@ def write_fill(collection: str, target: str, filled: int, total: int) -> bool:
 
 #: Reader cache: (launcher.db path, collection) → (monotonic time, record or None).
 _RECORD_CACHE: "dict[tuple[str, str], tuple[float, Optional[KgModelRecord]]]" = {}
-#: Live-derived records (no DB record yet) — one sample per collection per process.
-_LIVE_CACHE: "dict[tuple[str, str], Optional[KgModelRecord]]" = {}
+#: Live-derived records (no DB record yet): (collection, target) → (when to
+#: read again, record). A proven answer is one sample per collection per
+#: process; one Weaviate did not fully give is asked again after the record TTL.
+_LIVE_CACHE: "dict[tuple[str, str], tuple[float, Optional[KgModelRecord]]]" = {}
 
 
 def _db_key() -> str:
@@ -294,21 +297,41 @@ def record_from_live(collection: str, target: str, *,
     slot and missing the whole collection. The majority slot is where the data
     still is. First-seen order breaks count ties (the sample payload's own
     order), so a collection with two complete slots reads the same slot the
-    pre-W6-J intersection read."""
-    from vco_lib.embed_slot_fill import sample_slot_population
+    pre-W6-J intersection read.
+
+    v0.2.113: the sample is the START of the collection, which a fill writes
+    first, and the fill marker is unreadable whenever launcher.db is. So a
+    target that shares the sample with another slot also has to hold the END
+    of the collection; otherwise a fill is taken to be in progress and the
+    other slot answers — also when the end could not be read: the slot that was
+    complete before still holds the data."""
+    return _read_live(collection, target, weaviate_url=weaviate_url)[0]
+
+
+def _read_live(collection: str, target: str, *, weaviate_url: Optional[str] = None,
+               ) -> "tuple[Optional[KgModelRecord], bool]":
+    """:func:`record_from_live` plus whether every read it needed was answered
+    (an empty collection and an unreachable Weaviate look alike: ``False``)."""
+    from vco_lib.embed_slot_fill import sample_slot_population, slot_filled_to_the_end
 
     try:
         population, sampled = sample_slot_population(collection, weaviate_url, _LIVE_SAMPLE)
     except Exception:  # noqa: BLE001
-        return None
+        return None, False
     if sampled <= 0 or not population:
-        return None
+        return None, False
+    certain = True
     t_slot, t_dim = text_model_slot(target)
     fill = read_fill(collection) or {}
     target_filling = bool(fill.get("target")) and same_text_model(str(fill["target"]), target)
+    if (not target_filling and t_slot in population and len(population) > 1
+            and sampled >= _LIVE_SAMPLE):  # a smaller sample IS the collection
+        to_the_end = slot_filled_to_the_end(
+            collection, weaviate_url, t_slot, _LIVE_SAMPLE)
+        target_filling, certain = not to_the_end, to_the_end is not None
     t_dim_seen, t_count = population.get(t_slot, (0, 0))
     if not target_filling and t_count == sampled and t_dim_seen == t_dim:
-        return KgModelRecord(target, t_dim, t_slot)
+        return KgModelRecord(target, t_dim, t_slot), certain
     best: Optional[KgModelRecord] = None
     best_count = 0
     for slot, (dim, count) in population.items():
@@ -321,14 +344,18 @@ def record_from_live(collection: str, target: str, *,
             continue  # ambiguous/unknown slot — never a guess
         if best is None or count > best_count:
             best, best_count = rec, count
-    return best
+    return best, certain
 
 
 def _live_record_cached(collection: str, target: str) -> Optional[KgModelRecord]:
     key = (collection, _norm(target))
-    if key not in _LIVE_CACHE:
-        _LIVE_CACHE[key] = record_from_live(collection, target)
-    return _LIVE_CACHE[key]
+    now = time.monotonic()
+    hit = _LIVE_CACHE.get(key)
+    if hit is None or now >= hit[0]:
+        record, certain = _read_live(collection, target)
+        hit = (math.inf if certain else now + _RECORD_TTL_SECS, record)
+        _LIVE_CACHE[key] = hit
+    return hit[1]
 
 
 # ---------------------------------------------------------------------------

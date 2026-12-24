@@ -44,7 +44,9 @@
       computer.
     * Per-project settings are for the project picked at the top. It follows
       the top bar's project; a pick made here lasts until that one changes. An installed module's per-project
-      settings are shown only for a project it is installed and enabled in.
+      settings are shown only for a project it is installed and enabled in; a
+      present module's (registered with Claude Code, not installed by the
+      launcher), only where its server is on.
 -->
 <script lang="ts">
   import { onMount } from 'svelte';
@@ -345,7 +347,7 @@
     <h2 id="cms-title">Module settings</h2>
     <p class="hint">
       Settings declared by the modules bundled with the launcher and by the
-      modules you installed. A value is checked against the module's declared
+      modules you installed or registered with Claude Code yourself. A value is checked against the module's declared
       limits before it is saved. Settings marked “Set elsewhere” have their own
       home; their current value is shown here.
     </p>
@@ -389,6 +391,8 @@
             <code class="module-id">{m.module_id}</code>
             {#if m.origin === 'installed'}
               <span class="badge">Installed module</span>
+            {:else if m.origin === 'registered'}
+              <span class="badge" title="Found through its MCP server in ~/.claude.json. The launcher did not install it, so it does not update or remove it.">Present module</span>
             {:else if m.origin === 'dev_passthrough'}
               <span class="badge" title="Shown because VCT_LAUNCHER_DEV_CATALOG_PASSTHROUGH is set. Not installed: only its config tab reads these values until it is.">Module in development</span>
             {/if}
@@ -435,7 +439,7 @@
                   {m.name} is not installed or enabled in {projectName}, so it has no
                   per-project settings there.
                   {#if m.projects && m.projects.length > 0}
-                    Installed in: {projectNames(m.projects)}.
+                    {m.origin === 'registered' ? 'On in' : 'Installed in'}: {projectNames(m.projects)}.
                   {/if}
                 </p>
               {:else}

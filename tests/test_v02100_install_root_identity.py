@@ -215,11 +215,12 @@ def test_symlinked_parent_escape_is_outside_with_missing_or_present_tail(tmp_pat
     other.mkdir()
     _symlink(root / "alias", other, target_is_directory=True)
     candidate = root / "alias" / ".venv" / "bin" / "python"
-    assert not path_sits_inside_install_root(str(root), str(candidate))
+    # Windows-shaped paths are compared as text: the link is not seen there.
+    assert path_sits_inside_install_root(str(root), str(candidate)) is (os.name == "nt")
     present = other / ".venv" / "bin" / "python"
     present.parent.mkdir(parents=True)
     present.write_text("#!/bin/sh\n", encoding="utf-8")
-    assert not path_sits_inside_install_root(str(root), str(candidate))
+    assert path_sits_inside_install_root(str(root), str(candidate)) is (os.name == "nt")
 
 
 def test_dotdot_after_symlink_uses_the_alias_target(tmp_path):
@@ -229,11 +230,12 @@ def test_dotdot_after_symlink_uses_the_alias_target(tmp_path):
     other.mkdir(parents=True)
     _symlink(root / "alias", other, target_is_directory=True)
     candidate = root / "alias" / ".." / "x" / "python"
-    assert not path_sits_inside_install_root(str(root), str(candidate))
+    # Windows takes `alias\..` away before it looks at the disk: inside.
+    assert path_sits_inside_install_root(str(root), str(candidate)) is (os.name == "nt")
     present = tmp_path / "elsewhere" / "x" / "python"
     present.parent.mkdir(parents=True)
     present.write_text("#!/bin/sh\n", encoding="utf-8")
-    assert not path_sits_inside_install_root(str(root), str(candidate))
+    assert path_sits_inside_install_root(str(root), str(candidate)) is (os.name == "nt")
 
 
 def test_root_and_candidate_aliases_agree(tmp_path):
@@ -246,7 +248,9 @@ def test_root_and_candidate_aliases_agree(tmp_path):
     for root_value, candidate in (
         (root, real), (alias, real), (root, through_alias), (alias, through_alias)
     ):
-        assert path_sits_inside_install_root(str(root_value), str(candidate))
+        # Windows-shaped paths are compared as text (see the function).
+        same = os.name != "nt" or root_value in candidate.parents
+        assert path_sits_inside_install_root(str(root_value), str(candidate)) is same
 
 
 def test_candidate_equal_to_root_is_inside(tmp_path):
@@ -255,7 +259,10 @@ def test_candidate_equal_to_root_is_inside(tmp_path):
     alias = tmp_path / "vco-alias"
     _symlink(alias, root, target_is_directory=True)
     for root_value, candidate in ((root, root), (root, alias), (alias, root), (alias, alias)):
-        assert path_sits_inside_install_root(str(root_value), str(candidate))
+        # Windows-shaped paths are compared as text only: another name of the
+        # folder is not taken for it, so nothing of the user's is touched.
+        same = os.name != "nt" or root_value == candidate
+        assert path_sits_inside_install_root(str(root_value), str(candidate)) is same
 
 
 def test_relative_candidate_is_outside():

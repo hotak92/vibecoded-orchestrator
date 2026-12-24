@@ -2,8 +2,8 @@
 import { describe, it, expect } from 'vitest';
 import type { CodeGraphBuildView } from '$lib/types/launcher';
 import { EMPTY_CODEGRAPH_FILTERS, filterCodegraphs, type CodegraphProjectSummary } from './codegraph-view';
+import { accessChanges } from './codegraph-access';
 import {
-  accessChanges,
   codegraphState,
   isBuilding,
   lastBuildText,

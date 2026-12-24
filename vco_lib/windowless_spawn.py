@@ -144,6 +144,8 @@ def spawn_detached(
         return handle
 
     try:
+        if cwd and not os.path.isdir(cwd):  # Windows' own error does not name it
+            raise NotADirectoryError(f"WorkingDirectory '{cwd}' does not exist")
         stdin = _open(stdin_path, "rb")
         stdout = _open(stdout_path, "wb")
         if stderr_path and stdout_path and stderr_path == stdout_path:

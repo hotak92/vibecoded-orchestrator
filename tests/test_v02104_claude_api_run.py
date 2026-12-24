@@ -506,9 +506,9 @@ class TestParseHelpers:
 
 
 def _stripped_env() -> dict:
-    return {k: v for k, v in os.environ.items() if k not in (
-        "VCT_VENV", "VCT_INSTALL_ROOT", "VCT_ORCHESTRATOR_ROOT",
-        "VIRTUAL_ENV")}
+    env = {k: v for k, v in os.environ.items() if k not in (
+        "VCT_INSTALL_ROOT", "VCT_ORCHESTRATOR_ROOT", "VIRTUAL_ENV")}
+    return {**env, "VCT_VENV": ""}  # named: the Windows harness fills a missing one
 
 
 @pytest.mark.skipif(
@@ -670,10 +670,12 @@ class TestWindowsHookShell:
 class TestR28WindowsResiduals:
 
     def test_wsl_bash_is_not_git_bash(self):
-        assert car._is_wsl_launcher(r"C:\Windows\System32\bash.exe")
-        assert car._is_wsl_launcher(
+        from vco_lib.windows_bash import is_wsl_launcher
+
+        assert is_wsl_launcher(r"C:\Windows\System32\bash.exe")
+        assert is_wsl_launcher(
             "C:/Users/a/AppData/Local/Microsoft/WindowsApps/bash.exe")
-        assert not car._is_wsl_launcher(r"C:\Program Files\Git\bin\bash.exe")
+        assert not is_wsl_launcher(r"C:\Program Files\Git\bin\bash.exe")
 
     def test_cmd_meta_in_an_argument_is_reported(self):
         msg = car.cmd_unsafe_refusal(["claude", "-p", "C:/t/a&b/settings.json"])

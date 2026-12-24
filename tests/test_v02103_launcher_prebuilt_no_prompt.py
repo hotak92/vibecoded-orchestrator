@@ -131,18 +131,19 @@ def _run_region(tmp_path: Path, *, prebuilt: bool, yes: int, answer: str = "",
     harness = textwrap.dedent(f"""
         set -uo pipefail
         OS=linux; YES={yes}; HAS_CURL=1; HAS_WGET=0; HAS_PYTHON3=1
-        REPO_ROOT={REPO_ROOT!s}
-        HOME={home!s}
+        REPO_ROOT={REPO_ROOT.as_posix()}
+        HOME={home.as_posix()}
         _json_escape() {{ printf '%s' "$1"; }}
         _log_event() {{ :; }}
-        _fetch() {{ cat {release!s}; }}
+        _fetch() {{ cat {release.as_posix()}; }}
         _download() {{
             case "$1" in
-                *.sha256) cp {side!s} "$2" ;;
-                *) cp {payload!s} "$2" ;;
+                *.sha256) cp {side.as_posix()} "$2" ;;
+                *) cp {payload.as_posix()} "$2" ;;
             esac
         }}
         _stage_built_binary_into_dist() {{ return 1; }}
+        command -v unzip >/dev/null || unzip() {{ '{Path(sys.executable).as_posix()}' -m zipfile -e "$2" "$4"; }}
     """) + _function("_launcher_acquire_python") + "\n" \
         + _function("_launcher_release_api_url") + "\n" \
         + _function("_launcher_after_download") + "\n" \

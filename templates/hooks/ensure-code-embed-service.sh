@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ensure the code embedding service (CodeSage-Large-v2) container is running.
-# Uses flock to prevent race conditions when multiple sessions start simultaneously.
+# Holds a lock to prevent race conditions when multiple sessions start simultaneously.
 # Called by SessionStart hook (background, non-blocking).
 #
 # Optional service: whether compose may create the code_embed container is
@@ -43,20 +43,21 @@ vco_resolve_compose_dir "$(cd "$SCRIPT_DIR/../.." && pwd)" || true
 # Portable TCP port-open probe. /dev/tcp is bash-only and missing in dash,
 # zsh and several MSYS shells (audit F3). Falls back to a 1-second connect
 # attempt; returns 0 if open, 1 otherwise. Silent no-op if no Python.
+# 127.0.0.1, not localhost: see the .ps1 sibling.
 _port_open() {
     local port="$1"
     local timeout_s="${2:-2}"
     if [ -z "${PY:-}" ]; then
         # Last resort — try /dev/tcp anyway. Bash on every supported OS
         # has it; only relevant if Python is genuinely missing.
-        timeout "$timeout_s" bash -c "echo > /dev/tcp/localhost/${port}" 2>/dev/null
+        timeout "$timeout_s" bash -c "echo > /dev/tcp/127.0.0.1/${port}" 2>/dev/null
         return $?
     fi
     "$PY" -c "import socket,sys
 s = socket.socket()
 s.settimeout(float(sys.argv[2]))
 try:
-    sys.exit(0 if s.connect_ex(('localhost', int(sys.argv[1]))) == 0 else 1)
+    sys.exit(0 if s.connect_ex(('127.0.0.1', int(sys.argv[1]))) == 0 else 1)
 finally:
     s.close()" "$port" "$timeout_s" 2>/dev/null
 }
@@ -66,7 +67,7 @@ finally:
 # podman/docker + compose-form detection inline (as did two sibling hooks,
 # install.py and the launcher), and the four copies had drifted in their
 # compose preference order. Class A of the A>B>C rule: one Python
-# implementation, called via a ~50 ms subprocess on this session-start path.
+# implementation; `--shared` lets the three session-start hooks share one answer.
 # Loud-fail: if the resolver cannot run at all (no interpreter, broken
 # install), say so on stderr and skip — never fall back to an inline copy.
 # shellcheck source=_lib/find-python.sh disable=SC1091
@@ -115,7 +116,7 @@ __vco_rt_err="${TMPDIR:-${XDG_RUNTIME_DIR:-/tmp}}/vco-containers-resolve.$$"
 # (including a later `set -e` abort), so nothing leaks per session.
 trap 'rm -f "$__vco_rt_err" 2>/dev/null' EXIT
 __vco_rt_rc=0
-__vco_rt_out="$("$RUN_PY" -m vco_lib.containers resolve --shell 2>"$__vco_rt_err")" || __vco_rt_rc=$?
+__vco_rt_out="$("$RUN_PY" -m vco_lib.containers resolve --shell --shared 2>"$__vco_rt_err")" || __vco_rt_rc=$?
 case "$__vco_rt_rc" in
     0|3|4) eval "$__vco_rt_out" ;;
     *)
@@ -151,9 +152,15 @@ report_code_embed_staleness() {
     "$RUN_PY" -m vco_lib.code_embed_image --quiet-unless-stale 2>/dev/null || true
 }
 
-# Use flock to serialize startup attempts across concurrent sessions.
+# Serialize startup attempts across concurrent sessions. The lock is taken on
+# this shell's descriptor by Python, because macOS has no `flock` command (its
+# "command not found" used to read as "locked"). Only exit 75 means busy. The
+# container commands below close 200: a container monitor that inherited it
+# would hold the lock for as long as the container runs.
 exec 200>"$LOCKFILE"
-if ! flock -n 200; then
+__vco_lock_rc=0
+"$RUN_PY" -m vco_lib.service_lifecycle try-lock-fd 200 2>/dev/null || __vco_lock_rc=$?
+if [ "$__vco_lock_rc" -eq 75 ]; then
     echo "[code_embed] Another session is starting the service, skipping"
     exit 0
 fi
@@ -166,7 +173,7 @@ if $RUNTIME container inspect "$CONTAINER_NAME" --format '{{.State.Status}}' 2>/
         exit 0
     fi
     echo "[code_embed] Container running but not responding, restarting..."
-    $RUNTIME restart "$CONTAINER_NAME" >/dev/null 2>&1
+    $RUNTIME restart "$CONTAINER_NAME" >/dev/null 2>&1 200>&-
     exit 0
 fi
 
@@ -180,7 +187,7 @@ fi
 # Container doesn't exist or is stopped — try start, then compose up
 if $RUNTIME container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
     echo "[code_embed] Starting stopped container..."
-    $RUNTIME start "$CONTAINER_NAME" >/dev/null 2>&1
+    $RUNTIME start "$CONTAINER_NAME" >/dev/null 2>&1 200>&-
     echo "[code_embed] Started container ${CONTAINER_NAME}"
     exit 0
 fi
@@ -215,7 +222,7 @@ if [ -n "$COMPOSE_CMD" ] && [ -n "$COMPOSE_DIR" ]; then
     # asked below whether the container now exists.
     { "$RUN_PY" -m vco_lib.service_lifecycle up --services code_embed --build \
         --compose-dir "$COMPOSE_DIR" --compose-cmd "$COMPOSE_CMD" --runtime "$RUNTIME" 2>&1 \
-        | tail -12; } || true
+        | tail -12; } 200>&- || true
     if $RUNTIME container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
         echo "[code_embed] Started container ${CONTAINER_NAME} on port ${PORT}"
     else

@@ -22,7 +22,7 @@ What gets auto-installed when missing:
   - If npx is genuinely absent (Node not installed at all), the npx-based MCPs **cannot spawn** — `vco doctor` reports it and the install leaves an `npx_missing_mcp_unspawnable` entry in `UPDATE_DEFERRED.md` that clears itself once Node is installed.
 - **Podman** (preferred — no commercial license, native on Linux/macOS/Windows). Docker is accepted as an alternative if already installed.
   - Linux: `sudo apt install podman podman-compose` (Ubuntu/Debian), `sudo dnf install podman podman-compose` (Fedora), `sudo pacman -S podman podman-compose` (Arch), `sudo zypper install podman podman-compose` (openSUSE), `sudo apk add podman podman-compose` (Alpine)
-  - macOS: `brew install podman podman-compose`, then `podman machine init && podman machine start` (one-time prereq — both commands must complete before re-running the installer)
+  - macOS: `brew install podman podman-compose`, then `podman machine init && podman machine start` (one-time prereq — both commands must complete before re-running the installer). Intel Macs need Podman 5.8.x from its installer package: see [macos-install.md](macos-install.md#intel-macs)
   - Windows: `winget install RedHat.Podman` plus `winget install --id Docker.DockerCompose` (the compose provider `podman compose` delegates to; requires WSL2: `wsl --install`)
 - **A compose provider** — install step 5 starts the services with compose. Podman: `podman-compose` (or a `docker-compose` that `podman compose` delegates to); Docker: the `docker compose` plugin (Docker Desktop ships it; Linux: `docker-compose-plugin`) or `docker-compose`. The install checks this right after detecting the runtime: a fresh install without one stops there with the per-OS command (before creating the venv), an `--update` warns; `install.py --bootstrap` lists it as the blocking `compose_provider` prereq and `vco doctor` reports it.
 
@@ -225,8 +225,8 @@ python -m vco_lib.service_endpoints use-vco-copy --service local_models
 If an older install left orphaned collections behind (e.g. a bare `KnowledgeGraph` from before this fix), inspect them via the Weaviate REST API and delete with `curl`:
 
 ```
-curl -s http://localhost:8081/v1/schema | python -m json.tool
-curl -X DELETE http://localhost:8081/v1/schema/KnowledgeGraph
+curl -s http://127.0.0.1:8081/v1/schema | python -m json.tool
+curl -X DELETE http://127.0.0.1:8081/v1/schema/KnowledgeGraph
 ```
 
 The MCP server recreates any collection it actively uses on next write, so deleting an unused one is safe.
@@ -261,8 +261,8 @@ claude mcp list
 # excalidraw diagram wrapper MCPs — a legacy entry is scrubbed automatically
 # by the ordinary install/update.)
 # The local model server runs as embedding infrastructure (Weaviate vectorizer + code-embed CPU
-# fallback) — visible in `podman ps` / `docker ps`, no MCP wrapper. Pro-tier MCPs
-# are excluded from the default install.
+# fallback) — visible in `podman ps` / `docker ps`, no MCP wrapper. The MCP
+# servers of optional modules are not part of the default install.
 ```
 
 Verify the hub is up:
@@ -291,13 +291,25 @@ It also queues a background code graph analysis of the target project.
 
 Alternatively, use the VCT Launcher GUI: it runs the same configuration wizard visually and writes both env files (`.claude/settings.json` env + `.claude/env`) in lockstep so the CLI, VS Code extension, and Claude Desktop app all see the same MCP environment. The launcher does not write `.vscode/settings.json` `claude-code.env` — that block does not propagate to MCP subprocesses on Linux.
 
+### Add several projects at once
+
+On the launcher's **Projects** page, **+ Add several…** adds the projects you already have in one folder:
+
+1. Choose the parent folder (for example `~/code` or `C:\code`). VCO looks for projects in it, up to three levels down. The search only reads: nothing is added or changed.
+2. Tick the projects you want. A folder is recognised by git, `.claude/`, `CLAUDE.md`, a `knowledge/` folder, a `.env`, a virtual environment, or a build file such as `package.json`, `pyproject.toml`, `Cargo.toml` or a `.sln`. Everything VCO can add is ticked at the start, except git worktrees of another repository. A folder you cannot write to is listed with the reason and cannot be ticked.
+3. Decide on **Safe add** (one choice for all of them) and press **Add**.
+
+Each folder is added exactly as with **+ Add Project**, one after the other: the next one starts when the setup of the previous one has ended. The list shows the state of each project. If one fails, its reason is shown and the others go on; when only its setup failed, **Retry setup** in the final report runs it again. A project whose setup state cannot be read for ten minutes, or whose setup shows no progress for six hours, is marked so and the next one starts. **Stop after this project**, closing the window or leaving the page lets the current project finish and starts no other. The code-graph and knowledge-graph work described below is queued as usual, so only a few projects are indexed at the same time.
+
+Not listed: projects already in VCO, copies of VCO itself, hidden folders, `node_modules`, virtual environments, VCO's own worktrees (`*.vco-lanes`), and anything behind a symbolic link or junction. The search does not look inside a project it has found, and it stops at 200 projects or 5,000 folders and says so. When two folders have the same name, the second is named after its parent too (`client-b-api`), because projects with the same name would share one knowledge graph. **+ Add Project** refuses such a name and suggests a free one. A name that does not start with a Latin letter or has none (`2048`) gets its parent's name or a number in front, for the same reason.
+
 ### Background tasks the launcher fans out on Add project
 
 The `create_project_v2` Tauri command returns the moment bundle install finishes; three background tasks then run in parallel so a project with pre-existing content lands fully indexed without you running CLI commands by hand:
 
 1. **Code graph build** (`commands::codegraph::spawn_build`) — runs `code-graph-analyze` over the project root.
 2. **KG sync** (`commands::kg_sync::spawn_initial_sync`) — runs `.claude/scripts/kg-sync --all` against `knowledge/**/*.md` and `docs/**/*.md`. Idempotent at the Weaviate layer (UUIDs derived from node title); safe to re-run.
-3. **KG summaries** (`commands::kg_summary::spawn_initial_summary`) — runs `.claude/scripts/generate-kg-summary.py` per file. Picks the first available backend: `claude` CLI on PATH → the local model server at `KG_SUMMARY_OLLAMA_URL` (default `http://localhost:11435`, model `KG_SUMMARY_OLLAMA_MODEL`, default: the machine's generation model — the launcher Preferences pick, else the one install pulled for the hardware tier) → `ANTHROPIC_API_KEY` direct → silent skip. Content-hashes each node, so re-runs are a cheap no-op for unchanged nodes.
+3. **KG summaries** (`commands::kg_summary::spawn_initial_summary`) — runs `.claude/scripts/generate-kg-summary.py` per file. Picks the first available backend: `claude` CLI on PATH → the local model server at `KG_SUMMARY_OLLAMA_URL` (default `http://127.0.0.1:11435`, model `KG_SUMMARY_OLLAMA_MODEL`, default: the machine's generation model — the launcher Preferences pick, else the one install pulled for the hardware tier) → `ANTHROPIC_API_KEY` direct → silent skip. Content-hashes each node, so re-runs are a cheap no-op for unchanged nodes.
 
 Each task surfaces its progress in the GUI:
 

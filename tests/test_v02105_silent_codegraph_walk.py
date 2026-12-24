@@ -273,6 +273,7 @@ _RUNNER = textwrap.dedent(r"""
     mod.EmbeddingService.for_project = classmethod(lambda cls, *a, **kw: _Svc())
     sys.argv = ["analyze_code_graph.py", sys.argv[2], "--project", "FakeProject",
                 "--language", "python"]
+    from vco_lib.console_text import harden_stdio; harden_stdio()  # as the script's own entry does
     sys.exit(mod.main())
 """)
 

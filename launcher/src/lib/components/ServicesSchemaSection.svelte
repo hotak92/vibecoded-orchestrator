@@ -17,6 +17,7 @@
 
   import { onMount } from 'svelte';
   import { invoke } from '$lib/tauri';
+  import LoadError from '$lib/components/LoadError.svelte';
   import { toast } from '$lib/stores/toast';
   import SchemaMigrationModal from '$lib/components/SchemaMigrationModal.svelte';
 
@@ -37,14 +38,16 @@
 
   let status = $state<SchemaMigrationStatusReport | null>(null);
   let loading = $state(true);
+  let loadError = $state<unknown>(null);
   let showModal = $state(false);
 
   async function refresh() {
     loading = true;
+    loadError = null;
     try {
       status = await invoke<SchemaMigrationStatusReport>('schema_migration_status');
     } catch (e) {
-      toast.error(e);
+      loadError = e;
       status = null;
     } finally {
       loading = false;
@@ -74,6 +77,10 @@
       non-destructive on already-correct schemas — safe to re-run.
     </p>
   </header>
+
+  {#if loadError !== null}
+    <LoadError what="the schema status" message={loadError} busy={loading} onRetry={() => void refresh()} />
+  {/if}
 
   <article class="sss-card">
     <header class="sss-card-h">

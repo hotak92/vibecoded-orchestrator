@@ -19,6 +19,7 @@ stops or removes a real container.
 """
 from __future__ import annotations
 
+import os
 import json
 import sys
 from pathlib import Path
@@ -601,7 +602,8 @@ def test_the_compose_call_names_only_weaviate_under_the_installers_project(root,
     monkeypatch.setattr(compose_env, "network_bind_host", lambda app_state=None: "0.0.0.0")
     ok, manual = eng.compose_up(None)
     assert ok is True
-    assert "&& VCT_BIND_HOST=0.0.0.0 podman-compose" in manual
+    assert ("$env:VCT_BIND_HOST = '0.0.0.0'; & 'podman-compose'" if os.name == "nt"
+            else "&& VCT_BIND_HOST=0.0.0.0 podman-compose") in manual
     argv = seen["argv"]
     assert argv[0] == "podman-compose" and seen["cwd"] == str(root / "infrastructure")
     assert argv[argv.index("-f") + 1] == str(root / "infrastructure" / "docker-compose.yml")

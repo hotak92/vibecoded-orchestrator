@@ -25,17 +25,21 @@ import shutil
 import signal
 import subprocess
 import time
+import sys
 from pathlib import Path
 
 import pytest
 
 from tests.common.pwsh import PWSH_BASE_FLAGS
+from tests.common.windows_shell import git_bash_path
 
 REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / "templates" / "hooks"
 HAVE_PWSH = shutil.which("pwsh") is not None
 PWSH = shutil.which("pwsh") or "pwsh"
-_SHELLS = ["sh", pytest.param("ps1", marks=pytest.mark.skipif(
+_SHELLS = [pytest.param("sh", marks=pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: this test's [ps1] param")), pytest.param("ps1", marks=pytest.mark.skipif(
     not HAVE_PWSH, reason="pwsh not installed"))]
 SID = "sessPTU1"
 WARN = "[VCO safety check incomplete]"
@@ -433,6 +437,10 @@ def _sh_pid_live(pid: int, stamp: int) -> bool:
     return r.returncode == 0
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: "
+           "tests/test_v02104_pre_tool_use_incomplete_warning.py::test_ps1_pid_live_rules")
 def test_sh_pid_live_rules():
     now = int(time.time())
     assert _sh_pid_live(os.getpid(), now) is True
@@ -441,6 +449,10 @@ def test_sh_pid_live_rules():
     assert _sh_pid_live(os.getpid(), now - 10 * 86_400) is False
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="bash .sh leg; Windows runs the .ps1 sibling: "
+           "tests/test_v02104_pre_tool_use_incomplete_warning.py::test_ps1_pid_live_rules")
 def test_debounce_keeps_its_name_as_a_wrapper():
     r = subprocess.run(["bash", "-c",
                         f'. "{HOOKS}/_lib/kg-sync-debounce.sh"; '
@@ -474,7 +486,11 @@ def test_ps1_pid_live_rules():
 def _coarse_env(tmp_path: Path, delta_s: int) -> dict[str, str]:
     """Emulate macOS bash 3.2 + BSD date: no EPOCHREALTIME, `date +%s%N`
     prints a literal N, and `date +%s` advances `delta_s` seconds between the
-    hook's first and later readings (the coarse clock path)."""
+    hook's first and later readings (the coarse clock path).
+
+    Every other `date` call must reach the real one: hook-timing's `+%s%3N`
+    falls back to `+%s` when it does not, and that used up the FIRST reading
+    on Windows, whose real `date` is under "Program Files"."""
     bindir = tmp_path / "coarse-bin"
     bindir.mkdir()
     cnt = tmp_path / "coarse-cnt"
@@ -486,11 +502,12 @@ def _coarse_env(tmp_path: Path, delta_s: int) -> dict[str, str]:
         "  +%s%N) printf '%%N\\n' ;;\n"
         f"  +%s) n=$(cat '{cnt}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{cnt}';"
         f" if [ $n -ge 2 ]; then echo {1_000_000 + delta_s}; else echo 1000000; fi ;;\n"
-        f'  *) exec {real} "$@" ;;\n'
+        f'  *) exec "{Path(real).as_posix()}" "$@" ;;\n'
         "esac\n", encoding="utf-8")
     shim.chmod(0o755)
     benv = tmp_path / "bashenv.sh"
-    benv.write_text("unset EPOCHREALTIME\n", encoding="utf-8")
+    benv.write_text(  # PATH too: Git Bash's starter puts its own `date` in front
+        f"unset EPOCHREALTIME\nPATH='{git_bash_path(bindir)}':$PATH\n", encoding="utf-8")
     return {"PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
             "BASH_ENV": str(benv)}
 
@@ -504,6 +521,8 @@ def test_coarse_clock_successful_run_clears_its_marker(tmp_path: Path):
     res = _grep("sh", proj, VCO_PRE_TOOL_USE_TIMEOUT_S="3",
                 **_coarse_env(tmp_path, 2))
     assert res.returncode == 0, res.stderr
+    readings = int((tmp_path / "coarse-cnt").read_text(encoding="utf-8"))
+    assert readings >= 2, "the coarse clock was never read"
     assert _markers(proj) == []
     assert _context(_grep("sh", proj)) == ""
 
@@ -517,7 +536,8 @@ def test_coarse_clock_overdue_run_keeps_its_marker(tmp_path: Path):
     res = _grep("sh", proj, VCO_PRE_TOOL_USE_TIMEOUT_S="3",
                 **_coarse_env(tmp_path, 5))
     assert res.returncode == 0, res.stderr
-    assert len(_markers(proj)) == 1
+    readings = (tmp_path / "coarse-cnt").read_text(encoding="utf-8").split()
+    assert len(_markers(proj)) == 1, (readings, res.stdout, res.stderr)
     assert "(Grep)" in _context(_grep("sh", proj))
 
 

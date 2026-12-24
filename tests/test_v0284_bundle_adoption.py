@@ -81,7 +81,7 @@ class BundleAdoptionActTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
-        rel = str(Path(".claude") / "hooks" / f"foo.{self.ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{self.ext}").as_posix()
         self.assertIn(rel, result["actions"]["adopt"])
         # Shipped bytes on disk.
         self.assertEqual(self._foo().read_text(encoding="utf-8"), new)
@@ -113,7 +113,7 @@ class BundleAdoptionActTests(unittest.TestCase):
 
         Pre-fix this fell to `preserve` forever (frozen + nagged).
         """
-        rel = str(Path(".claude") / "hooks" / f"foo.{self.ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{self.ext}").as_posix()
         # Simulate a pre-manifest install: drop foo's manifest entry AND put
         # stale-but-different bytes on disk (matching no history).
         manifest = self._manifest()
@@ -200,7 +200,7 @@ class BundleAdoptionActTests(unittest.TestCase):
         result2 = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
-        rel = str(Path(".claude") / "hooks" / f"foo.{self.ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{self.ext}").as_posix()
         self.assertIn(rel, result2["actions"]["noop"])
         self.assertNotIn("adopt_backup_dir", result2,
                          "a noop run must not create an adoption backup dir")
@@ -212,7 +212,7 @@ class BundleAdoptionActTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.proj, orchestrator_root=self.orch, update_mode=True,
         )
-        rel = str(Path(".claude") / "hooks" / f"foo.{self.ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{self.ext}").as_posix()
         self.assertIn(rel, result["actions"]["overwrite"])
         self.assertEqual(result["actions"]["adopt"], [])
         self.assertNotIn("adopt_backup_dir", result)
@@ -323,7 +323,7 @@ class RootTargetAdoptionParityTests(unittest.TestCase):
         result = project_init.install_project_bundle(
             self.root, orchestrator_root=self.root, update_mode=True,
         )
-        rel = str(Path(".claude") / "hooks" / f"foo.{self.ext}")
+        rel = (Path(".claude") / "hooks" / f"foo.{self.ext}").as_posix()
         self.assertIn(rel, result["actions"]["adopt"])
         self.assertEqual(foo.read_text(encoding="utf-8"), "#!/bin/sh\necho v2\n")
         backup = self.root / result["adopt_backup_dir"] / ".claude" / "hooks" / f"foo.{self.ext}"

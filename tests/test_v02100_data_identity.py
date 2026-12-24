@@ -933,7 +933,7 @@ def _fill(value, infra: Path):
     if isinstance(value, dict):
         return {k: _fill(v, infra) for k, v in value.items()}
     if isinstance(value, str):
-        return value.replace("{infra}", str(infra))
+        return str(Path(value.replace("{infra}", str(infra)))) if "{infra}" in value else value
     return value
 
 

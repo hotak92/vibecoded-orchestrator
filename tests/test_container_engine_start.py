@@ -521,18 +521,20 @@ class PerUserDockerCliLookupTests(unittest.TestCase):
         env = {"LOCALAPPDATA": str(tmp_path / "local"), "PATH": str(inherited)}
         [per_user] = [d for d, _p in tsd.search_entries(os_name="windows", home=None, env=env)
                       if "DockerDesktop" in d]
-        for make, target in ((docker_on_path, inherited / "docker"),
-                             (docker_per_user, Path(per_user) / "docker")):
+        docker = "docker.exe" if os.name == "nt" else "docker"
+        for make, target in ((docker_on_path, inherited / docker),
+                             (docker_per_user, Path(per_user) / docker)):
             if make:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(b"x")
                 target.chmod(0o755)
-        return env, str(inherited / "docker"), str(Path(per_user) / "docker")
+        return env, os.path.normcase(inherited / docker), os.path.normcase(Path(per_user) / docker)
 
     @staticmethod
     def _which(name: str, env: dict):
         with mock.patch.object(tsd.platform, "system", return_value="Windows"):
-            return tsd.which(name, env=env)
+            found = tsd.which(name, env=env)
+        return found and os.path.normcase(found)
 
     def test_which_finds_the_per_user_cli_off_path(self):
         with tempfile.TemporaryDirectory() as td:

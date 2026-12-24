@@ -78,6 +78,7 @@ EXISTENCE_EXCLUDED_SUBDIRS = ("lib",)
 # in BOTH places or the two gates disagree about what is allowed.
 PS1_ONLY_LIB = frozenset({
     "resolve-powershell.ps1",
+    "powershell-host.ps1",
     # v0.2.97 R7a F10: the session-start container lock held by a PowerShell
     # FileStream. The bash hooks take the SAME lock by re-running under
     # `python -m vco_lib.service_lifecycle with-session-lock` (a shell cannot
@@ -94,6 +95,9 @@ PS1_ONLY_LIB = frozenset({
     # it is given, so there is nothing to mirror. Must also be listed in the
     # ratchet test's PS1_ONLY_LIB.
     "utf8-nobom.ps1",
+    # v0.2.113: finds the bash that runs Claude Code's Bash tool on Windows; a
+    # .sh hook already runs in it.
+    "tool-bash.ps1",
     # v0.2.106: the ONE runner for embedded Python program bodies. Windows
     # PowerShell 5.1 mangles `python -c <body>` arguments containing double
     # quotes; bash heredocs have no command-line quoting to lose, so there
@@ -128,7 +132,7 @@ def run_git(args: list[str], cwd: Path) -> str:
         ["git", *args],
         cwd=cwd,
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         check=False,
     )
     if result.returncode != 0:
@@ -253,7 +257,7 @@ def base_has_ps1(repo_root: Path, hooks_dir_rel: str, base_ref: str) -> bool:
     """True if any .ps1 file exists in the hooks dir on the base ref."""
     try:
         out = run_git(
-            ["ls-tree", "-r", "--name-only", base_ref, "--", hooks_dir_rel],
+            ["-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", base_ref, "--", hooks_dir_rel],
             cwd=repo_root,
         )
     except RuntimeError:
@@ -303,7 +307,7 @@ def get_changed_files(repo_root: Path, base_ref: str | None) -> set[str]:
         diff_range = f"origin/{base_ref}...HEAD"
     else:
         diff_range = "HEAD~1...HEAD"
-    out = run_git(["diff", "--name-only", diff_range], cwd=repo_root)
+    out = run_git(["-c", "core.quotepath=off", "diff", "--name-only", diff_range], cwd=repo_root)
     return {line.strip() for line in out.splitlines() if line.strip()}
 
 

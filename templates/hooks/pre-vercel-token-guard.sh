@@ -25,7 +25,7 @@ unset SUPABASE_KEY SUPABASE_URL GITHUB_TOKEN GH_TOKEN OPENAI_API_KEY ANTHROPIC_A
 #   The vercel CLI echoes the token back in its `next:` block on success.
 #
 # What it tells Claude to do instead:
-#   `export VERCEL_TOKEN=$(cat ~/.vct-secrets/shared/vercel_token) && vercel ... --yes`
+#   `export VERCEL_TOKEN=$(.claude/scripts/vct_secrets_resolve.sh "$PWD" vercel_token) && vercel ... --yes`
 #   The CLI reads VERCEL_TOKEN env transparently and never prints it.
 #
 # Bypass: VCT_DISABLE_HOOKS=1 in the shell, or remove this hook from
@@ -86,7 +86,7 @@ BLOCKED: `vercel --token=...` echoes the token back in stdout (in the
 view. Use the env var instead, which the CLI reads transparently and never
 prints:
 
-    $env:VERCEL_TOKEN = (Get-Content ~/.vct-secrets/shared/vercel_token); `
+    $env:VERCEL_TOKEN = (.claude/scripts/vct_secrets_resolve.ps1 $PWD vercel_token); `
       .\node_modules\.bin\vercel deploy --prod --yes
 
 If you really need --token (e.g. machine that has no env access), pipe the
@@ -100,7 +100,7 @@ BLOCKED: `vercel --token=...` echoes the token back in stdout (in the
 view. Use the env var instead, which the CLI reads transparently and never
 prints:
 
-    export VERCEL_TOKEN=$(cat ~/.vct-secrets/shared/vercel_token) && \
+    export VERCEL_TOKEN=$(.claude/scripts/vct_secrets_resolve.sh "$PWD" vercel_token) && \
       ./node_modules/.bin/vercel deploy --prod --yes
 
 If you really need --token (e.g. machine that has no env access), pipe the

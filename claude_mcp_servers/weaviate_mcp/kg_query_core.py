@@ -481,7 +481,7 @@ def _config_field(
 # Empty / whitespace-only values are treated as UNSET at both levels.
 _WEAVIATE_URL_ENV = (os.getenv("WEAVIATE_URL") or "").strip()
 _WEAVIATE_PORT_ENV = (os.getenv("WEAVIATE_PORT") or "").strip()
-WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://localhost:{_WEAVIATE_PORT_ENV or 8081}"
+WEAVIATE_URL = _WEAVIATE_URL_ENV or f"http://127.0.0.1:{_WEAVIATE_PORT_ENV or 8081}"
 # The local model server: the ONE reader (``LOCAL_MODELS_URL`` →
 # localhost:11435). The module
 # constant keeps its old identifier for the importers (``server.OLLAMA_URL``).
@@ -635,7 +635,7 @@ def _get_node_format(file_path: str, level: str, collection_name: str | None = N
 
     Args:
         file_path: Relative path (e.g., 'knowledge/tools/leanctx.md')
-        level: 'description', 'summary', or 'chunk_summaries'
+        level: 'description', 'summary', 'chunk_summaries' or 'omitted'
         collection_name: Optional collection the result came from. When given,
             the matching per-collection sidecar is consulted (project vs shared).
             When omitted, falls back to the legacy single-sidecar lookup so
@@ -953,7 +953,7 @@ def _label_single_chunk_coverage(base: dict, result: dict) -> None:
         fp = result.get("file_path", "") or ""
         base["coverage"] = "partial"
         base["retrieval_hint"] = (
-            "Preview only (the first 300 characters of the node). Read "
+            "Preview only (the beginning of the node). Read "
             + (fp if fp else "the source file")
             + " for the full content."
         )
@@ -963,6 +963,36 @@ def _label_single_chunk_coverage(base: dict, result: dict) -> None:
         "Full node provided (single-chunk node). No further Read of the "
         "source file is needed."
     )
+
+
+#: The most of a note's own text the summary tier shows. Above any note that
+#: is too short to summarize; it only bounds one whose entry says "short" and
+#: that has grown since.
+OWN_TEXT_MAX_CHARS = 2000
+
+
+def _show_own_text(base: dict, result: dict, coll) -> None:
+    """The summary tier of a note that has no summary because its own text is
+    the shortest one there is (``vco_lib.summary_length``): show that text,
+    whole. The result carries a 300-character preview, so a longer one is
+    fetched; without a collection the preview is shown and labelled as such.
+    """
+    content = result.get("content", "") or ""
+    truncated = bool(result.get("content_truncated"))
+    if truncated and coll is not None:
+        rows = _fetch_node_chunks(
+            coll, result.get("title", ""), result.get("chunk_number") or 1,
+            result.get("total_chunks") or 1, 1,
+            file_path=result.get("file_path", "") or "",
+        )
+        if len(rows) == 1:
+            content, truncated = rows[0][1], (result.get("total_chunks") or 1) > 1
+    if len(content) > OWN_TEXT_MAX_CHARS:
+        content, truncated = content[:OWN_TEXT_MAX_CHARS] + "...", True
+    base["content"] = content
+    _label_single_chunk_coverage(
+        base, {"content_truncated": truncated,
+               "file_path": result.get("file_path", "")})
 
 
 def _format_result_by_tier(
@@ -1003,6 +1033,8 @@ def _format_result_by_tier(
     # right sidecar (project vs shared) for descriptions/summaries/chunk maps.
     source_collection = result.get("source_collection") or result.get("collection")
 
+    from vco_lib.summary_length import shows_own_text
+
     # Helper to read sidecar respecting an injected db override (used by tests).
     def _sc(level: str):
         if sidecar_db is not None:
@@ -1030,13 +1062,16 @@ def _format_result_by_tier(
     if tier in ("summary", "descriptions"):
         # Decision: prefer description (longer, ~6 lines), fall back to summary
         # (1-2 lines), then to truncated content. This fixes BUG-SIDECAR-DESC-FALLBACK
-        # — the old hybrid_search loop skipped 'summary' entirely.
+        # — the old hybrid_search loop skipped 'summary' entirely. A note too
+        # short to have either is shown as it is.
         desc = _sc("description")
         summary = _sc("summary")
         if desc:
             base["description"] = desc
         elif summary:
             base["summary"] = summary
+        elif shows_own_text({"omitted": _sc("omitted")}):
+            _show_own_text(base, result, coll)
         else:
             base["content"] = content[:200] if len(content) > 200 else content
         return base
