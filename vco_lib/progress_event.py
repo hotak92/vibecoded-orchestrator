@@ -3,9 +3,11 @@
 """The ``[VCO-EVENT]`` progress-line grammar — the ONE Python home.
 
 MUST MATCH the consumer in
-``launcher/src-tauri/src/commands/update_pipeline.rs`` (``read_stdout``,
-the ``line.strip_prefix("[VCO-EVENT] ")`` + ``rest.splitn(3, ' ')`` block)
-and the relay filter in ``vco_lib/child_process.py`` (``_EVENT_LINE_RE``).
+``launcher/src-tauri/vct-launcher-core/src/install_lines.rs``
+(``parse_event_line``: the ``line.strip_prefix("[VCO-EVENT] ")`` +
+``rest.splitn(3, ' ')`` pair, called by the update reader in
+``commands/update_pipeline.rs`` and the model-download reader in
+``commands/dual_flags.rs``) and the relay filter in ``vco_lib/child_process.py`` (``_EVENT_LINE_RE``).
 Parity is enforced by ``tests/test_v0296_lane_python_core.py::VcoEventLineGrammarParity``,
 which reads the Rust source and compares it against the constants here —
 not a marker-string scan, which a name in a comment satisfies.
@@ -20,7 +22,10 @@ so a per-tick JSON parse never lands on the update's hot path)::
   (``kg-sync``). The launcher maps known tokens to user labels and falls back
   to showing ``detail`` verbatim for unknown ones.
 * ``phase`` — only ``start`` and ``ok`` become GUI sub-messages; every other
-  phase is silent on that surface (it is already in the JSONL log).
+  phase is silent on that surface (it is already in the JSONL log). One
+  exception: ``model-download bytes <done> <total> <name>``
+  (``vco_lib.subprocess_progress.ByteTicker``), numbers the launcher formats
+  into a line and a progress bar.
 * ``detail`` — free text, **newline-free** (the consumer is line-buffered, so
   an embedded newline would split one event into two malformed ones).
 

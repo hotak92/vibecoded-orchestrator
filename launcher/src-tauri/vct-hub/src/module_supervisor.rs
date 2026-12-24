@@ -2424,6 +2424,11 @@ mod tests {
     /// Build an in-memory Db pre-populated with a single base-host project
     /// `proj-rs`. Returns `(db, project_id)`.
     fn open_db_with_resume_project() -> (Db, String) {
+        open_db_with_resume_project_slug("rs-slug")
+    }
+
+    /// [`open_db_with_resume_project`] with an explicit project slug.
+    fn open_db_with_resume_project_slug(slug: &str) -> (Db, String) {
         use rusqlite::params;
         let db = Db::open_in_memory().expect("DB");
         let pid = "proj-rs".to_string();
@@ -2433,21 +2438,109 @@ mod tests {
             guard
                 .execute(
                     "INSERT INTO projects (id, name, folder_path, host, slug, created_at, updated_at)
-                     VALUES (?1, 'rs', '/tmp/rs', 'base', 'rs-slug', ?2, ?2)",
-                    params!["proj-rs", now],
+                     VALUES (?1, 'rs', '/tmp/rs', 'base', ?2, ?3, ?3)",
+                    params!["proj-rs", slug, now],
                 )
                 .expect("insert resume project");
         }
         (db, pid)
     }
 
+    /// Host isolation for the hub resume tests that can reach a REAL
+    /// `podman run` / `docker run`: the named-container branch of
+    /// `resume_containers_on_startup_with_starter` calls
+    /// `start_container_for_module` directly (only the NULL-container and
+    /// global branches go through the injected starters), so on a host
+    /// with a container engine and the cached fixture image the container
+    /// really starts. Mirrors the launcher crate's
+    /// `RealPodmanResumeFixture`.
+    ///
+    /// Before this fixture the test used the fixed slug `rs-slug`: the
+    /// container `vct-rl-reranker-rs-slug` was host-global (two test
+    /// processes raced on it) and nothing removed it, so on a Docker host
+    /// it stayed up (restart policy `unless-stopped`) for hours after
+    /// `cargo test`. Each fixture now gets a slug unique to this process
+    /// and call, an RL port the OS just reported free, a scratch
+    /// `VCT_STATE_DIR` (every `{VCT_DATA}` bind dir, the fixture logs
+    /// mount included, lands inside it; the runtime pin env is cleared
+    /// under the workspace env lock), and removal of its container on
+    /// drop through the resolved runtime, on a failed assert too.
+    struct RealContainerResumeFixture {
+        db: Db,
+        pid: String,
+        slug: String,
+        _state: vct_launcher_core::test_env::StateDirGuard,
+    }
+
+    impl RealContainerResumeFixture {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let state = vct_launcher_core::test_env::state_dir_guard_with(&[
+                ("VCT_CONTAINER_RUNTIME", None),
+                ("VCT_TOOL_SEARCH_DIRS", None),
+            ]);
+            vct_launcher_core::services::runtime_verdict::invalidate();
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let slug = format!("rs-{}-{}", std::process::id(), n);
+            let (db, pid) = open_db_with_resume_project_slug(&slug);
+            // Pin the RL port to one the OS just reported free, so the
+            // `ensure_project_rl_port` random pick in the shared window
+            // (where a real reranker container may listen) is never reached.
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|l| l.local_addr())
+                .map(|a| a.port())
+                .expect("free loopback port");
+            db.set_project_rl_port(&pid, port).expect("pin rl_port");
+            Self {
+                db,
+                pid,
+                slug,
+                _state: state,
+            }
+        }
+
+        /// The container name the fixture manifest's template resolves to.
+        fn container_name(&self) -> String {
+            format!("vct-rl-reranker-{}", self.slug)
+        }
+    }
+
+    impl Drop for RealContainerResumeFixture {
+        fn drop(&mut self) {
+            // Through the runtime the hub's own resolver picks (docker on a
+            // Docker-only host), then podman and docker by name. Runs before
+            // `_state` drops, so the bind-mounted scratch dir outlives the
+            // container.
+            let install_root = vct_launcher_core::orchestrator_manifest::orchestrator_install_root();
+            vct_launcher_core::test_containers::remove_test_container(
+                &self.container_name(),
+                install_root.as_deref(),
+            );
+        }
+    }
+
+    /// The resume fixture's logs-volume host template: under the fixture's
+    /// scratch `VCT_STATE_DIR`, never the user's real
+    /// `~/.claude/retrieval_rl_data` (which `make_manifest` mounts rw and a
+    /// really-started container's `--log-path` would write into).
+    const FIXTURE_RL_LOGS_HOST: &str = "{VCT_DATA}/retrieval_rl_data";
+
     /// Build a manifest with the supplied runtime type and install method.
     /// Reuses `make_manifest`'s container block so resolve_image_ref can
-    /// synthesize a valid image ref.
+    /// synthesize a valid image ref. The logs volume is the FIXTURE host
+    /// ([`FIXTURE_RL_LOGS_HOST`]): these manifests feed the resume tests,
+    /// one of which can really start the container.
     fn make_manifest_for_gate(runtime_type: &str, method: InstallMethod) -> ModuleManifest {
         let mut m = make_manifest(true, true);
         m.runtime.r#type = runtime_type.into();
         m.install.method = method;
+        let logs = m
+            .runtime
+            .volumes
+            .iter_mut()
+            .find(|v| v.container == "/data/logs")
+            .expect("make_manifest declares the /data/logs volume");
+        logs.host = FIXTURE_RL_LOGS_HOST.into();
         m
     }
 
@@ -2666,7 +2759,8 @@ mod tests {
     ///     resolved container name back to DB IF it differs from the
     ///     pre-populated name, AND V52-W clears stale last_error.
     ///
-    /// This fixture pre-populates `container_name='vct-rl-reranker-rs-slug'`
+    /// This fixture pre-populates `container_name` with the name the
+    /// manifest template resolves to (`vct-rl-reranker-<fixture slug>`),
     /// which already matches the manifest's resolved template → V52-D
     /// finds no drift and the DB row stays untouched. (The drift-fix
     /// path is exercised in the launcher-side test
@@ -2675,9 +2769,13 @@ mod tests {
     /// across both Err and Ok regimes.
     #[test]
     fn resume_named_container_row_uses_existing_path_no_lasterror() {
+        // This row reaches the REAL `start_container_for_module`: the
+        // fixture isolates the host and removes the container on drop.
+        let fx = RealContainerResumeFixture::new();
+        let expected_name = fx.container_name();
         let rt = tokio::runtime::Runtime::new().expect("rt");
         rt.block_on(async {
-            let (db, pid) = open_db_with_resume_project();
+            let (db, pid) = (&fx.db, fx.pid.clone());
 
             db.insert_module_install(
                 "install-id-t23",
@@ -2691,12 +2789,8 @@ mod tests {
                 .expect("set installed");
             // Pre-populate container_name (the existing path's
             // precondition).
-            db.set_module_container_name(
-                &pid,
-                "vct-rl-reranker",
-                "vct-rl-reranker-rs-slug",
-            )
-            .expect("set container_name");
+            db.set_module_container_name(&pid, "vct-rl-reranker", &expected_name)
+                .expect("set container_name");
 
             let mut manifests = std::collections::HashMap::new();
             manifests.insert(
@@ -2706,7 +2800,7 @@ mod tests {
             let (resolver, visited) = tracking_resolver(manifests);
 
             let (per_project, global, _starts) = recording_starters();
-            resume_containers_on_startup_with_starter(&db, resolver, per_project, global).await;
+            resume_containers_on_startup_with_starter(db, resolver, per_project, global).await;
 
             // Resolver was called.
             assert!(
@@ -2732,7 +2826,7 @@ mod tests {
             // container_name must remain set (we didn't overwrite it).
             assert_eq!(
                 row_after.container_name.as_deref(),
-                Some("vct-rl-reranker-rs-slug"),
+                Some(expected_name.as_str()),
                 "container_name must remain set"
             );
         });

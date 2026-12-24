@@ -179,12 +179,14 @@ describe('UpdateAllProjectsModal — the done phase notifies the host', () => {
     // the Cancel / Close / backdrop paths cannot reach it.
     const everywhere = [...callsOf(script, 'onFinished'), ...callsOf(MODAL.fragment, 'onFinished')];
     expect(everywhere.length).toBe(1);
-    // And finishRun is called only from runUpdateAll.
+    // And finishRun is called only where a run ends: twice in runUpdateAll
+    // (the run this dialog started), once in finishAttachedRun (a run it
+    // followed after being reopened — `$lib/activity/minimized-runs`).
     const finishCalls = [...walkWithAncestors(MODAL)].filter(
       ([n]) => n.type === 'CallExpression' && isIdent(n.callee, 'finishRun'),
     );
-    expect(finishCalls.length).toBe(2);
-    for (const [, anc] of finishCalls) expect(enclosingFnName(anc)).toBe('runUpdateAll');
+    const callers = finishCalls.map(([, anc]) => enclosingFnName(anc)).sort();
+    expect(callers).toEqual(['finishAttachedRun', 'runUpdateAll', 'runUpdateAll']);
   });
 
   it('runUpdateAll finishes on BOTH the success and the failure path', () => {

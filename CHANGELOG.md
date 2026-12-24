@@ -7,6 +7,148 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The tray icon now shows what the launcher is doing. A small dot on the icon is blue while work is running or
+  queued, red after a failure you have not looked at yet, and amber when something finished with a warning you have
+  not looked at yet or an orchestrator update is waiting. The tooltip names the work in one line ("VCT: 1 running,
+  3 queued - Code graph MyProject 1,120/3,310"). A left click on the icon opens a new activity panel that lists what
+  is running, what is queued, and what finished, finished with a warning or failed in the last hour; opening the
+  panel clears the red and the warning dot.
+- Long-running operations show their progress in one shape everywhere (the activity panel and the page that started
+  them): one line for the step ("Building image - step 18/34"), one line for what is happening right now, taken from
+  the operation's own output ("Downloading torch-2.11.0 (2.4 GB)"), the elapsed minutes, and a bar only when the
+  real total is known.
+- Modules: install and update show the image build step by step, the layers of an image pull as they are counted,
+  and what the module's setup command prints. Starting a module shows its steps, including the image rebuild a start
+  sometimes needs and the default-weights download. A model download shows bytes done of the real size. While the
+  module catalog is retried, the Modules page says which attempt is running and when the next one starts.
+- Code graph and knowledge graph: a code-graph build shows the files done of the files to do and the file being
+  read, also for a build the launcher did not start itself (the one that follows an install or an update), with the
+  time since that build began. "Re-analyze code graph" and the sync of an extra code folder are listed in the
+  activity panel too, with the same lines. "Re-sync KG" and "Re-build KG summaries" are listed there as well, and a
+  sync that finds nothing to change says "already up to date" instead of "indexed 0 nodes". The code-graph parser install and the knowledge-graph duplicate scan show their
+  progress too, and the queue of owed index work in Preferences > Services shows the job in progress.
+- Install, update and services: the first install shows its steps and live output in the wizard, the orchestrator
+  update overlay shows the step and what `install.py` (pip included) is printing, and starting the services shows
+  the output of the start itself. Moving the data volumes shows the bytes copied of each volume's size. "Update
+  bundle" on a project shows its steps and the index work it starts.
+- Update all (the Projects page button and the "Update all" of the pop-up after an orchestrator update) shows the
+  progress of the whole run at the top of its dialog: "Updating projects - 2 / 5" with a bar, and the project and
+  step in progress, above the per-project rows. The run is also listed in the activity panel and on the tray icon;
+  it ends with a warning when some projects failed and others were updated.
+- "This project | All projects": Knowledge Graph, Code Graph, Audit log, Modules, MCP servers and Secrets now open on
+  the project selected in the top bar and say its name in the title. A switch at the top shows all projects instead;
+  selecting another project goes back to that project's view.
+  - Knowledge Graph: "All projects" has one row per project, plus the shared notes.
+  - Code Graph: this project's state, last build, counts and who can read it; "All projects" lists them all, including
+    the ones never built, which can be built from there.
+  - Audit log: "All projects" shows every change and can show only the shared or the global ones.
+  - Modules: "All projects" names the projects each module is on in, with a button to open each.
+  - MCP servers: "This project" turns each server on or off for the project; "All projects" is the configuration of the
+    computer and names the projects that turned a server off.
+  - Secrets: "All projects" holds the shared and the global keys. Changing project closes a half-typed form, so its
+    value is never saved to another project.
+
+### Changed
+- "Re-analyze code graph" and "Update all" no longer hold you behind their dialog while they run. A new "Run in
+  background" button hides the dialog (Escape and a click outside it do the same while the operation runs); the
+  operation keeps going, stays listed in the tray's activity panel and as a chip at the bottom right of the launcher
+  window. "Show" on its row in the panel, or a click on the chip, brings the dialog back with its live state, and
+  with its result when the operation ended meanwhile ("Details" on its row under Recent does the same). If you left
+  the page that started it, the dialog that comes back follows the running operation and shows how it ended, without
+  the per-project report of an Update all. The orchestrator's own update dialog is unchanged and stays in front until
+  it is done, because the launcher restarts at its end.
+- A left click on the tray icon opens the activity panel instead of the launcher window. The launcher is opened from
+  the panel's "Open Launcher" button or from the right-click menu, which also has a new "Activity" item (on Linux,
+  where the tray icon reports no clicks, the menu is the way to both).
+- Project page: "Knowledge and code graph" (it was "KG / Codegraph") is now a basic section, listed for everyone
+  under "Project" right after Overview; it used to appear only with "Advanced settings" on. Everyone sees whether
+  the project's memory works: the knowledge graph's state, the notes stored and the last sync; the code graph's
+  state, the files, functions and classes indexed and the last build; and the two actions "Re-sync KG" and
+  "Re-build code graph". The technical controls of that section (collection bindings, duplicate scan, the code
+  graph's prefix, embedding model and switches, "Re-analyze code graph", retrieval floors) are still there and
+  are shown with "Advanced settings" on.
+- Project page: with "Advanced settings" on, the purple "Advanced" group of the left menu starts open instead of
+  closed. If you close it, it stays closed until you quit the launcher. The Advanced groups of Preferences still
+  start closed, so that menu stays short.
+- Two outcomes that are not failures are no longer shown as failures: a module catalog that could not be refreshed
+  after its retries (the saved catalog is still shown) and a started module whose default weights were not
+  downloaded now finish with a warning (amber) instead of a red failure.
+- Updating one project's bundle ends green when all it has to report is information (a note about kept files, a module
+  that recovered by itself, a schema migration already applied). Amber is kept for something you should look at.
+- Home, Coordination, the module settings and the per-project settings in Preferences name the project they are about;
+  Telemetry and Hub, which apply to every project, no longer ask for one.
+- The code graph search floors moved from the project page to Preferences > Retrieval tuning, which now says that its
+  five sliders have no effect today: search reads only the environment variables.
+- Knowledge Graph: the "Access..." dialog of a collection has one box per project, ticked for those that can read it now.
+- Secrets: "Import existing" says that imported keys are saved as Shared, for every project.
+- The Update-all report lists one line per project, with the count of its warnings and notes, and filters on top:
+  Needs attention, All, With warnings, Skipped, Failed. It opens on the projects that failed, have warnings or have
+  collections to re-sync when there are any, else on all of them; a project's messages open with a click on its name.
+- Modules: every card has the same height and the same layout. The description is cut at two lines; Details opens the
+  whole description, the hosts and, for a module with a per-project switch, that switch with its full explanation;
+  for the RL reranker, its training status too. The switch on the card keeps a short "?" instead of the long text.
+  On a module already installed for every project, Install is now Reinstall: it repairs the install and does not turn
+  the module on or off.
+
+### Fixed
+- Updating a module that rebuilds its image no longer shows a static "Fetching updated source" for the whole build:
+  the update reports the build's steps the same way the install does.
+- An operation that is cut short (a cancelled task, a crash inside the launcher) is shown in the activity panel as
+  failed, "interrupted", instead of staying listed as running. This holds for every operation the launcher runs
+  itself; a code-graph walk another process started is followed from its database row and ends when that row does.
+- Re-analyze and the sync of an extra code folder no longer show a finished bar, or the notice "extra path indexed",
+  while the cross-reference pass is still running: during that pass the bar stays below the end and the line reads
+  "Linking cross-references".
+- The "may be stalled" notice of an install or an update still appears when a step of `install.py` (a `pip install`,
+  for example) stops printing for the whole stall window (10 minutes by default). While such a step is silent the
+  overlay keeps its last line on screen, and that no longer counts as progress.
+- The second progress line no longer stops at the line before a long silence. Output is shown at most once per
+  interval (two seconds for an image build and a module's setup command, half a second for the services start); a
+  line printed inside that interval is now kept and shown when the interval has passed, and the last line is always
+  shown when the output ends. A `pip install` that prints "Collecting torch" and at once "Downloading torch-2.11.0
+  (2.4 GB)" shows the download while it runs.
+- The first left click on the tray icon after the launcher starts opens the activity panel. It used to show a white
+  rectangle that closed at once, and the panel opened only from the second click. The panel window is now created
+  hidden a few seconds after the launcher starts (on Windows), has the panel's own dark background, and is shown only
+  when its page has loaded; a click that comes earlier opens it as soon as that is the case. A double click on the
+  tray icon leaves the panel open instead of opening and closing it.
+- Update-all report: the two notes of a project (code graph, knowledge sync) no longer sit side by side with the first
+  squeezed into the icon column; they are one under the other.
+- Modules: the row of actions at the bottom of a card wraps, so the per-project switch takes its own line instead of
+  being pushed beside the Install button.
+- On a Docker host the launcher never cleaned up broken or orphaned module containers: it read the container list in
+  podman's format only, so every pass failed ("parse podman ps json: trailing characters") and was skipped. Both
+  formats are read now. The rules for what may be removed are unchanged: only module containers this install created
+  (its label) that no project claims or that run an outdated image.
+- Launcher tests that start a real module container removed it with `podman` only; on a Docker host the container
+  stayed and restarted forever after the run. They now remove it with the runtime that started it. A test git fetch
+  may take up to 2 s (it was 0.4 s, too little on a slow Windows machine).
+- Hub tests that start a real module container left it running on a Docker host too (`vct-rl-reranker-rs-slug`,
+  up for hours after `cargo test`). Every test that can start one, in the hub and in the launcher, now uses a name of
+  its own and removes the container at the end with the runtime that started it, also when the test fails.
+- Knowledge Graph: changing the access to a collection from a project that only reads it no longer takes it away from
+  its owner. The page could also open on a project's docs, or on the shared notes, instead of the project's own notes.
+- Knowledge Graph and Code Graph: the access dialogs can no longer be closed during a save, which hid a failed one. A
+  project whose stored collection name differs only in upper or lower case is no longer "not built yet" or without
+  permission.
+- Knowledge Graph: "Promote to shared" puts the note in this computer's shared collection, whatever its name.
+- Modules: after a project switch the page could show, and act on, the modules of the previous project.
+- Audit log: a failed read no longer looks like an empty log, and the page says when older changes are left out.
+- The Permissions and the MCP servers sections of a project could show different states for the same server. There is
+  now one list, read from the setting Claude Code uses.
+- Secrets: an open edit could move to a key of the same name in another project. A failed read no longer looks like
+  "no keys".
+- Coordination no longer keeps the previous project's data or typed keys after switching project, and cannot save an
+  empty form over settings it could not read.
+- On Windows, the background code-graph walk of an update ("Update all") now ends as finished, failed or skipped when
+  it is done, and shows its file count while it runs. Before, every such walk stayed "running" for good, with no count,
+  although it had finished: it was registered under the process that started Python and reported under the Python
+  process itself, so its reports never matched. The walk now registers itself, which also makes a walk started by a
+  retry or by hand (`--run-resync`) appear in the launcher. Rows already stuck this way are closed at the next launcher
+  start; their outcome was lost, so they show as failed, and a Re-analyze is only needed for a project whose code
+  graph looks incomplete.
+
 ## [0.2.113] - 2026-12-24
 
 ### Added

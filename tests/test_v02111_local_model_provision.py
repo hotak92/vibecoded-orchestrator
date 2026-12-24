@@ -592,6 +592,42 @@ def test_a_chat_file_is_downloaded_verified_and_renamed_into_place(world: World,
     _no_temp_files(dest)
 
 
+def test_a_download_reports_bytes_done_of_the_pinned_size_when_the_launcher_listens(
+        world: World, dest: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    """Under the launcher (VCO_PROGRESS_STREAM=1) a download says where it
+    is: `[VCO-EVENT] model-download bytes <done> <total> <model>`, from 0 to
+    the registry's pinned size — the real total its progress bar draws."""
+    spec = world.spec(CHAT)
+    monkeypatch.setenv("VCO_PROGRESS_STREAM", "1")
+    # Small chunks so the fake file takes several reads; no throttle so each shows.
+    monkeypatch.setattr(pv, "_CHUNK", max(1, spec.size_bytes // 4))
+    monkeypatch.setattr(
+        pv, "ByteTicker", lambda name: pv.subprocess_progress.ByteTicker(name, min_interval=0.0))
+
+    result, = pv.provision(world.specs(CHAT), dest=dest, ollama_store=world.store)
+
+    assert result.status == "downloaded"
+    reports = [line.split(" ", 3) for line in capsys.readouterr().out.splitlines()
+               if line.startswith("[VCO-EVENT] ")]
+    assert reports, "no progress event was printed"
+    assert all(r[1] == "model-download" and r[2] == "bytes" for r in reports), reports
+    fields = [r[3].split(" ", 2) for r in reports]
+    done = [int(f[0]) for f in fields]
+    assert all(int(f[1]) == spec.size_bytes and f[2] == spec.id for f in fields), fields
+    assert done[0] == 0 and done[-1] == spec.size_bytes
+    assert done == sorted(done) and len(done) >= 3, done
+
+
+def test_a_download_prints_no_progress_events_on_a_terminal_run(
+        world: World, dest: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    monkeypatch.delenv("VCO_PROGRESS_STREAM", raising=False)
+
+    result, = pv.provision(world.specs(CHAT), dest=dest, ollama_store=world.store)
+
+    assert result.status == "downloaded"
+    assert "[VCO-EVENT]" not in capsys.readouterr().out
+
+
 def test_a_download_is_staged_in_the_target_directory_before_it_is_renamed(
         world: World, dest: Path, monkeypatch: pytest.MonkeyPatch):
     seen: list[tuple[Path, bool]] = []

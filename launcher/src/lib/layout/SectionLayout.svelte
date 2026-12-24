@@ -1,4 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<script lang="ts" module>
+  // Groups closed by hand, per menu (its `label`), for as long as the
+  // launcher runs: a group that starts open and that the user closed is
+  // still closed when the page is opened again.
+  const closedByHand = new Map<string, ReadonlySet<string>>();
+</script>
+
 <script lang="ts">
   // Pattern A of the approved GUI mockup (2026-12-04): a left menu of
   // grouped sections with a search box, and ONE section shown on the right.
@@ -14,7 +21,7 @@
   import type { Snippet } from 'svelte';
   import { page } from '$app/state';
   import { mirrorSectionInUrl } from './section-url';
-  import { dotLabel, filterSections, groupDot, groupIsOpen, missingRequestedSection, resolveSection, sectionFromUrl, sectionToAdopt, sectionToRestore, type SectionGroup } from './section-nav';
+  import { dotLabel, filterSections, groupDot, groupIsOpen, toggleGroupChoice, missingRequestedSection, resolveSection, sectionFromUrl, sectionToAdopt, sectionToRestore, type SectionGroup } from './section-nav';
 
   interface Props {
     groups: SectionGroup[];
@@ -26,6 +33,9 @@
     selected?: string | null;
     /** Mirror the selection in `?section=` (default true). */
     syncUrl?: boolean;
+    /** The purple (Advanced) groups start open instead of closed; one the
+     *  user closes stays closed (default false: see `GroupOpenOptions`). */
+    advancedOpenByDefault?: boolean;
     section: Snippet<[string]>;
     /** Optional content above the menu (e.g. a mascot or a summary). */
     menuTop?: Snippet;
@@ -42,20 +52,24 @@
     searchPlaceholder,
     selected = $bindable(null),
     syncUrl = true,
+    advancedOpenByDefault = false,
     section,
     menuTop,
     missingNotice,
   }: Props = $props();
 
   let query = $state('');
-  // Groups the user opened by hand; the group of the section on screen is
-  // always open (rule in `groupIsOpen`).
-  let opened = $state<Set<string>>(new Set());
-  function toggleGroup(label: string, isOpen: boolean) {
-    const next = new Set(opened);
-    if (isOpen) next.delete(label);
-    else next.add(label);
-    opened = next;
+  // Groups the user opened or closed by hand; the group of the section on
+  // screen is always open (rule in `groupIsOpen`).
+  let opened = $state<ReadonlySet<string>>(new Set());
+  // svelte-ignore state_referenced_locally
+  let closed = $state<ReadonlySet<string>>(closedByHand.get(label) ?? new Set());
+  const openOptions = $derived({ advancedOpenByDefault, closed });
+  function toggleGroup(groupLabel: string, isOpen: boolean) {
+    const next = toggleGroupChoice(groupLabel, isOpen, opened, closed);
+    opened = next.opened;
+    closed = next.closed;
+    closedByHand.set(label, next.closed);
   }
   const shown = $derived(filterSections(groups, query));
   const current = $derived(resolveSection(groups, selected ?? (syncUrl ? sectionFromUrl(page.url) : null)));
@@ -102,7 +116,7 @@
   }
 
   const flatIds = $derived(
-    shown.filter((g) => groupIsOpen(g, current, query, opened)).flatMap((g) => g.items.map((i) => i.id)),
+    shown.filter((g) => groupIsOpen(g, current, query, opened, openOptions)).flatMap((g) => g.items.map((i) => i.id)),
   );
 </script>
 
@@ -113,7 +127,7 @@
       <input class="sl-search" type="search" placeholder={searchPlaceholder} bind:value={query} aria-label={searchPlaceholder} />
     {/if}
     {#each shown as group (group.label)}
-      {@const isOpen = groupIsOpen(group, current, query, opened)}
+      {@const isOpen = groupIsOpen(group, current, query, opened, openOptions)}
       {@const gDot = isOpen ? null : groupDot(group)}
       <div class="sl-block" class:open={isOpen}>
       <button

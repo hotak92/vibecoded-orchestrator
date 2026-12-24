@@ -29,7 +29,10 @@
   import { ui } from '$lib/stores/ui';
   import { selectedProject } from '$lib/stores/projects';
   import { toast } from '$lib/stores/toast';
+  import { activity } from '$lib/stores/activity';
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
   import {
+    catalogRetryLines,
     detectModuleErrorAfterAction,
     installProgressLabel,
     resolveProjectScopedAction,
@@ -308,6 +311,9 @@
   // `run_install` and `run_upgrade` (installer_engine.rs): real phases, not
   // an invented progress sequence. Falls back to a plain
   // "Installing…"/"Updating…" before the first event arrives.
+  // A catalog fetch that has to retry reports to the activity registry.
+  const catalogRetry = $derived(catalogRetryLines($activity.running));
+
   function busyLabel(c: AppCard): string | null {
     if (cardActionBusyId !== c.entry.id) return null;
     return (
@@ -478,6 +484,16 @@
         <SubscriptionUsageCard />
       </div>
 
+      <!-- The cards' status and buttons are the selected project's: say
+           which one (approved GUI mockup, 2026-12-23). -->
+      <p class="wrap status-for">
+        {#if $selectedProject}
+          Status for <b>{$selectedProject.name}</b>
+        {:else}
+          No project selected. Choose one in the top bar to see its status.
+        {/if}
+      </p>
+
       <!-- One toolbar: filter, search, refresh. -->
       <div class="toolbar wrap">
         <div class="seg" role="group" aria-label="Show">
@@ -520,7 +536,12 @@
       {#if modulesState.loading && cards.length === 0}
         <div class="empty-state" role="status">
           <span class="spinner-lg" aria-hidden="true"></span>
-          <p class="empty-text">Loading catalog…</p>
+          <!-- While the fetch retries: which attempt, and when the next starts. -->
+          {#if catalogRetry}
+            <ProgressLines line1={catalogRetry.line1} line2={catalogRetry.line2} fallback="Loading catalog" align="center" spinning={false} />
+          {:else}
+            <p class="empty-text">Loading catalog…</p>
+          {/if}
         </div>
       {:else if cards.length === 0}
         <div class="empty-state">
@@ -729,6 +750,18 @@
     max-width: 1100px;
     margin-left: auto;
     margin-right: auto;
+  }
+
+  .status-for {
+    margin-top: 0;
+    margin-bottom: 10px;
+    font-size: 13px;
+    color: var(--color-mid);
+    overflow-wrap: anywhere;
+  }
+  .status-for b {
+    font-weight: 700;
+    color: var(--color-text);
   }
 
   .empty-state {

@@ -1,15 +1,21 @@
 <script lang="ts">
   // Secrets manager.
   //
-  // ─── Three scope tabs ────────────────────────────────────────────
-  //  - Per-project: tied to a specific registered project. The form
-  //    surfaces a project DROPDOWN (not a free-text field) so the user
-  //    can only target a project that exists. Read at runtime by any
-  //    module running in that project's context.
-  //  - Shared (this user): not tied to any project. Visible to ALL of
-  //    this user's projects. Form is just KEY + value.
-  //  - Global (this machine): machine-wide. Visible to all users + all
-  //    projects on this machine. Form is just KEY + value.
+  // ─── "This project | All projects" (approved GUI mockup, 2026-12-23) ─
+  //  The page follows the top bar's project (rule in `$lib/scope`).
+  //  - This project: the per-project keys of the selected project, plus one
+  //    line saying how many keys saved for all projects it also uses.
+  //  - All projects: the keys saved for every project, in two groups. The
+  //    add form asks which of the two, with one sentence each
+  //    (`ALL_PROJECTS_SCOPES`):
+  //      Shared (this user)     read by every project, unless the project
+  //                             has shared secrets turned off.
+  //      Global (this machine)  not touched by that toggle; read after
+  //                             Shared. Like every scope it lives in the
+  //                             current user's OS keychain.
+  //  Where a value goes is decided by `formSaveTarget` / `entryInView`
+  //  (`$lib/secrets-view`) at the moment of saving, and moving to other
+  //  keys drops a half-typed value: it never reaches another project.
   //
   // ─── Read-time resolution order (modules) ────────────────────────
   //  A module running in project P resolves `getSecret(K)` by checking
@@ -37,6 +43,9 @@
   //  visual grouping and keys solely by KEY name.
 
   import { onMount, tick, untrack } from 'svelte';
+  import { chooseScope, resolveScope, scopeSubject, type Scope, type ScopeChoice } from '$lib/scope';
+  import ScopeSwitch from '$lib/layout/ScopeSwitch.svelte';
+  import ScopeTitle from '$lib/layout/ScopeTitle.svelte';
   import {
     secrets,
     lifecycleOf,
@@ -62,12 +71,21 @@
   import ModelGuidanceStatus from './ModelGuidanceStatus.svelte';
   import SectionLayout from '$lib/layout/SectionLayout.svelte';
   import {
+    ALL_PROJECTS_SCOPES,
+    countKeysFromAll,
+    entryInView,
     filterSecretsByKey,
+    formSaveTarget,
     isSecretStep,
     isWideSecretsLayout,
+    keysFromAllLine,
+    saveTarget,
     secretSectionGroups,
     secretsEscapeTarget,
+    secretsViewKey,
+    type AllProjectsScope,
     type SecretStep,
+    type SecretsView,
   } from '$lib/secrets-view';
 
   // ─── Layout (approved GUI mockup, 2026-12-04, owner feedback same day) ─
@@ -91,12 +109,28 @@
   let keyFilter = $state('');
   let adding = $state(false);
 
-  let scope = $state<SecretScope>('per_project');
+  const project = $derived($selectedProject);
+  const projectId = $derived(project?.id ?? null);
+  const projectName = $derived(project?.name ?? '');
+  let scopeChoice = $state<ScopeChoice | null>(null);
+  // Dropped when the top bar changes: coming back to a project starts on it.
+  $effect.pre(() => {
+    if (scopeChoice && scopeChoice.projectId !== projectId) scopeChoice = null;
+  });
+  const pageScope = $derived<Scope>(resolveScope(scopeChoice, projectId));
+  const view = $derived<SecretsView>({ scope: pageScope, projectId });
+  // Which of the two places a key for all projects goes to.
+  let allScope = $state<AllProjectsScope>('shared');
+  // The scope the add form writes to.
+  const scope = $derived<SecretScope>(saveTarget(view, allScope)?.scope ?? 'per_project');
 
   // Add-form state. module_id is no longer a UI field — entries created
   // through this panel use a fixed "user" module bucket (see header
-  // comment). Per-project uses `formProjectId` to choose the target.
-  let formProjectId = $state<string | null>(null);
+  // comment). `formView` is what was on screen when the form opened: it is
+  // compared with what is on screen when it is submitted.
+  let formView = $state.raw<SecretsView | null>(null);
+  // Said when moving to other keys dropped something half typed.
+  let formDropped = $state<string | null>(null);
   let newKey = $state('');
   let newValue = $state('');
   let newSensitive = $state(true);
@@ -129,39 +163,30 @@
   // Confirm-modal state for Remove (destructive)
   let removeConfirm = $state<SecretEntry | null>(null);
 
-  const project = $derived($selectedProject);
   const sState = $derived($secrets);
+  // Whether the saved keys were read for the project on screen (`readKeys`).
+  let loadState = $state<'loading' | 'loaded' | 'failed'>('loading');
   const allProjects = $derived($projects.projects);
 
-  // When the user opens the panel, default the per-project form to the
-  // currently-selected project (matches their expectation when arriving
-  // via a project's "Open secrets panel" button).
-  $effect(() => {
-    if (formProjectId === null && project) formProjectId = project.id;
-  });
-
-  // Group entries by scope. We no longer group by module_id; everything
-  // for a given scope renders as a flat list keyed by KEY only. For
-  // per-project we filter to entries that match `formProjectId` (so
-  // switching the project dropdown updates the visible list).
-  function listForScope(
-    s: typeof sState,
-    scopeFilter: SecretScope,
-    projectId: string | null,
-  ): SecretEntry[] {
-    const out: SecretEntry[] = [];
-    for (const e of s.entries.values()) {
-      if (e.scope !== scopeFilter) continue;
-      if (scopeFilter === 'per_project' && e.project_id !== projectId) continue;
-      out.push(e);
-    }
-    // Stable sort: by KEY name.
-    out.sort((a, b) => a.key.localeCompare(b.key));
-    return out;
+  // The keys on screen, by KEY name. We no longer group by module_id.
+  function listForView(s: typeof sState, v: SecretsView): SecretEntry[] {
+    return [...s.entries.values()]
+      .filter((e) => entryInView(e, v))
+      .sort((a, b) => a.key.localeCompare(b.key));
   }
 
-  const visibleEntries = $derived(listForScope(sState, scope, formProjectId));
+  const visibleEntries = $derived(listForView(sState, view));
   const shownEntries = $derived(filterSecretsByKey(visibleEntries, keyFilter));
+
+  // "my-shop also uses 3 keys saved for all projects."
+  const fromAllLine = $derived(
+    keysFromAllLine(
+      projectName,
+      loadState === 'loaded'
+        ? countKeysFromAll([...sState.entries.values()].map((e) => ({ ...e, badge: badgeOf(e) })))
+        : null,
+    ),
+  );
 
   // The row being edited in the drawer (null when none, or when a scope /
   // project switch took it off screen).
@@ -189,23 +214,55 @@
   function openAdd() {
     editingKey = null;
     newError = null;
+    formDropped = null;
+    // A copy: `handleAdd` tells two openings on the same keys apart by it.
+    formView = { ...view };
     adding = true;
   }
 
+  // Closing forgets what was typed: a hidden value must not wait in the form.
   function closeDrawer() {
     adding = false;
+    newKey = '';
+    newValue = '';
+    newSensitive = true;
+    newError = null;
     editingKey = null;
     editValue = '';
     editShowValue = false;
     editError = null;
   }
 
+  function showScope(next: Scope) {
+    scopeChoice = chooseScope(next, projectId);
+  }
+
+  // Other keys on screen (another project, or the switch): close every form
+  // and forget what was typed in it, so it cannot be saved over there.
+  function dropForms() {
+    const typed = newKey !== '' || newValue !== '' || editValue !== '';
+    closeDrawer();
+    formView = null;
+    removeConfirm = null;
+    grantKey = '';
+    grantGranteeId = null;
+    grantNote = '';
+    formDropped = typed
+      ? 'The form was closed because the page now shows other keys. What you had typed was not saved.'
+      : null;
+  }
+
+  const viewKey = $derived(secretsViewKey(view));
+  let shownViewKey: string | null = null;
+  $effect(() => {
+    const key = viewKey;
+    if (shownViewKey !== null && shownViewKey !== key) untrack(dropForms);
+    shownViewKey = key;
+  });
+
   // Runs the side effects of a step change (menu click, or a link /
   // reload carrying ?section=). Not called for the step already shown.
   function goStep(s: SecretStep) {
-    // Grants exist for per-project secrets only, and the grant list loads
-    // for the per-project scope (see the grants $effect below).
-    if (s === 'cross') scope = 'per_project';
     if (s !== 'keys') closeDrawer();
   }
 
@@ -269,50 +326,90 @@
   }
 
   onMount(async () => {
+    // Pull the registered-projects list: the top bar's project and the grant
+    // targets come from it (load() is idempotent).
+    const loadingProjects = projects.load();
     const pre = prefillKey.trim();
     if (pre && PREFILL_NAME_RE.test(pre)) {
+      // On a page reload the selected project is known only now; opening the
+      // form before would have it closed again as "another project".
+      if (allProjects.length === 0) await loadingProjects;
       // The gateway reads provider keys from the SHARED scope.
-      scope = 'shared';
+      showScope('all');
+      allScope = 'shared';
+      shownViewKey = viewKey;
       newKey = pre;
       openAdd();
     }
+  });
+
+  onMount(() => {
+    seedKnownKeys();
     void listSlotExclusiveSecretNames().then((names) => {
       slotExclusiveNames = names;
     });
-    seedKnownKeys();
-    // Pull the registered-projects list so the per-project dropdown
-    // populates immediately (other parts of the app may not have
-    // loaded it yet — load() is idempotent).
-    await projects.load();
-    // 0.2.x backlog #3: hydrate the user-bucket entries (per_project for
-    // the current project + shared + global) from the backend so the
-    // panel knows about pre-existing entries from past sessions AND
-    // each row carries the cross-scope shadow / winning_scope flags.
-    if (formProjectId) {
-      await secrets.loadFromBackend(formProjectId);
-    }
-    secrets.refreshAll();
   });
 
-  $effect(() => {
-    // When project filter changes, refresh per-project + shared
-    // entries so the "is_set" state matches the new scope, AND re-fetch
-    // the shadow status from the new POV (per-project rows from a
-    // different project change which keys collide).
-    void formProjectId;
-    if (formProjectId) {
-      void secrets.loadFromBackend(formProjectId);
+  // Reading the saved keys. The backend answers from ONE project's point of
+  // view (`list_user_secret_keys_v2` takes a registered project id). With no
+  // project selected the first one is used only to list the names saved for
+  // all projects; each is then asked about again for every reader.
+  const readerId = $derived(projectId ?? allProjects[0]?.id ?? null);
+  let loadSeq = 0;
+  let loadQueue: Promise<void> = Promise.resolve();
+
+  function loadKeys() {
+    const seq = ++loadSeq;
+    loadState = 'loading';
+    // One at a time: the answer for the project just left must not land on
+    // top of the one for the project on screen.
+    loadQueue = loadQueue.then(() => readKeys(seq));
+  }
+
+  async function readKeys(seq: number) {
+    if (seq !== loadSeq) return;
+    secrets.clearError();
+    const own = projectId;
+    const reader = readerId;
+    if (reader) {
+      // `loadFromBackend` reports a failure in the store, not by throwing;
+      // it declares the reader only when it got an answer.
+      secrets.setRequesterProject(null);
+      await secrets.loadFromBackend(reader);
+      if (seq !== loadSeq) return;
+      if (sState.requesterProjectId !== reader) {
+        loadState = 'failed';
+        // Still render this project's own point of view on the known rows.
+        secrets.setRequesterProject(own);
+        void secrets.refreshAll();
+        return;
+      }
     }
-    secrets.refreshAll();
+    if (own) {
+      loadState = 'loaded';
+      void secrets.refreshAll();
+      return;
+    }
+    secrets.setRequesterProject(null);
+    await secrets.refreshAll();
+    if (seq === loadSeq) loadState = 'loaded';
+  }
+
+  $effect(() => {
+    void projectId;
+    void readerId;
+    untrack(loadKeys);
   });
 
   function entryDomKey(e: SecretEntry): string {
-    return `${e.scope}::${e.module_id}::${e.key}`;
+    // The project is part of it: two projects can hold a key of the same
+    // name, and an edit must not move from one to the other.
+    return `${e.scope}::${e.project_id}::${e.module_id}::${e.key}`;
   }
 
   // 0.2.x backlog #3: human-readable scope name for tooltips and
-  // collision badges. Mirrors the Per-project / Shared / Global tab
-  // labels above so the badge text stays consistent with the UI.
+  // collision badges. Mirrors the Shared / Global names of the "All
+  // projects" view so the badge text stays consistent with the UI.
   function formatScope(s: SecretScope): string {
     if (s === 'per_project') return 'per-project';
     if (s === 'shared') return 'shared';
@@ -332,28 +429,32 @@
       // Filter to entries that are part of THIS project's view: the
       // entry must be either shared/global (visible to all) or the
       // per-project entry for the project we're currently looking at.
-      if (other.scope === 'per_project' && other.project_id !== formProjectId) continue;
+      if (other.scope === 'per_project' && other.project_id !== projectId) continue;
       out.push(formatScope(other.scope));
     }
     return out;
   }
 
-  function projectIdForScope(s: SecretScope): string {
-    if (s === 'global') return '_global_';
-    if (s === 'shared') return '_user_shared_';
-    return formProjectId ?? '';
+  // The collision badge compares with the selected project's own keys; with
+  // none selected only Shared against Global means anything.
+  function showsShadow(e: SecretEntry): boolean {
+    if (!e.is_shadowed) return false;
+    return projectId !== null || (e.winning_scope !== 'per_project' && shadowOtherScopes(e).length > 0);
   }
 
   // 0.2.x backlog #3: re-fetch the shadow / winning_scope status from
   // the current project's POV after a mutation. The badge needs to
   // update on EVERY affected row when a collision changes — adding a
   // per-project value flips an existing shared row from un-shadowed to
-  // shadowed (and vice versa). Skipped silently when no formProjectId is
-  // chosen yet (per-project tab requires one anyway).
-  async function refreshShadowState() {
-    if (formProjectId) {
-      await secrets.loadFromBackend(formProjectId);
-    }
+  // shadowed (and vice versa). Skipped when no project is selected: the
+  // badge is then not relative to any project. In the same queue as
+  // `readKeys`, and skipped once another project is on screen.
+  function refreshShadowState(): Promise<void> {
+    const reader = projectId;
+    loadQueue = loadQueue.then(async () => {
+      if (reader && reader === projectId) await secrets.loadFromBackend(reader);
+    });
+    return loadQueue;
   }
 
   async function handleAdd() {
@@ -362,45 +463,53 @@
       newError = 'KEY and value are required';
       return;
     }
-    if (scope === 'per_project' && !formProjectId) {
-      newError = 'Pick a project first';
+    const openedOn = formView;
+    const target = formSaveTarget(openedOn, view, allScope);
+    if (!target) {
+      newError = 'Not saved: the page now shows other keys. Close the form and open it again here.';
       return;
     }
     busy = true;
     try {
       const entry = {
-        project_id: projectIdForScope(scope),
+        ...target,
         module_id: UI_MODULE_BUCKET,
-        scope,
         key: newKey.trim(),
         sensitive: newSensitive,
       };
       secrets.register(entry);
       await secrets.setValue(entry, newValue);
       await refreshShadowState();
-      newKey = '';
-      newValue = '';
-      adding = false;
+      // The page may have moved on meanwhile: leave a newer form alone.
+      if (formView === openedOn) {
+        newKey = '';
+        newValue = '';
+        adding = false;
+      }
     } catch (e) {
-      newError = e instanceof Error ? e.message : String(e);
+      if (formView === openedOn) newError = e instanceof Error ? e.message : String(e);
     } finally {
       busy = false;
     }
   }
 
-  async function handleSave(e: SecretEntry) {
-    if (!editValue) return;
+  async function handleSave(e: SecretEntry | null) {
+    // Only a key on screen, and only the row this form was opened for.
+    if (!e || !editValue || !entryInView(e, view) || editingKey !== entryDomKey(e)) return;
+    const row = editingKey;
     busy = true;
     editError = null;
     try {
       await secrets.setValue(e, editValue);
       await refreshShadowState();
-      editingKey = null;
-      editValue = '';
-      editShowValue = false;
+      if (editingKey === row) {
+        editingKey = null;
+        editValue = '';
+        editShowValue = false;
+      }
     } catch (err) {
       console.error('save secret failed', err);
-      editError = err instanceof Error ? err.message : String(err);
+      if (editingKey === row) editError = err instanceof Error ? err.message : String(err);
     } finally {
       busy = false;
     }
@@ -446,22 +555,22 @@
 
   function startEdit(e: SecretEntry) {
     adding = false;
+    formDropped = null;
     editingKey = entryDomKey(e);
     editError = null;
     editValue = '';
     editShowValue = false;
   }
 
-  async function refreshProjects() {
-    await projects.load();
-  }
-
   // ─── Cross-project grants (per-project scope only) ───────────────────
   // A per-project secret is normally visible only to the owning project.
   // A grant lets a chosen OTHER project (the grantee) read a specific KEY.
   // Backed by the shared secret-grants client (one home for the invoke
-  // shapes). Only meaningful on the per-project tab.
+  // shapes). Only meaningful for one project ("This project").
   let grants = $state<ProjectGrants>({ issued: [], received: [] });
+  // The project `grants` belongs to, and whether they were read.
+  let grantsProjectId: string | null = null;
+  let grantsLoaded = $state(false);
   let grantsLoading = $state(false);
   let grantsError = $state<string | null>(null);
   // Grant form state.
@@ -485,21 +594,27 @@
     return `${key}::${granteeId}`;
   }
 
+  function clearGrants() {
+    grants = { issued: [], received: [] };
+    grantPaused = {};
+    grantsLoaded = false;
+  }
+
   async function loadGrants() {
-    if (!formProjectId) {
-      grants = { issued: [], received: [] };
-      grantPaused = {};
-      return;
-    }
+    // Rows of the project just left must not wait here, with their buttons.
+    if (grantsProjectId !== projectId) clearGrants();
+    grantsProjectId = projectId;
+    if (!projectId) return;
     const mySeq = ++grantsLoadSeq;
     grantsLoading = true;
     grantsError = null;
     try {
-      const loaded = await listGrantsForProject(formProjectId);
+      const loaded = await listGrantsForProject(projectId);
       // Stale-response guard: a newer loadGrants started while we awaited →
       // discard our results so we don't overwrite the newer project's grants.
       if (mySeq !== grantsLoadSeq) return;
       grants = loaded;
+      grantsLoaded = true;
       // Fetch the paused state for each issued AND received grant so
       // Pause/Resume (issued side) and the paused badge (received side,
       // P2-M3) both render correctly on load. The pause row is keyed by
@@ -535,6 +650,7 @@
       grantPaused = paused;
     } catch (e) {
       if (mySeq !== grantsLoadSeq) return;
+      clearGrants();
       grantsError = e instanceof Error ? e.message : String(e);
     } finally {
       // Only the newest in-flight load owns the loading flag.
@@ -543,6 +659,7 @@
   }
 
   async function handleTogglePause(g: SecretGrant) {
+    const shownFor = projectId;
     grantsError = null;
     grantBusy = true;
     const k = grantPauseKey(g.key, g.grantee_project_id);
@@ -563,28 +680,26 @@
           moduleId: g.module_id,
         });
       }
-      grantPaused = { ...grantPaused, [k]: !currentlyPaused };
+      if (projectId === shownFor) grantPaused = { ...grantPaused, [k]: !currentlyPaused };
     } catch (e) {
-      grantsError = e instanceof Error ? e.message : String(e);
+      if (projectId === shownFor) grantsError = e instanceof Error ? e.message : String(e);
     } finally {
       grantBusy = false;
     }
   }
 
-  // Reload grants whenever the per-project selection changes (only on the
-  // per-project tab — grants are scope-specific).
+  // Reload grants whenever the project on screen changes (grants belong to
+  // one project, so "All projects" has none to load).
   $effect(() => {
-    void formProjectId;
-    void scope;
-    if (scope === 'per_project' && formProjectId) {
+    if (pageScope === 'project' && projectId) {
       void loadGrants();
     }
   });
 
   async function handleGrant() {
     grantsError = null;
-    if (!formProjectId) {
-      grantsError = 'Pick the owning project first';
+    if (!projectId) {
+      grantsError = 'Select the owning project in the top bar first';
       return;
     }
     if (!grantKey.trim()) {
@@ -595,14 +710,14 @@
       grantsError = 'Pick a project to grant access to';
       return;
     }
-    if (grantGranteeId === formProjectId) {
+    if (grantGranteeId === projectId) {
       grantsError = 'Owner and grantee must differ';
       return;
     }
     grantBusy = true;
     try {
       await grantSecret({
-        ownerProjectId: formProjectId,
+        ownerProjectId: projectId,
         key: grantKey.trim(),
         granteeProjectId: grantGranteeId,
         note: grantNote.trim() || null,
@@ -637,12 +752,12 @@
   }
 
   // Left-menu entries with the counts the panel already holds: keys listed
-  // for the scope on screen, and the picked project's grants once loaded.
+  // for the scope on screen, and the project's grants once loaded.
   const sectionGroups = $derived(
     secretSectionGroups({
-      keys: scope === 'per_project' && !formProjectId ? null : visibleEntries.length,
+      keys: loadState === 'loaded' ? visibleEntries.length : null,
       grants:
-        formProjectId && scope === 'per_project' && !grantsLoading && !grantsError
+        projectId && pageScope === 'project' && !grantsLoading && grantsLoaded
           ? grants.issued.length + grants.received.length
           : null,
       keysAttention: visibleEntries.some(
@@ -661,38 +776,22 @@
 <svelte:window bind:innerWidth={viewportWidth} onkeydown={onFormColumnKeydown} />
 
 <div class="secrets-panel" class:wide>
-  <!-- Per-project: project dropdown selector + refresh (Keys section on the
-       per-project scope, and the Cross-project access section). -->
-  {#snippet projectPicker()}
-    <div class="project-picker">
-      <label for="secrets-project-picker" class="project-picker-label">Project</label>
-      {#if allProjects.length === 0}
-        <div class="msg msg-warning">
-          No projects registered yet. Register a project first via the Library page.
-        </div>
-      {:else}
-        <select
-          id="secrets-project-picker"
-          class="form-input form-input-sm"
-          bind:value={formProjectId}
-        >
-          <option value={null}>— pick a project —</option>
-          {#each allProjects as p (p.id)}
-            <option value={p.id}>{p.name}{p.folder_path ? ` (${p.folder_path})` : ''}</option>
-          {/each}
-        </select>
-        <button
-          class="btn-3d btn-3d-ghost btn-3d-sm"
-          onclick={refreshProjects}
-          title="Refresh project list"
-          disabled={busy || $projects.loading}
-          type="button"
-        >
-          ↻
-        </button>
-      {/if}
-    </div>
-  {/snippet}
+  <header class="sp-head">
+    {#if step === 'import'}
+      <!-- Importing always saves as Shared, whichever project is selected. -->
+      <ScopeTitle page="Secrets" />
+    {:else}
+      <ScopeTitle page="Secrets" subject={scopeSubject(pageScope, projectName)} />
+      <ScopeSwitch
+        project={project ? { id: project.id, name: project.name } : null}
+        value={pageScope}
+        onchange={showScope}
+      />
+    {/if}
+  </header>
+  {#if formDropped}
+    <p class="msg msg-warning sp-dropped" role="status" data-testid="secret-form-dropped">{formDropped}</p>
+  {/if}
 
   <!-- The add / edit form. ONE copy of the markup: on wide windows it is
        rendered as a column beside the key list (it never covers the rows),
@@ -700,10 +799,20 @@
   {#snippet editorForm()}
     {#if adding}
     <div class="add-form drawer-form">
-      <h4 class="drawer-title">Add secret</h4>
-      <p class="drawer-sub">
-        {formatScope(scope)}{scope === 'per_project' && formProjectId ? ` · ${projectLabel(formProjectId)}` : ''}
-      </p>
+      <h4 class="drawer-title">Add secret for {scopeSubject(pageScope, projectName)}</h4>
+      {#if pageScope === 'project'}
+        <p class="drawer-sub">Only {projectName} will be able to use it.</p>
+      {:else}
+        <fieldset class="save-in">
+          <legend class="drawer-label">Save it as</legend>
+          {#each ALL_PROJECTS_SCOPES as s (s.id)}
+            <label class="save-in-opt">
+              <input type="radio" name="secret-save-in" value={s.id} bind:group={allScope} disabled={busy} />
+              <span><strong>{s.label}</strong> <span class="save-in-text">{s.sentence}</span></span>
+            </label>
+          {/each}
+        </fieldset>
+      {/if}
       <div class="add-row">
         <input
           type="text"
@@ -714,12 +823,12 @@
         />
       </div>
       {#if sharedOnlyName}
-        <!-- R22 NIT-C: a Shared-only (slot_exclusive) name outside the Shared
-             tab. Pinned by SecretsPanel.wiring.test.ts. -->
+        <!-- R22 NIT-C: a Shared-only (slot_exclusive) name typed for another
+             scope. Pinned by SecretsPanel.wiring.test.ts. -->
         <div class="msg msg-warning shared-only-hint" role="note">
           <code>{sharedOnlyName}</code> is served from Shared only — VCO reads
-          it from Secrets → Shared, so a copy saved here is never used. Switch
-          to the Shared tab to set it.
+          it from Secrets → Shared, so a copy saved here is never used. Save it
+          under All projects as Shared instead.
         </div>
       {/if}
       {#if scope === 'per_project'}
@@ -795,7 +904,7 @@
         <button
           class="btn-3d btn-3d-primary btn-3d-sm"
           onclick={handleAdd}
-          disabled={busy || (scope === 'per_project' && !formProjectId)}
+          disabled={busy}
         >
           Add
         </button>
@@ -876,102 +985,22 @@
     </div>
   {/snippet}
 
-  <!-- Three steps as a left menu (approved GUI mockup, pattern A, shared
-       SectionLayout; the selection lives in ?section=). -->
-  {#snippet section(id: string)}
-  {#if id === 'keys'}
-    <!-- Host of the add/edit drawer on narrow windows (DetailsDrawer is
-         absolutely placed). -->
-    <div class="sp-body" class:sp-body-wide={wide}>
-    <div class="keys-toolbar">
-      <!-- Scope toggle. Note `disabled={!project}` was removed for shared:
-           shared is per-USER (not per-project), so it's always usable. -->
-      <div class="scope-toggle">
-        <button
-          class="scope-btn"
-          class:active={scope === 'per_project'}
-          onclick={() => (scope = 'per_project')}
-        >
-          Per-project
-        </button>
-        <button
-          class="scope-btn"
-          class:active={scope === 'shared'}
-          onclick={() => (scope = 'shared')}
-        >
-          Shared (this user)
-        </button>
-        <button
-          class="scope-btn"
-          class:active={scope === 'global'}
-          onclick={() => (scope = 'global')}
-        >
-          Global (this machine)
-        </button>
-      </div>
-      {#if scope === 'per_project'}{@render projectPicker()}{/if}
-      <span class="sp-spacer"></span>
-      <input
-        type="search"
-        class="form-input form-input-sm keys-filter"
-        placeholder="Filter keys"
-        aria-label="Filter keys by name"
-        bind:value={keyFilter}
-        autocomplete="off"
-      />
-      <button
-        type="button"
-        class="btn-3d btn-3d-primary btn-3d-sm"
-        onclick={openAdd}
-        disabled={scope === 'per_project' && !formProjectId}
-      >
-        + Add secret
-      </button>
-    </div>
-
-    <!-- Scope description: explain semantics so the user knows what
-         lifetime each tab implies. Collapsed behind "Why?" so the key list
-         starts right under the toolbar.
-         Subagent G (2026-05-08): per-project tab gets an extra line
-         calling out the env-var auto-emission contract. Closes the "GUI
-         says secret is set, but I can't actually use it" gap from the
-         user's perspective — they now understand that adding a key here
-         makes it appear as $KEY in their next Claude Code session for
-         that project. -->
-    <details class="sp-why">
-      <summary>Why this scope?</summary>
-    <p class="scope-desc">
-      {#if scope === 'per_project'}
-        Tied to a specific project. Visible only to modules running in that project's context.
-        Auto-emitted as <code>$KEY</code> env vars in the project's Claude Code session
-        (no session restart needed).
-      {:else if scope === 'shared'}
-        Shared across <em>all</em> of your projects. Not visible to other users on this machine.
-      {:else}
-        Machine-wide. Visible to all users and all projects on this machine.
-      {/if}
-    </p>
-    </details>
-
-    <div class="keys-cols" class:keys-cols-wide={wide && drawerOpen}>
-    <div class="keys-list-col">
-  {#if scope === 'per_project' && !formProjectId}
-    <div class="empty">
-      <p class="empty-text">Pick a project above to view or add per-project secrets.</p>
-    </div>
-  {:else}
-    <!-- Existing entries: one row per KEY, no module-id grouping. -->
-    {#if visibleEntries.length === 0}
+  <!-- One group of keys: one row per KEY, no module-id grouping. `total` is
+       the group before the filter; `none` is said when it has no key. -->
+  {#snippet keyList(rows: SecretEntry[], total: number, none: string)}
+    {#if total === 0}
+      {#if loadState !== 'failed'}
       <div class="empty">
-        <p class="empty-text">No secrets registered for this scope yet.</p>
+        <p class="empty-text">{loadState === 'loading' ? 'Loading keys…' : none}</p>
       </div>
-    {:else if shownEntries.length === 0}
+      {/if}
+    {:else if rows.length === 0}
       <div class="empty">
         <p class="empty-text">No key matches “{keyFilter}”.</p>
       </div>
     {:else}
       <div class="entries-list">
-        {#each shownEntries as entry (entryDomKey(entry))}
+        {#each rows as entry (entryDomKey(entry))}
           {@const lifecycle = lifecycleOf(entry)}
           {@const badge = badgeOf(entry)}
           <div class="entry-row" class:row-inactive={lifecycle === 'inactive'} class:row-editing={editingKey === entryDomKey(entry)}>
@@ -1017,7 +1046,7 @@
                        remedy is neither Reactivate nor re-entering it. -->
                   <span
                     class="badge badge-shared-opted-out"
-                    title={`"Disable shared secrets for this project" is on for the project this view is showing${formProjectId ? ` (${formProjectId})` : ''}, so it does not read the shared tier at all — whatever the shared keychain bucket and ~/.vct-secrets/shared/ hold does not reach it. Nothing is paused and nothing needs re-entering: clear that checkbox in the project's Secret references tab and the key resolves again. Other projects are unaffected, and per-project and global secrets are untouched by the toggle.`}
+                    title={`"Disable shared secrets for this project" is on for the project this view is showing${projectName ? ` (${projectName})` : ''}, so it does not read the shared tier at all — whatever the shared keychain bucket and ~/.vct-secrets/shared/ hold does not reach it. Nothing is paused and nothing needs re-entering: clear that checkbox in the project's Secret references tab and the key resolves again. Other projects are unaffected, and per-project and global secrets are untouched by the toggle.`}
                   >
                     not read here
                   </span>
@@ -1075,7 +1104,7 @@
                      winner and the shadowed losers. Tooltip explains the
                      resolver's `per_project > shared > global` precedence
                      so the user sees which value is in effect at runtime. -->
-                {#if entry.is_shadowed}
+                {#if showsShadow(entry)}
                   <!-- v0.3.0: the precedence sentence names the winning
                        STORE too. Tier 1 (keychain) is exhausted across all
                        three scopes before tier 2 (the file store) is
@@ -1213,7 +1242,80 @@
         {/each}
       </div>
     {/if}
-  {/if}
+  {/snippet}
+
+  <!-- Three steps as a left menu (approved GUI mockup, pattern A, shared
+       SectionLayout; the selection lives in ?section=). -->
+  {#snippet section(id: string)}
+  {#if id === 'keys'}
+    <!-- Host of the add/edit drawer on narrow windows (DetailsDrawer is
+         absolutely placed). -->
+    <div class="sp-body" class:sp-body-wide={wide}>
+    <div class="keys-toolbar">
+      <span class="keys-intro">
+        {pageScope === 'project' ? `Keys that only ${projectName} can use.` : 'Keys that every project can use.'}
+      </span>
+      <span class="sp-spacer"></span>
+      <input
+        type="search"
+        class="form-input form-input-sm keys-filter"
+        placeholder="Filter keys"
+        aria-label="Filter keys by name"
+        bind:value={keyFilter}
+        autocomplete="off"
+      />
+      <button
+        type="button"
+        class="btn-3d btn-3d-primary btn-3d-sm"
+        onclick={openAdd}
+      >
+        + Add secret for {scopeSubject(pageScope, projectName)}
+      </button>
+    </div>
+
+    {#if pageScope === 'project'}
+    <!-- Collapsed so the key list starts right under the toolbar. VCO writes
+         no value into the project (v0.2.73): a key is read when needed. -->
+    <details class="sp-why">
+      <summary>How are they used?</summary>
+    <p class="scope-desc">
+        Read by modules and scripts working in {projectName} at the moment they need the key,
+        through the launcher's background service or <code>vct_secrets_resolve</code>.
+        No other project sees it unless you allow it under Cross-project access.
+    </p>
+    </details>
+    {/if}
+
+    <div class="keys-cols" class:keys-cols-wide={wide && drawerOpen}>
+    <div class="keys-list-col">
+    {#if loadState === 'failed'}
+      <div class="empty" role="alert">
+        <p class="empty-text">The saved keys could not be read, so this list may be incomplete.</p>
+        <button type="button" class="btn-3d btn-3d-ghost btn-3d-sm" onclick={loadKeys}>Try again</button>
+      </div>
+    {/if}
+    {#if pageScope === 'project'}
+      {@render keyList(shownEntries, visibleEntries.length, `No keys only for ${projectName} yet.`)}
+      <p class="from-all" data-testid="keys-from-all">
+        <span>{fromAllLine}</span>
+        <button type="button" class="btn-3d btn-3d-ghost btn-3d-sm" onclick={() => showScope('all')}>See them</button>
+      </p>
+    {:else}
+      {#each ALL_PROJECTS_SCOPES as s (s.id)}
+        <section class="all-group" aria-labelledby={`secrets-${s.id}-title`}>
+          <h4 class="all-group-title" id={`secrets-${s.id}-title`}>{s.label}</h4>
+          <p class="all-group-text">{s.sentence}</p>
+          {@render keyList(
+            shownEntries.filter((e) => e.scope === s.id),
+            visibleEntries.filter((e) => e.scope === s.id).length,
+            s.id === 'shared' ? 'No shared keys yet.' : 'No global keys yet.',
+          )}
+        </section>
+      {/each}
+      {#if !readerId && !$projects.loading}
+        <p class="all-group-text">Keys saved earlier are listed here once a project is registered.</p>
+      {/if}
+    {/if}
     </div>
     {#if wide && drawerOpen}
       <!-- Only while adding / editing: the list keeps the full width the
@@ -1246,10 +1348,17 @@
   {:else if id === 'cross'}
     <!-- Cross-project grants: per-project secrets are private to the
          owning project unless explicitly granted to another project. -->
-    <div class="keys-toolbar">{@render projectPicker()}</div>
-    {#if !formProjectId}
+    {#if pageScope === 'all'}
       <div class="empty">
-        <p class="empty-text">Pick the project that owns the secrets to see and manage its grants.</p>
+        <p class="empty-text">
+          Every project can already use the keys saved for all projects. This access is about the keys of one project.
+          {#if !project}Select a project in the top bar to see its own.{/if}
+        </p>
+        {#if project}
+          <button type="button" class="btn-3d btn-3d-ghost btn-3d-sm" onclick={() => showScope('project')}>
+            Show {projectName}
+          </button>
+        {/if}
       </div>
     {:else}
       <div class="grants-section">
@@ -1269,6 +1378,8 @@
         <!-- Grants this project issued (as owner). -->
         {#if grantsLoading}
           <p class="grants-hint">Loading grants…</p>
+        {:else if !grantsLoaded}
+          <!-- The error above says it; "none granted" would be a guess. -->
         {:else if grants.issued.length === 0}
           <p class="grants-hint">No secrets granted to other projects yet.</p>
         {:else}
@@ -1350,7 +1461,7 @@
             bind:value={grantGranteeId}
           >
             <option value={null}>— grant to project —</option>
-            {#each allProjects.filter((p) => p.id !== formProjectId) as p (p.id)}
+            {#each allProjects.filter((p) => p.id !== projectId) as p (p.id)}
               <option value={p.id}>{p.name}</option>
             {/each}
           </select>
@@ -1364,7 +1475,7 @@
           <button
             class="btn-3d btn-3d-primary btn-3d-sm"
             onclick={handleGrant}
-            disabled={grantBusy || !formProjectId}
+            disabled={grantBusy || !projectId}
           >
             Grant
           </button>
@@ -1377,9 +1488,14 @@
     <p class="section-desc">
       Keychain entries used across your projects. Values live in the OS keychain
       (macOS Keychain Access, Windows Credential Manager, libsecret on Linux), never
-      in plain files. Three scopes are available: per-project, shared (this user),
-      and global (this machine).
+      in plain files. A key belongs to one project, or to all of them.
     </p>
+    <ul class="section-desc about-scopes">
+      <li><strong>This project</strong>: only the project selected in the top bar can use it.</li>
+      {#each ALL_PROJECTS_SCOPES as s (s.id)}
+        <li><strong>{s.label}</strong>: {s.sentence}</li>
+      {/each}
+    </ul>
     <button type="button" class="sp-link" onclick={() => (sectionSel = 'import')}>
       Import existing secrets from <code>~/.vct-secrets/</code> →
     </button>
@@ -1403,6 +1519,10 @@
         and source paths are shown. Imports happen entirely in the backend.
       </p>
     </details>
+    <p class="section-desc">
+      <strong>Imported keys are saved as Shared: every project can use them.</strong>
+      To keep a key for one project only, add it by hand under Keys.
+    </p>
     <SecretsImportPanel />
   {/if}
   {/snippet}
@@ -1588,54 +1708,11 @@
     margin-bottom: 6px;
   }
 
-  .scope-toggle {
-    display: flex;
-    gap: 4px;
-    padding: 3px;
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 10px;
-    margin-bottom: 8px;
-    width: fit-content;
-  }
-
-  .scope-btn {
-    padding: 6px 12px;
-    font-size: 11px;
-    font-weight: 600;
-    background: none;
-    border: none;
-    border-radius: 7px;
-    color: var(--color-mid);
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-
-  .scope-btn:hover:not(:disabled) {
-    color: var(--color-text);
-  }
-
-  .scope-btn.active {
-    background: rgba(0, 191, 166, 0.12);
-    color: var(--color-teal);
-  }
-
-  .scope-btn:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-
   .scope-desc {
     font-size: 11px;
     color: var(--color-muted);
     margin: 4px 0 0;
     font-style: italic;
-  }
-
-  .scope-desc em {
-    color: var(--color-teal);
-    font-style: normal;
-    font-weight: 600;
   }
 
   /* Subagent G (2026-05-08): inline `<code>` for the env-var hint in
@@ -1650,21 +1727,6 @@
     border-radius: 3px;
     color: var(--color-text);
     font-style: normal;
-  }
-
-  .project-picker {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 14px;
-  }
-
-  .project-picker-label {
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    color: var(--color-mid);
   }
 
   .empty {
@@ -2308,9 +2370,71 @@
     gap: 10px;
     margin-bottom: 8px;
   }
-  .keys-toolbar .scope-toggle,
-  .keys-toolbar .project-picker {
-    margin-bottom: 0;
+  .keys-intro {
+    min-width: 0;
+    font-size: 12.5px;
+    color: var(--color-mid);
+    overflow-wrap: anywhere;
+  }
+  .sp-head {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 4px 12px;
+  }
+  .sp-dropped {
+    margin-top: 0;
+  }
+  .from-all {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 12px 0 0;
+    font-size: 12.5px;
+    color: var(--color-mid);
+    overflow-wrap: anywhere;
+  }
+  .all-group + .all-group {
+    margin-top: 18px;
+  }
+  .all-group-title {
+    margin: 0 0 2px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--color-text);
+  }
+  .all-group-text {
+    margin: 0 0 8px;
+    font-size: 12px;
+    color: var(--color-mid);
+  }
+  .about-scopes {
+    padding-left: 18px;
+  }
+  .save-in {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    min-width: 0;
+  }
+  .save-in-opt {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--color-text);
+    cursor: pointer;
+  }
+  .save-in-opt input {
+    margin-top: 2px;
+    accent-color: var(--color-teal);
+  }
+  .save-in-text {
+    color: var(--color-mid);
   }
   .sp-spacer {
     flex: 1;

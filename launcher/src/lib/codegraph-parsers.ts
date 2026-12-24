@@ -55,6 +55,11 @@ export interface ParserInstallReport {
 
 export const MODAL_TITLE = 'Install code parsers?';
 
+/** Activity-registry id of the parser install (one per machine at a time).
+ *  Must match `INSTALL_ACTIVITY_ID` in
+ *  `src-tauri/src/commands/codegraph_parsers.rs`. */
+export const PARSERS_INSTALL_ACTIVITY_ID = 'codegraph_parsers:install';
+
 /** Code-graph language id → the name a user knows. */
 const LANGUAGE_NAMES: Record<string, string> = {
   powershell: 'PowerShell',

@@ -2976,6 +2976,9 @@ _RESYNC_SPAWN_OPT_OUT_FILES = frozenset({
     # one is refused BEFORE any Popen — so the P5 kill-switch (which
     # short-circuits to `skipped` ahead of both) must be off for it.
     "test_v0294_python_exe_spawn_guard.py",
+    # The walk-identity seam: spawn (Popen faked with a pid that is not the
+    # driver's) THEN drive, against a fake hub applying the pid-match rule.
+    "test_codegraph_driver_walk_identity.py",
 })
 
 

@@ -10,6 +10,7 @@ import {
   bgJobLines,
   bgSummary,
   codeGraphJob,
+  counterPillText,
   kgSummaryJob,
   kgSummarySubLabel,
   kgSyncJob,
@@ -87,6 +88,33 @@ describe('background work fold', () => {
     const jobs = applyBgJob({}, 'code-graph', 'a', 'x');
     expect(applyBgJob(jobs, 'code-graph', 'a', 'x')).toBe(jobs);
     expect(applyBgJob(jobs, 'kg-sync', 'zzz', null)).toBe(jobs);
+  });
+
+  it('the pill counts jobs, except one code-graph walk with a real counter', () => {
+    const walk = codeGraphJob({
+      project_id: 'a',
+      status: 'running',
+      files_analyzed: 1120,
+      files_total: 3310,
+      current_phase: 'python',
+    });
+    // The label is the Update-all wording; the pill drops only the unit.
+    expect(walk[2]).toBe('code graph 1,120 / 3,310 files');
+    expect(counterPillText(walk[2] as string)).toBe('code graph 1,120 / 3,310');
+    let jobs = applyBgJob({}, ...walk);
+    expect(bgSummary(jobs)).toBe('code graph 1,120 / 3,310');
+    expect(bgJobLines(jobs, new Map())[0].kind).toBe('code-graph');
+
+    // No real total, or another kind of job: the count, as before.
+    expect(bgSummary(applyBgJob({}, 'code-graph', 'a', 'building code graph (5 files)…'))).toBe(
+      '1 job running',
+    );
+    expect(bgSummary(applyBgJob({}, 'kg-sync', 'a', 'code graph 1 / 2 files'))).toBe(
+      '1 job running',
+    );
+    expect(counterPillText('building code graph…')).toBeNull();
+    jobs = applyBgJob(jobs, 'setup', 'c', setupSubLabel('running'));
+    expect(bgSummary(jobs)).toBe('2 jobs running');
   });
 
   it('summary label only while running', () => {

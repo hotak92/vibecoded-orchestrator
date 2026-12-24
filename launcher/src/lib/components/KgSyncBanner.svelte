@@ -24,6 +24,7 @@
   import { toast } from '$lib/stores/toast';
   import type { KgSyncStatus, KgSyncView } from '$lib/types/launcher';
   import {
+    kgSyncBannerDetail,
     kgSyncBannerRunningLabel,
     kgSyncBannerSuccessLabel,
     kgSyncDoneCount,
@@ -179,20 +180,6 @@
     }
   }
 
-  function detailLine(v: KgSyncView): string {
-    const parts: string[] = [];
-    if (v.kg_total > 0 || v.kg_succeeded > 0) {
-      parts.push(`knowledge/: ${v.kg_succeeded}/${v.kg_total}` +
-        (v.kg_failed > 0 ? ` (${v.kg_failed} failed)` : ''));
-    }
-    if (v.docs_total > 0 || v.docs_succeeded > 0) {
-      parts.push(`docs/: ${v.docs_succeeded}/${v.docs_total}` +
-        (v.docs_failed > 0 ? ` (${v.docs_failed} failed)` : ''));
-    }
-    if (v.duration_ms != null) parts.push(`Took ${(v.duration_ms / 1000).toFixed(1)}s`);
-    return parts.join(' · ');
-  }
-
   let visible = $derived.by(() => {
     if (!view) return false;
     if (dismissed) return false;
@@ -215,7 +202,7 @@
     glyph={statusGlyph(view.status)}
     spinning={view.status === 'running' || retrying}
     title={statusLabel(view)}
-    detail={detailLine(view)}
+    detail={kgSyncBannerDetail(view)}
     alert={view.status === 'failed'}
     showExpanded={expanded && view.status === 'failed'}
     expandedLabel="KG sync failure detail"

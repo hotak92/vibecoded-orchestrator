@@ -31,6 +31,12 @@ export interface InvokeDeps {
   invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
 
+/** Activity-registry id of a project's duplicate scan. Must match
+ *  `kg_duplicates_activity_id` in `src-tauri/src/commands/orchestrator_core.rs`. */
+export function duplicateScanActivityId(projectId: string): string {
+  return `kg_duplicates:${projectId}`;
+}
+
 export function runDuplicateScan(projectId: string, deps: InvokeDeps): Promise<DuplicateScanResult> {
   return deps.invoke<DuplicateScanResult>('kg_check_duplicates', { projectId });
 }
@@ -55,7 +61,7 @@ export function duplicateScanSummary(label: string, r: DuplicateScanResult): str
   if (r.objects_missing_vector.length > 0) {
     s += `; ${r.objects_missing_vector.length} object(s) lack the searched vector and were not compared`;
   }
-  return s + '. Run "Check for duplicates" on the project\'s KG / Codegraph tab to list them.';
+  return s + '. Run "Check for duplicates" on the project\'s "Knowledge and code graph" section (Advanced settings on) to list them.';
 }
 
 /** "has: a, b" / "has no vector at all" — the slots an object DOES carry. */

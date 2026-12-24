@@ -155,6 +155,11 @@ pub struct UpdateSummary {
     /// Reason text for an owed walk (the rung that owes it), when known.
     #[serde(default)]
     pub codegraph_walk_reason: Option<String>,
+    /// The entries of the returned `warnings` that ask nothing of the user:
+    /// the engine's `notes`. They stay in `warnings` (the page lists them);
+    /// this only tells `bundle_update_outcome` not to end the update amber.
+    #[serde(skip)]
+    pub informational: Vec<String>,
 }
 
 impl UpdateSummary {
@@ -211,6 +216,7 @@ impl UpdateSummary {
             kg_content_changed_paths: envelope_kg_content_changed_paths(v),
             codegraph_walk: codegraph_walk.0,
             codegraph_walk_reason: codegraph_walk.1,
+            informational: Vec::new(),
         }
     }
 
@@ -2280,7 +2286,13 @@ async fn run_install_bundle_core(
                 if let Some(ws) = v.get(key).and_then(|x| x.as_array()) {
                     for w in ws {
                         if let Some(s) = w.as_str() {
-                            warnings.push(format!("{}: {}", prefix, s));
+                            let text = format!("{}: {}", prefix, s);
+                            if key == "notes" {
+                                if let Some(sum) = summary.as_mut() {
+                                    sum.informational.push(text.clone());
+                                }
+                            }
+                            warnings.push(text);
                         }
                     }
                 }
@@ -2947,8 +2959,8 @@ pub(crate) async fn run_migrate_apply_additive(
                 let applied: Vec<String> = additive_collections_from(&v);
                 if !applied.is_empty() {
                     warnings.push(format!(
-                        "additive schema migration auto-applied ({} collection(s), \
-                         vectors preserved): {}",
+                        "{} ({} collection(s), vectors preserved): {}",
+                        ADDITIVE_MIGRATION_APPLIED,
                         applied.len(),
                         applied.join(", ")
                     ));
@@ -3349,6 +3361,148 @@ pub(crate) async fn run_schema_migration_check(folder: &Path, project_id: &str) 
     warnings
 }
 
+/// How every [`BundleUpdateStep::line1`] begins.
+const BUNDLE_STEP_PREFIX: &str = "Update bundle: ";
+
+/// The steps of ONE project's bundle update, in the order
+/// [`update_project_v2`] runs them — line 1 of its progress (activity
+/// registry; the project's Settings tab shows it under "Update bundle").
+/// None of them has a total, so none draws a bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BundleUpdateStep {
+    Collections,
+    Schemas,
+    Files,
+    Settings,
+    IndexWork,
+    Modules,
+}
+
+impl BundleUpdateStep {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Collections,
+        Self::Schemas,
+        Self::Files,
+        Self::Settings,
+        Self::IndexWork,
+        Self::Modules,
+    ];
+
+    /// The step without its "Update bundle: " prefix ("copying files"): what
+    /// Update all shows after the project's name. Pure.
+    pub(crate) fn what(self) -> &'static str {
+        let line1 = self.line1();
+        line1.strip_prefix(BUNDLE_STEP_PREFIX).unwrap_or(line1)
+    }
+
+    /// Pure.
+    pub(crate) fn line1(self) -> &'static str {
+        match self {
+            Self::Collections => "Update bundle: checking the project's collections",
+            Self::Schemas => "Update bundle: checking collection schemas",
+            Self::Files => "Update bundle: copying files",
+            Self::Settings => "Update bundle: refreshing the project's settings",
+            Self::IndexWork => "Update bundle: deciding knowledge and code graph work",
+            Self::Modules => "Update bundle: retrying module installs",
+        }
+    }
+}
+
+/// The activity id of one project's bundle update. MUST MATCH
+/// `bundleUpdateActivityId` in
+/// `launcher/src/lib/project-state/bundle-update-progress.ts`.
+pub(crate) fn bundle_update_activity_id(project_id: &str) -> String {
+    format!("update_bundle:{project_id}")
+}
+
+/// How a bundle update ended, for its activity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BundleUpdateOutcome {
+    /// Nothing went wrong.
+    Done,
+    /// The project was updated, with something the user should read (amber).
+    Warning(String),
+    /// The update could not be recorded (red).
+    Failed(String),
+}
+
+/// Opens the line that reports a schema migration the update already applied.
+const ADDITIVE_MIGRATION_APPLIED: &str = "additive schema migration auto-applied";
+
+/// The outcome of a bundle update from its result: the audit write (the one
+/// hard failure after the start), the files the engine could not write
+/// (`errors_count`) and the warnings its steps collected. Pure.
+///
+/// A warning that asks nothing of the user keeps the update green: the lines
+/// listed in `informational`, and a migration already applied. Everything
+/// else is amber, so a new kind of warning is shown until someone decides it
+/// is harmless.
+pub(crate) fn bundle_update_outcome<T>(
+    audited: &Result<T, String>,
+    errors_count: u32,
+    warnings: &[String],
+    informational: &[String],
+) -> BundleUpdateOutcome {
+    if let Err(e) = audited {
+        return BundleUpdateOutcome::Failed(e.clone());
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if errors_count > 0 {
+        parts.push(format!(
+            "{} {} could not be updated",
+            errors_count,
+            if errors_count == 1 { "file" } else { "files" }
+        ));
+    }
+    let to_read: Vec<&str> = warnings
+        .iter()
+        .filter(|w| !informational.contains(w))
+        .map(|w| w.trim())
+        .filter(|w| !w.is_empty() && !w.starts_with(ADDITIVE_MIGRATION_APPLIED))
+        .collect();
+    if let Some(first) = to_read.first() {
+        parts.push(first.to_string());
+        let more = to_read.len() - 1;
+        if more > 0 {
+            parts.push(format!(
+                "and {} more {}",
+                more,
+                if more == 1 { "warning" } else { "warnings" }
+            ));
+        }
+    }
+    if parts.is_empty() {
+        BundleUpdateOutcome::Done
+    } else {
+        BundleUpdateOutcome::Warning(parts.join("; "))
+    }
+}
+
+/// One project's bundle update as an activity: what `update_project_v2`
+/// starts, and what Update all lists as queued until that project's turn.
+fn bundle_update_activity_spec(
+    project_id: &str,
+    project_name: &str,
+) -> vct_launcher_core::activity::ActivitySpec {
+    vct_launcher_core::activity::ActivitySpec::new(
+        bundle_update_activity_id(project_id),
+        "update_bundle",
+        project_name,
+        "Update bundle",
+    )
+}
+
+/// Report that `project_id`'s bundle update reached `step`: on the project's
+/// own activity, and on the Update all activity's second line when that run
+/// is the one updating this project (a no-op otherwise).
+fn report_bundle_step(project_id: &str, step: BundleUpdateStep) {
+    vct_launcher_core::activity::progress(
+        &bundle_update_activity_id(project_id),
+        vct_launcher_core::activity::Progress::step(step.line1()),
+    );
+    vct_launcher_core::activity::update_all::global().step(project_id, step.what());
+}
+
 /// PR 5 (2026-05-01): re-run the bundle install in update mode against an
 /// existing user project. Picks up newly-shipped orchestrator files (hooks,
 /// scripts, agents, skills, settings, infrastructure) WITHOUT overwriting
@@ -3405,6 +3559,12 @@ pub async fn update_project_v2(
     }
 
     let mut warnings: Vec<String> = Vec::new();
+    // Held by a guard: a cancelled command or a panic ends the activity as
+    // interrupted instead of leaving it "running".
+    let job = vct_launcher_core::activity::ActivityGuard::start(bundle_update_activity_spec(
+        &row.id, &row.name,
+    ));
+    report_bundle_step(&row.id, BundleUpdateStep::Collections);
 
     // 2. Bootstrap collections (idempotent — existing classes left alone).
     //    Same reasoning as create_project_v2: ensure the per-project + shared
@@ -3419,6 +3579,7 @@ pub async fn update_project_v2(
     //    (lossless) `copy` drift is auto-applied here via an explicit WET
     //    follow-up (gated behind a per-project migrate lock). The bundle
     //    install still proceeds either way.
+    report_bundle_step(&row.id, BundleUpdateStep::Schemas);
     for w in run_migrate_dry_run(&row.id, &folder, &row.name).await {
         warnings.push(w);
     }
@@ -3444,7 +3605,9 @@ pub async fn update_project_v2(
     .await;
 
     // 4. Bundle install in update mode. Manifest-driven drift detection.
-    let (bundle_warnings, summary) = run_install_bundle_update(&folder, &db, &row.id, &app).await;
+    report_bundle_step(&row.id, BundleUpdateStep::Files);
+    let (bundle_warnings, mut summary) =
+        run_install_bundle_update(&folder, &db, &row.id, &app).await;
     for w in bundle_warnings {
         warnings.push(w);
     }
@@ -3466,6 +3629,7 @@ pub async fn update_project_v2(
     //    manifest install + audit log + change_log entry have
     //    already landed — env writes are a best-effort step on top.
     //    F3 (v0.2.101): on the blocking pool, not a tokio worker.
+    report_bundle_step(&row.id, BundleUpdateStep::Settings);
     if let Err(e) = apply_project_env_via_python_on_blocking_pool(
         app.clone(),
         "update_project_v2 env projection",
@@ -3509,6 +3673,7 @@ pub async fn update_project_v2(
     //     entry doesn't race against the retry path's audit writes).
     //     Mirrors the same ordering rule the inline `create_project_v2`
     //     block followed pre-V52-AF.
+    report_bundle_step(&row.id, BundleUpdateStep::IndexWork);
     let post_bundle_warnings = apply_post_bundle_steps(
         &row.id,
         &row.name,
@@ -3537,6 +3702,7 @@ pub async fn update_project_v2(
     //    failure flows through as a `warnings[]` entry; the bundle
     //    update itself never fails because the user's queued install
     //    didn't recover this cycle.
+    report_bundle_step(&row.id, BundleUpdateStep::Modules);
     let retry_reports = crate::commands::module_service::retry_failed_module_installs(
         Some(&row.id),
         &db,
@@ -3546,12 +3712,14 @@ pub async fn update_project_v2(
     for report in &retry_reports {
         match report.decision.as_str() {
             "retried_success" | "self_healed" => {
-                warnings.push(format!(
+                let text = format!(
                     "module {} auto-recovered (decision={}, new_status={})",
                     report.module_id,
                     report.decision,
                     report.new_status.as_deref().unwrap_or("?"),
-                ));
+                );
+                summary.informational.push(text.clone());
+                warnings.push(text);
             }
             "retried_failed" => {
                 warnings.push(format!(
@@ -3567,7 +3735,11 @@ pub async fn update_project_v2(
         }
     }
 
-    db.audit(
+    // The audit row is the update's last step. Every earlier step soft-fails
+    // into `warnings` and `summary.errors_count`, so what ends the activity
+    // is what the update DID (`bundle_update_outcome`), not only whether the
+    // audit row was written.
+    let audited = db.audit(
         "project_update_bundle",
         Some(&row.id),
         None,
@@ -3584,7 +3756,18 @@ pub async fn update_project_v2(
             },
             "retry_reports": retry_reports,
         }),
-    )?;
+    );
+    match bundle_update_outcome(
+        &audited,
+        summary.errors_count,
+        &warnings,
+        &summary.informational,
+    ) {
+        BundleUpdateOutcome::Done => job.finish_ok(),
+        BundleUpdateOutcome::Warning(text) => job.finish_warn(text),
+        BundleUpdateOutcome::Failed(text) => job.finish_err(text),
+    };
+    audited?;
     let _ = db.log_change("projects", "update_bundle", Some(&row.id), Some(&row.id));
 
     Ok(UpdateProjectResult {
@@ -3903,6 +4086,37 @@ pub async fn update_all_projects(
     // >u32::MAX case rather than wrapping.
     let total: u32 = projects.len().min(u32::MAX as usize) as u32;
 
+    // The run as ONE activity (tray, activity panel, the modal's overall
+    // block): "Updating projects - k / N" with a real bar, and the project
+    // and step in progress. `None` for an empty run. Dropped on any early
+    // exit, which ends the activity as interrupted; the normal exit ends it
+    // from what the projects did (`finish` below).
+    use vct_launcher_core::activity::update_all::{self as update_all_activity, ProjectResult};
+    let run_activity = update_all_activity::global().begin(u64::from(total));
+    let run_started = |row_id: &str, row_name: &str| {
+        if let Some(run) = &run_activity {
+            run.project_started(row_id, row_name);
+        }
+    };
+    let run_finished = |row_name: &str, result: ProjectResult| {
+        if let Some(run) = &run_activity {
+            run.project_finished(row_name, result);
+        }
+    };
+    // The chosen projects are the run's queue: each one's own activity is
+    // listed as queued until `update_project_v2` starts it; one the run
+    // passes over (`run_not_run`) or never reaches is withdrawn.
+    if let Some(run) = &run_activity {
+        for row in &projects {
+            run.queue(bundle_update_activity_spec(&row.id, &row.name));
+        }
+    }
+    let run_not_run = |row_id: &str| {
+        if let Some(run) = &run_activity {
+            run.not_run(&bundle_update_activity_id(row_id));
+        }
+    };
+
     // v0.2.101 (12b): resolve the orchestrator root once for the root-skip
     // gate. `None` (standalone binary, no clone discoverable) disables the
     // gate — every row updates, as before.
@@ -3918,6 +4132,8 @@ pub async fn update_all_projects(
                 UPDATE_ALL_PROGRESS_EVENT,
                 build_progress_finished(&row.id, &row.name, index, total, "skipped", 0),
             );
+            run_not_run(&row.id);
+            run_finished(&row.name, ProjectResult::NotReached);
             entries.push(UpdateAllProjectEntry {
                 project_id: row.id.clone(),
                 project_name: row.name.clone(),
@@ -3956,6 +4172,8 @@ pub async fn update_all_projects(
                     UPDATE_ALL_PROGRESS_EVENT,
                     build_progress_finished(&row.id, &row.name, index, total, "skipped", 0),
                 );
+                run_not_run(&row.id);
+                run_finished(&row.name, ProjectResult::AlreadyCurrent);
                 entries.push(root_current_skip_entry(&row.id, &row.name));
                 total_skipped += 1;
                 continue;
@@ -3970,6 +4188,7 @@ pub async fn update_all_projects(
             UPDATE_ALL_PROGRESS_EVENT,
             build_progress_started(&row.id, &row.name, index, total),
         );
+        run_started(&row.id, &row.name);
 
         // Use the same internal pipeline as `update_project_v2`. Going
         // through the public command would require Tauri State plumbing
@@ -3989,6 +4208,7 @@ pub async fn update_all_projects(
                         warnings_count,
                     ),
                 );
+                run_finished(&row.name, ProjectResult::Succeeded);
                 entries.push(UpdateAllProjectEntry {
                     project_id: row.id.clone(),
                     project_name: row.name.clone(),
@@ -4006,6 +4226,7 @@ pub async fn update_all_projects(
                     UPDATE_ALL_PROGRESS_EVENT,
                     build_progress_finished(&row.id, &row.name, index, total, "failed", 0),
                 );
+                run_finished(&row.name, ProjectResult::Failed);
                 entries.push(UpdateAllProjectEntry {
                     project_id: row.id.clone(),
                     project_name: row.name.clone(),
@@ -4034,6 +4255,9 @@ pub async fn update_all_projects(
         total_skipped,
         total
     );
+    if let Some(run) = run_activity {
+        run.finish();
+    }
     Ok(UpdateAllReport {
         updated: entries,
         total_succeeded,
@@ -12082,6 +12306,189 @@ SHARED_KG_OPT_OUT=false\n"
     // accidentally drops this call, this test fails LOUDLY with the
     // exact regression message — which is much louder than the silent
     // the "missing VCT_ORCHESTRATOR_ROOT" the F6 fix targets.
+    /// Every step of a bundle update has its own line 1, all named as steps
+    /// of the same operation, none carrying a count or a time (no step here
+    /// has a total), and the activity id is the one the Settings tab reads.
+    #[test]
+    fn bundle_update_steps_have_distinct_step_lines_and_a_stable_activity_id() {
+        let lines: Vec<&str> = BundleUpdateStep::ALL.iter().map(|s| s.line1()).collect();
+        let unique: std::collections::BTreeSet<&str> = lines.iter().copied().collect();
+        assert_eq!(unique.len(), lines.len(), "{lines:?}");
+        for line in &lines {
+            assert!(line.starts_with("Update bundle: "), "{line}");
+            assert!(!line.chars().any(|c| c.is_ascii_digit()), "{line}");
+            assert!(!line.ends_with('…') && !line.ends_with('.'), "{line}");
+        }
+        assert_eq!(bundle_update_activity_id("p-1"), "update_bundle:p-1");
+    }
+
+    /// Update all shows a project's step after the project's name, so the
+    /// step is named without the "Update bundle: " every line 1 begins with.
+    #[test]
+    fn bundle_update_steps_have_a_short_name_for_update_all() {
+        for step in BundleUpdateStep::ALL {
+            let what = step.what();
+            assert!(
+                !what.is_empty() && !what.starts_with("Update bundle"),
+                "{what}"
+            );
+            assert_eq!(format!("Update bundle: {what}"), step.line1());
+        }
+        assert_eq!(BundleUpdateStep::Files.what(), "copying files");
+    }
+
+    /// Update all is reported as ONE activity by the command itself (the one
+    /// home for the Projects page button and the post-update pop-up): begun
+    /// after the single-flight guards (a refused second call must not touch
+    /// the running one's activity), told about every project boundary, and
+    /// finished on the command's normal exit. Each project step reaches it
+    /// through `report_bundle_step`.
+    #[test]
+    fn update_all_reports_the_run_as_one_activity() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/commands/projects_v2.rs");
+        let src = std::fs::read_to_string(&path).expect("read projects_v2.rs");
+        let start = src
+            .find("pub async fn update_all_projects(")
+            .expect("update_all_projects");
+        let end = start
+            + src[start..]
+                .find("\n}\n")
+                .expect("end of update_all_projects");
+        let body = &src[start..end];
+
+        let begin = body
+            .find("update_all_activity::global().begin(")
+            .expect("the run begins its activity");
+        for guard in ["begin_or_refuse(", "begin_update_all_exclusion()"] {
+            assert!(body.find(guard).expect(guard) < begin, "{guard} runs first");
+        }
+        assert_eq!(body.matches("run_started(&row.id, &row.name);").count(), 1);
+        for result in ["NotReached", "AlreadyCurrent", "Succeeded", "Failed"] {
+            let call = format!("run_finished(&row.name, ProjectResult::{result});");
+            assert_eq!(body.matches(&call).count(), 1, "{call}");
+        }
+        // One `started` and one terminal event per project, each paired with
+        // its report to the activity.
+        assert_eq!(
+            body.matches("build_progress_finished(").count(),
+            body.matches("run_finished(&row.name").count()
+        );
+        let finish = body.rfind("run.finish();").expect("the run is finished");
+        assert!(finish > body.rfind("run_finished(").unwrap());
+        assert!(body[finish..].contains("Ok(UpdateAllReport {"));
+
+        let step_start = src
+            .find("fn report_bundle_step(")
+            .expect("report_bundle_step");
+        let step_body = &src[step_start..step_start + src[step_start..].find("\n}\n").unwrap()];
+        assert!(step_body.contains("update_all::global().step(project_id, step.what())"));
+    }
+
+    #[test]
+    fn a_bundle_update_ends_with_what_it_did_not_with_the_audit_write() {
+        let ok: Result<(), String> = Ok(());
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &[], &[]),
+            BundleUpdateOutcome::Done
+        );
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &["  ".to_string()], &[]),
+            BundleUpdateOutcome::Done,
+            "a blank warning is no warning"
+        );
+        // Files the engine could not write: a warning, never a green "done".
+        assert_eq!(
+            bundle_update_outcome(&ok, 2, &[], &[]),
+            BundleUpdateOutcome::Warning("2 files could not be updated".into())
+        );
+        assert_eq!(
+            bundle_update_outcome(&ok, 1, &["install-bundle exited with 1".to_string()], &[]),
+            BundleUpdateOutcome::Warning(
+                "1 file could not be updated; install-bundle exited with 1".into()
+            )
+        );
+        // Warnings alone: the first one, and how many more there are.
+        let three = ["a".to_string(), "b".to_string(), "c".to_string()];
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &three, &[]),
+            BundleUpdateOutcome::Warning("a; and 2 more warnings".into())
+        );
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &three[..2], &[]),
+            BundleUpdateOutcome::Warning("a; and 1 more warning".into())
+        );
+        // The audit write failed: that is the failure, whatever else happened.
+        let failed: Result<(), String> = Err("database is locked".to_string());
+        assert_eq!(
+            bundle_update_outcome(&failed, 3, &three, &[]),
+            BundleUpdateOutcome::Failed("database is locked".into())
+        );
+    }
+
+    /// Notes that ask nothing of the user leave the update green; one real
+    /// warning among them makes it amber and is the one named.
+    #[test]
+    fn informational_notes_alone_keep_a_bundle_update_green() {
+        let ok: Result<(), String> = Ok(());
+        let recovered = "module x auto-recovered (decision=self_healed, new_status=installed)";
+        let applied =
+            format!("{ADDITIVE_MIGRATION_APPLIED} (1 collection(s), vectors preserved): A");
+        let notes = vec![recovered.to_string()];
+        let mut warnings = vec![recovered.to_string(), applied];
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &warnings, &notes),
+            BundleUpdateOutcome::Done
+        );
+        warnings.push("module y retry failed: no space".to_string());
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &warnings, &notes),
+            BundleUpdateOutcome::Warning("module y retry failed: no space".into())
+        );
+        // Not declared informational: amber.
+        assert_eq!(
+            bundle_update_outcome(&ok, 0, &notes, &[]),
+            BundleUpdateOutcome::Warning(recovered.into())
+        );
+    }
+
+    /// The bundle update reports each step in the order it runs them, and
+    /// ends its activity on the one fallible exit after `start` (the audit
+    /// write) BEFORE propagating it — an activity never left "running".
+    #[test]
+    fn update_project_v2_reports_every_step_in_order_and_finishes_its_activity() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/commands/projects_v2.rs");
+        let src = std::fs::read_to_string(&path).expect("read projects_v2.rs");
+        let start = src
+            .find("pub async fn update_project_v2(")
+            .expect("update_project_v2");
+        let end = start
+            + src[start..]
+                .find("\n}\n")
+                .expect("end of update_project_v2");
+        let body = &src[start..end];
+        let mut at = body.find("ActivityGuard::start(").expect("the guard");
+        for step in BundleUpdateStep::ALL {
+            let call = format!("report_bundle_step(&row.id, BundleUpdateStep::{step:?});");
+            let found = body[at..]
+                .find(&call)
+                .unwrap_or_else(|| panic!("{call} missing or out of order"));
+            at += found;
+        }
+        let finish = body[at..]
+            .find("match bundle_update_outcome(")
+            .expect("the activity is finished with the update's outcome");
+        let propagate = body[at..].find("audited?;").expect("audited?;");
+        assert!(finish < propagate);
+        // No `?` between the start and the finish: nothing can leave early.
+        let started = body.find("ActivityGuard::start(").unwrap();
+        assert!(
+            !body[started..at + finish].contains("?;"),
+            "a fallible exit between activity::start and activity::finish"
+        );
+    }
+
     #[test]
     fn update_project_v2_calls_apply_project_env_via_python() {
         let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));

@@ -22,6 +22,7 @@ import type { KgSyncView } from '$lib/types/launcher';
 // reached the banner and not the Update-all modal. Importing is the fix; a
 // second copy here is what created the defect.
 import { kgSyncDoneCount, kgSyncPhaseKind } from './kg-sync-banner-logic';
+import type { Activity } from '$lib/activity/activity';
 
 /**
  * Mirror of the Rust `UpdateAllProgressEvent` payload. Field names are
@@ -55,7 +56,17 @@ export type ProgressRow = {
    * `status === 'running'` so a done row never shows a stale sub-line.
    */
   sub: string | null;
+  /**
+   * Which sub-event stream `sub` came from. The modal renders the code-graph
+   * build's two-line display (from the activity registry) on a row whose
+   * latest sub-event is the code graph's; a KG-sync label stays a plain line.
+   * Absent / null whenever `sub` is null.
+   */
+  subKind?: SubProgressKind | null;
 };
+
+/** The two sub-event streams a project's update produces. */
+export type SubProgressKind = 'kg_sync' | 'code_graph';
 
 /** The "Updating <name> (i/N)…" headline target, or null between projects. */
 export type CurrentProject = {
@@ -143,6 +154,70 @@ export function progressTotal(
   return state.rows.length > 0 ? state.rows[0].total : fallbackCount;
 }
 
+// ── The run as a whole ────────────────────────────────────────────────────
+
+/**
+ * The id of the activity the backend reports the whole Update all run under
+ * (tray, activity panel, this modal's overall block). MUST MATCH `ACTIVITY_ID`
+ * in `src-tauri/vct-launcher-core/src/activity/update_all.rs`.
+ */
+export const UPDATE_ALL_ACTIVITY_ID = 'update_all';
+
+/** What the overall block at the top of the modal gives `ProgressLines`. */
+export interface OverallProgress {
+  /** "Updating projects - 2 / 5". */
+  line1: string;
+  /** The project being updated and its step; null between two projects. */
+  line2: string | null;
+  /** Projects finished (updated, failed or skipped). */
+  done: number;
+  /** Projects chosen; null when unknown (no bar is drawn then). */
+  total: number | null;
+  startedAtMs: number | null;
+}
+
+/**
+ * The run's two lines and its bar: k finished projects of N chosen ones.
+ *
+ * `job` is the running `update_all` activity (`UPDATE_ALL_ACTIVITY_ID`) when
+ * the registry has it: the SAME lines the tray panel shows, so the two never
+ * disagree. Without it (the first moments of a run, a browser preview) the
+ * block is derived from the modal's own event rows, with the same wording.
+ */
+export function overallProgress(
+  state: ProgressState,
+  fallbackCount: number,
+  job?: Pick<Activity, 'line1' | 'line2' | 'done' | 'total' | 'started_at_ms'> | null,
+): OverallProgress {
+  if (job && job.line1 && typeof job.total === 'number' && job.total > 0) {
+    return {
+      line1: job.line1,
+      line2: job.line2,
+      done: job.done ?? 0,
+      total: job.total,
+      startedAtMs: job.started_at_ms,
+    };
+  }
+  const total = progressTotal(state, fallbackCount);
+  const done = Math.min(
+    state.rows.filter((r) => r.status !== 'running').length,
+    Math.max(total, 0),
+  );
+  const running = state.rows.find((r) => r.status === 'running');
+  const line2 = running
+    ? running.sub
+      ? `${running.project_name} - ${running.sub}`
+      : running.project_name
+    : null;
+  return {
+    line1: `Updating projects - ${done} / ${total}`,
+    line2,
+    done,
+    total: total > 0 ? total : null,
+    startedAtMs: job?.started_at_ms ?? null,
+  };
+}
+
 /** Checklist glyph for a row's status. Unicode so we don't pull an icon dep. */
 export function progressIcon(s: ProgressRow['status']): string {
   if (s === 'succeeded') return '✓';
@@ -187,9 +262,17 @@ export type KgSyncProgress = KgSyncView;
 export type CodeGraphBuildProgress = {
   project_id: string;
   status: string;
+  /** On a `running` event: files finished so far. */
   files_analyzed: number;
   current_phase: string | null;
+  /** Files dispatched this walk — the real total; null/absent when unknown. */
+  files_total?: number | null;
 };
+
+/** `current_phase` of the stage after the last file. Must match
+ *  `PHASE_CROSS_REFERENCES` in
+ *  `src-tauri/vct-launcher-core/src/analyzer_progress.rs`. */
+export const CODE_GRAPH_PHASE_CROSS_REFERENCES = 'cross-references';
 
 /**
  * Files fully accounted for on ONE side of the sync (knowledge/ or docs/),
@@ -197,7 +280,7 @@ export type CodeGraphBuildProgress = {
  * re-adding it here. The other side is zeroed because this label is
  * per-phase, where the banner's counter is whole-run.
  */
-function sideDone(succeeded: number, skipped: number | undefined): number {
+export function sideDone(succeeded: number, skipped: number | undefined): number {
   return kgSyncDoneCount({
     kg_succeeded: succeeded,
     kg_skipped: skipped,
@@ -257,14 +340,26 @@ export function codeGraphSubLabel(evt: CodeGraphBuildProgress): string | null {
   if (evt.status !== 'running') return null;
 
   const phase = evt.current_phase ?? null;
-  if (phase === 'weaviate-upload') {
-    return 'uploading code graph…';
+  // The backend emits these while the build runs (`run_build_task` reads the
+  // analyzer's per-file progress): the stage after the last file…
+  if (phase === CODE_GRAPH_PHASE_CROSS_REFERENCES) {
+    return 'code graph: linking cross-references…';
+  }
+  // …and, during the language phases (python / typescript / …), the files
+  // finished so far with their real total.
+  const total = evt.files_total ?? 0;
+  if (total > 0) {
+    return `code graph ${count(evt.files_analyzed)} / ${count(total)} files`;
   }
   if (evt.files_analyzed > 0) {
-    // Language phases (python / typescript / …) — show files analysed so far.
-    return `building code graph (${evt.files_analyzed} files)…`;
+    return `building code graph (${count(evt.files_analyzed)} files)…`;
   }
   return 'building code graph…';
+}
+
+/** `1120` → `1,120` — the same grouping the backend's lines use. */
+function count(n: number): string {
+  return Math.max(0, Math.trunc(n)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
 /**
@@ -275,21 +370,26 @@ export function codeGraphSubLabel(evt: CodeGraphBuildProgress): string | null {
  *     done row never regrows a sub-line.
  *   - An unknown `projectId` (no matching row) is a no-op.
  *   - `label === null` clears the row's sub-line.
- *   - If the row's `sub` already equals `label`, return the SAME state object
- *     (identity no-op) so reactive consumers don't re-render on a repeat.
+ *   - If the row's `sub` already equals `label` (and came from the same
+ *     stream), return the SAME state object (identity no-op) so reactive
+ *     consumers don't re-render on a repeat.
+ *   - `kind` names the stream the label came from (`subKind` on the row).
  */
 export function applySubProgress(
   state: ProgressState,
   projectId: string,
   label: string | null,
+  kind: SubProgressKind | null = null,
 ): ProgressState {
   const idx = state.rows.findIndex((r) => r.project_id === projectId);
   if (idx < 0) return state; // unknown project — ignore
   const row = state.rows[idx];
   if (row.status !== 'running') return state; // terminal row — ignore late event
-  if (row.sub === label) return state; // no change — identity no-op
+  // The stream is recorded only beside a label: a cleared sub-line has none.
+  const subKind = label === null ? null : kind;
+  if (row.sub === label && (row.subKind ?? null) === subKind) return state; // no change — identity no-op
 
-  const rows = state.rows.map((r, i) => (i === idx ? { ...r, sub: label } : r));
+  const rows = state.rows.map((r, i) => (i === idx ? { ...r, sub: label, subKind } : r));
   return { rows, current: state.current };
 }
 

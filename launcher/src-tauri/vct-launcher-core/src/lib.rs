@@ -8,6 +8,12 @@
 //! launcher and hub both depend on this crate via path dependencies in
 //! their respective Cargo.toml.
 
+// The one place long-running operations report into (tray icon, tray
+// panel, in-page progress lines). See `launcher/docs/ACTIVITY.md`.
+pub mod activity;
+// The one reader of `analyze_code_graph.py --json-progress` (code-graph
+// build, Re-analyze, extra-folder sync) and the two lines shown for a walk.
+pub mod analyzer_progress;
 pub mod bundled_manifests;
 pub mod bundled_versions;
 // v0.2.92 WP-13: the ONE "what did this probe establish?" shape —
@@ -38,6 +44,12 @@ pub mod deferral_registry;
 // machine_id_hash as the install path. See knowledge/concepts/
 // supervisor-image-resolution-variant-gap-2026-06-04.md.
 pub mod licensing;
+// The two progress lines of an install.py run, folded from its [VCO-EVENT]
+// lines (numbered step = line 1, anything inside it = line 2).
+pub mod install_lines;
+// Run a child and report its output line by line while it runs; the pure
+// helpers a two-line progress display needs (display line, throttle, bytes).
+pub mod line_stream;
 // v0.2.91 (#21): diagnostic log-level resolution + the ONE tracing
 // subscriber installer. Lives here rather than in either binary because
 // BOTH `vct-launcher` and `vct-hub` need the same precedence rule
@@ -125,6 +137,10 @@ pub mod services;
 pub mod state;
 #[cfg(any(test, debug_assertions))]
 pub mod test_env;
+// The one removal of a container a test really started (resolved runtime,
+// then podman and docker), shared by the launcher and hub fixtures.
+#[cfg(any(test, debug_assertions))]
+pub mod test_containers;
 // v0.2.111: the one `tracing` capture tests assert logged output with.
 #[cfg(any(test, debug_assertions))]
 pub mod test_logs;

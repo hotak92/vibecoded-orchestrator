@@ -119,6 +119,9 @@ pub mod host_user_mapping;
 // both module-start paths (launcher `module_service`, hub
 // `module_supervisor`).
 pub mod container_build;
+// Where an image pull is, read from the engine's layer lines (pure); fed by
+// `container_runtime::bounded_authed_pull_reporting`.
+pub mod image_pull_progress;
 // v0.2.112: the ONE Rust bridge to `vco_lib.cuda_build` (which CUDA PyTorch
 // build the machine's GPU needs), asked by both callers of the build above.
 pub mod cuda_build;

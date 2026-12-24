@@ -14,9 +14,9 @@
   // bundle, env-vars-notes, danger-zone unregister. All the same Tauri
   // commands.
 
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { invoke } from '$lib/tauri';
+  import { invoke, listen } from '$lib/tauri';
   import { toast } from '$lib/stores/toast';
   import { openProjectLogsAction, refreshProjectEnvAction } from './project-maintenance';
   import { projects } from '$lib/stores/projects';
@@ -67,6 +67,13 @@
   // v0.2.103 (review R8 m1): the load/retry lifecycle, tested with a
   // fake invoke — the template keeps only thin $state bindings.
   import { createLoader } from './load-controller';
+  // The two progress lines under "Update bundle": the update's own steps
+  // (activity registry), then the knowledge sync and code graph it started.
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  import { activity } from '$lib/stores/activity';
+  import { bundleProgressLines, bundleUpdateActivityId } from './bundle-update-progress';
+  import type { CodeGraphBuildProgress } from '$lib/components/update-all-progress';
+  import type { KgSyncView } from '$lib/types/launcher';
 
   // Move types are declared HERE rather than in `$lib/types/launcher.ts`
   // because this is their only consumer today. The plan itself is produced by
@@ -165,6 +172,46 @@
   // startup + file copies + Weaviate probe), so we lock the button while
   // it's in flight and toast the one-line summary on completion.
   let updating = $state(false);
+  // Background work THIS click started (it outlives the command): the
+  // project's latest knowledge-sync and code-graph events since the click.
+  // Null until "Update bundle" is clicked, so work started elsewhere (Update
+  // all, a rebuild) is not shown under this button.
+  let bundleFollow = $state<{ kg: KgSyncView | null; codeGraph: CodeGraphBuildProgress | null } | null>(
+    null,
+  );
+  const bundleJob = $derived(
+    project ? $activity.running.find((a) => a.id === bundleUpdateActivityId(project!.id)) : undefined,
+  );
+  const bundleLines = $derived(
+    bundleProgressLines({
+      job: bundleJob,
+      kg: bundleFollow?.kg ?? null,
+      codeGraph: bundleFollow?.codeGraph ?? null,
+    }),
+  );
+  let unlistenBundleFollow: Array<() => void> = [];
+  let tabDestroyed = false;
+  onMount(() => {
+    const keep = (un: () => void) => {
+      if (tabDestroyed) un();
+      else unlistenBundleFollow.push(un);
+    };
+    void listen<KgSyncView>('kg-sync-progress', (e) => {
+      if (bundleFollow && e.payload.project_id === project?.id) {
+        bundleFollow = { ...bundleFollow, kg: e.payload };
+      }
+    }).then(keep);
+    void listen<CodeGraphBuildProgress>('code-graph-build-progress', (e) => {
+      if (bundleFollow && e.payload.project_id === project?.id) {
+        bundleFollow = { ...bundleFollow, codeGraph: e.payload };
+      }
+    }).then(keep);
+  });
+  onDestroy(() => {
+    tabDestroyed = true;
+    for (const un of unlistenBundleFollow) un();
+    unlistenBundleFollow = [];
+  });
 
   // Env vars: stored in module install rows? We don't have a single-project
   // env API yet — expose via the project_state secret_refs path for guidance
@@ -286,6 +333,7 @@
   async function updateBundle() {
     if (!project || updating) return;
     updating = true;
+    bundleFollow = { kg: null, codeGraph: null };
     try {
       // The store's `update` toasts the summary + warnings; we just
       // refresh the local copy after it returns. Errors thrown by the
@@ -910,6 +958,20 @@
           Update bundle
         {/if}
       </button>
+      {#if bundleLines}
+        <!-- The step of the update, then the knowledge sync / code graph it
+             started (they go on after the button is free again). -->
+        <div class="ps-bundle-progress" data-testid="bundle-update-progress">
+          <ProgressLines
+            line1={bundleLines.line1}
+            line2={bundleLines.line2}
+            done={bundleLines.done}
+            total={bundleLines.total}
+            startedAtMs={bundleLines.startedAtMs}
+            fallback="Update bundle"
+          />
+        </div>
+      {/if}
       <p class="ps-hint">
         Preserved files and every other deferred condition for THIS project are
         listed in the panel below — read them, run the exact command, or dismiss
@@ -1289,4 +1351,8 @@
   .ps-install-log-line.phase-warn .ps-log-detail { color: #ffb84a; }
   .ps-install-log-line.phase-ok .ps-log-phase { color: rgb(0,212,184); }
   .ps-log-detail { color: #888; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .ps-bundle-progress {
+    margin-top: 0.6rem;
+  }
 </style>

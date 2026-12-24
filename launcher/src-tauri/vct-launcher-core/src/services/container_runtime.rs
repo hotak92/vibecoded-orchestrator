@@ -1675,46 +1675,76 @@ pub fn image_refs_equivalent(a: &str, b: &str) -> bool {
     a_tail == b_tail
 }
 
-/// v0.2.52 V52-D.2: parse `podman ps -a --format json` output into a
-/// vec of `ContainerSnapshot`. Podman emits an array of objects;
-/// each object's relevant fields are `Names` (array of strings,
-/// usually 1 element), `Image` (string), and `Command` (array of
-/// strings — argv).
+/// v0.2.52 V52-D.2: parse `<runtime> ps -a --format json` output into a
+/// vec of `ContainerSnapshot`. The two runtimes print different shapes,
+/// and both are read:
+///
+/// * podman: ONE JSON array of objects; `Names` and `Command` are arrays
+///   of strings (`Command` is the argv).
+/// * docker: one JSON object PER LINE (JSON Lines); `Names` is a string
+///   (comma-separated when a container has several names) and `Command`
+///   is a string wrapped in double quotes, truncated unless `--no-trunc`.
+///   The only reader of the command is the `{module_image}` check, so a
+///   truncated command can at worst miss a broken container, never flag a
+///   healthy one. `Labels` (a `k=v,k2=v2` string on docker) is read by
+///   `labels_from_ps_row`, which already accepts both shapes.
+///
+/// Reading only the podman shape made every reaper pass on a Docker host
+/// fail with "trailing characters" and skip.
 ///
 /// Soft-fail: missing fields produce empty strings; malformed JSON
 /// returns `Err`. The reaper treats `Err` as "skip this pass" rather
 /// than "panic" — a failed parse should not block the launcher boot.
 pub fn parse_podman_ps_json(json_str: &str) -> Result<Vec<ContainerSnapshot>, String> {
-    let raw: serde_json::Value =
-        serde_json::from_str(json_str).map_err(|e| format!("parse podman ps json: {}", e))?;
-    let arr = raw
-        .as_array()
-        .ok_or_else(|| "podman ps json: top-level not an array".to_string())?;
+    let trimmed = json_str.trim();
+    let rows: Vec<serde_json::Value> = if trimmed.starts_with('[') {
+        let raw: serde_json::Value =
+            serde_json::from_str(trimmed).map_err(|e| format!("parse ps json: {}", e))?;
+        raw.as_array()
+            .cloned()
+            .ok_or_else(|| "ps json: top-level not an array".to_string())?
+    } else {
+        trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                serde_json::from_str::<serde_json::Value>(l)
+                    .map_err(|e| format!("parse ps json line: {}", e))
+            })
+            .collect::<Result<_, _>>()?
+    };
 
-    let mut out = Vec::with_capacity(arr.len());
-    for entry in arr {
-        let name = entry
-            .get("Names")
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .unwrap_or_default();
+    let mut out = Vec::with_capacity(rows.len());
+    for entry in &rows {
+        if !entry.is_object() {
+            return Err("ps json: a row is not an object".to_string());
+        }
+        let name = match entry.get("Names") {
+            Some(serde_json::Value::Array(a)) => a
+                .first()
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default(),
+            Some(serde_json::Value::String(s)) => {
+                s.split(',').next().unwrap_or("").trim().to_string()
+            }
+            _ => String::new(),
+        };
         let image = entry
             .get("Image")
             .and_then(|v| v.as_str())
             .map(String::from)
             .unwrap_or_default();
-        let cmd_parts = entry
-            .get("Command")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_default();
+        let cmd_parts = match entry.get("Command") {
+            Some(serde_json::Value::Array(a)) => a
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            Some(serde_json::Value::String(s)) => s.trim().trim_matches('"').to_string(),
+            _ => String::new(),
+        };
         if name.is_empty() {
             // No usable name → cannot reap by name; skip.
             continue;
@@ -3411,10 +3441,10 @@ pub struct PullOutcome {
 ///     GUI-subsystem parent (the launcher) doesn't flash a conhost window
 ///     for the pull child. (This is why the Windows-flash track does NOT
 ///     touch the pull sites — they are owned here.)
-///   * **Active drain**: `.output()` (not `.status()`) drains both stdio
-///     pipes in the background, so a multi-GB image's tens-of-KB of
-///     layer-progress stderr can't fill the 64KB OS pipe buffer and
-///     deadlock the child on write while the parent blocks on wait.
+///   * **Active drain**: both stdio pipes are read to their end while the
+///     child runs, so a multi-GB image's tens-of-KB of layer-progress
+///     text can't fill the 64KB OS pipe buffer and deadlock the child on
+///     write while the parent blocks on wait.
 ///   * **Auth, unchanged**: when `auth` is `Some`, the guard's
 ///     `apply_to(cmd, runtime)` injects `REGISTRY_AUTH_FILE` (podman) /
 ///     `DOCKER_CONFIG` (docker). When `None`, the pull is anonymous — the
@@ -3422,19 +3452,40 @@ pub struct PullOutcome {
 ///     does NOT decide whether to use auth; it applies what the caller
 ///     resolved. Auth/anonymous-fallback SEMANTICS are unchanged.
 ///
-/// stdout is `null` (layer-progress text isn't useful in error reports);
-/// stderr is `piped` and returned in [`PullOutcome::stderr`] so callers
-/// can extract the actionable last line (e.g. "Error: unauthorized").
+/// stdout is read and not kept (docker prints its layer lines there; they
+/// are progress, not error text); stderr is kept whole and returned in
+/// [`PullOutcome::stderr`] so callers can extract the actionable last line
+/// (e.g. "Error: unauthorized").
 ///
 /// Returns `Err` ONLY for spawn failure or timeout (both with a
 /// descriptive message). A non-zero exit is `Ok(PullOutcome { success:
 /// false, … })` — the caller inspects `.success` and builds its own
 /// error from `.stderr`.
+///
+/// Callers that can show progress use [`bounded_authed_pull_reporting`];
+/// this is the same pull with nobody listening.
 pub async fn bounded_authed_pull(
     runtime: &str,
     image_ref: &str,
     auth: Option<&PerPullAuth>,
 ) -> Result<PullOutcome, String> {
+    bounded_authed_pull_reporting(runtime, image_ref, auth, &|_| {}).await
+}
+
+/// [`bounded_authed_pull`] that also tells `on_progress` where the pull is:
+/// a [`PullProgress`](super::image_pull_progress::PullProgress) each time a
+/// layer line of the engine's output changes the picture (layers done of
+/// layers listed for docker, layers started / done for podman, the latest
+/// layer line). Both pipes are read — docker prints its layer lines on
+/// stdout, podman on stderr. Bounding, kill-on-timeout, auth and the
+/// returned outcome are exactly those of [`bounded_authed_pull`].
+pub async fn bounded_authed_pull_reporting(
+    runtime: &str,
+    image_ref: &str,
+    auth: Option<&PerPullAuth>,
+    on_progress: &(dyn Fn(&super::image_pull_progress::PullProgress) + Send + Sync),
+) -> Result<PullOutcome, String> {
+    use crate::line_stream::drain_lines;
     use crate::process::CommandExt as _;
     use std::process::Stdio;
 
@@ -3445,32 +3496,54 @@ pub async fn bounded_authed_pull(
     // kill_on_drop is LOAD-BEARING for the timeout below (see fn docs).
     pull_cmd.kill_on_drop(true);
 
+    pull_cmd
+        .args(["pull", image_ref])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let tracker = std::sync::Mutex::new(super::image_pull_progress::PullTracker::new());
+    let on_line = |line: &str| {
+        let report = match tracker.lock() {
+            Ok(mut tracker) => tracker.observe(line),
+            Err(_) => None,
+        };
+        if let Some(report) = report {
+            on_progress(&report);
+        }
+    };
+    // The child is spawned and awaited INSIDE the bounded future: on Elapsed
+    // the future is dropped, and `kill_on_drop` kills the pull.
+    let run = async {
+        let mut child = pull_cmd.spawn()?;
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let (_, stderr) = tokio::join!(
+            drain_lines(stdout, &on_line, 0),
+            drain_lines(stderr, &on_line, usize::MAX),
+        );
+        let status = child.wait().await?;
+        Ok::<_, std::io::Error>((status, stderr))
+    };
+
     let pull_timeout = module_pull_timeout();
-    let output = tokio::time::timeout(
-        pull_timeout,
-        pull_cmd
-            .args(["pull", image_ref])
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output(),
-    )
-    .await
-    .map_err(|_| {
-        format!(
-            "{} pull of {} timed out after {}s — the registry stalled \
+    let (status, stderr) = tokio::time::timeout(pull_timeout, run)
+        .await
+        .map_err(|_| {
+            format!(
+                "{} pull of {} timed out after {}s — the registry stalled \
              (slow or unreachable). Retry, or set VCT_MODULE_PULL_TIMEOUT_SECS \
              to allow a longer pull for unusually large images.",
-            runtime,
-            image_ref,
-            pull_timeout.as_secs(),
-        )
-    })?
-    .map_err(|e| format!("spawn {} pull: {}", runtime, e))?;
+                runtime,
+                image_ref,
+                pull_timeout.as_secs(),
+            )
+        })?
+        .map_err(|e| format!("spawn {} pull: {}", runtime, e))?;
 
     Ok(PullOutcome {
-        success: output.status.success(),
-        exit_code: output.status.code(),
-        stderr: output.stderr,
+        success: status.success(),
+        exit_code: status.code(),
+        stderr,
     })
 }
 
@@ -3597,6 +3670,20 @@ pub async fn pre_pull_with_auth_for_start(
     runtime: &str,
     image_ref: &str,
 ) -> Result<(), String> {
+    pre_pull_with_auth_for_start_reporting(manifest, runtime, image_ref, &|_| {}).await
+}
+
+/// [`pre_pull_with_auth_for_start`] that tells `on_progress` where the pull
+/// is (nothing is reported when the image is already in the local store —
+/// there is no pull). The launcher's start uses it to show the layers on
+/// the module tile; the hub's start paths have no GUI channel and call the
+/// plain form.
+pub async fn pre_pull_with_auth_for_start_reporting(
+    manifest: &crate::manifest::ModuleManifest,
+    runtime: &str,
+    image_ref: &str,
+    on_progress: &(dyn Fn(&super::image_pull_progress::PullProgress) + Send + Sync),
+) -> Result<(), String> {
     use crate::process::CommandExt as _;
     use std::process::Stdio;
     use tokio::process::Command;
@@ -3662,7 +3749,8 @@ pub async fn pre_pull_with_auth_for_start(
     // install path got in v0.2.66. Pre-v0.2.67 this was a bare `.status()`
     // with no timeout and no kill_on_drop — a "mirror don't fork"
     // violation that orphaned the pull on a stalled registry.
-    let outcome = bounded_authed_pull(runtime, image_ref, guard_opt.as_ref()).await?;
+    let outcome =
+        bounded_authed_pull_reporting(runtime, image_ref, guard_opt.as_ref(), on_progress).await?;
     if !outcome.success {
         // Include the captured stderr tail so the soft-fail log line the
         // caller emits is actionable (e.g. "Error: unauthorized"). The
@@ -6484,11 +6572,52 @@ mod tests {
     #[test]
     fn v0252_d2_parse_podman_ps_json_rejects_malformed() {
         let err = parse_podman_ps_json("not json").expect_err("must fail on malformed");
-        assert!(err.contains("parse podman ps json"));
+        assert!(err.contains("parse ps json"));
 
-        let err = parse_podman_ps_json(r#"{"top": "object not array"}"#)
-            .expect_err("must fail on non-array top-level");
-        assert!(err.contains("not an array"));
+        // A docker line that is not JSON fails the whole pass (skip, never
+        // a partial read that could miss a claimed container).
+        let err = parse_podman_ps_json("{\"Names\":\"a\"}\nnot json")
+            .expect_err("must fail on a malformed line");
+        assert!(err.contains("parse ps json line"));
+
+        let err = parse_podman_ps_json(r#"[1, 2]"#).expect_err("rows must be objects");
+        assert!(err.contains("not an object"));
+    }
+
+    /// Docker prints one JSON object per line, `Names` and `Command` as
+    /// strings and `Labels` as `k=v,...`. Before this was read, every
+    /// reaper pass on a Docker host failed with "trailing characters".
+    #[test]
+    fn parse_ps_json_reads_docker_json_lines() {
+        let out = concat!(
+            r#"{"Command":"\"python -m rl_server --port 11450\"","Image":"localhost/vco-rl-reranker:0.3.2-cuda","Labels":"io.vibecoded.vct.launcher=607c758d3ee0229f,org.opencontainers.image.licenses=AGPL-3.0-or-later","Names":"vct-rl-reranker","State":"running"}"#,
+            "\n",
+            r#"{"Command":"\"podman run {module_image}\"","Image":"ghcr.io/hotak92/vct-rl-reranker:0.1.0","Labels":"","Names":"vct-rl-reranker-old,alias-two","State":"exited"}"#,
+            "\n",
+        );
+        let parsed = parse_podman_ps_json(out).expect("docker JSON lines parse");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "vct-rl-reranker");
+        assert_eq!(parsed[0].image, "localhost/vco-rl-reranker:0.3.2-cuda");
+        assert_eq!(parsed[0].cmd, "python -m rl_server --port 11450");
+        assert_eq!(
+            parsed[0].labels.get("io.vibecoded.vct.launcher").map(String::as_str),
+            Some("607c758d3ee0229f")
+        );
+        // First of several names; the quoted command still shows the
+        // broken-manifest marker.
+        assert_eq!(parsed[1].name, "vct-rl-reranker-old");
+        assert!(parsed[1].cmd.contains("{module_image}"));
+    }
+
+    /// A single docker container is one line holding one object: a valid
+    /// listing, not a "top-level not an array" error.
+    #[test]
+    fn parse_ps_json_reads_a_single_docker_line() {
+        let parsed = parse_podman_ps_json(r#"{"Names":"only","Image":"img:1"}"#).expect("parse");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "only");
+        assert_eq!(parsed[0].image, "img:1");
     }
 
     /// V52-E + V52-D.2 integration: the bare `vct-rl-reranker`
@@ -6882,6 +7011,85 @@ mod tests {
         );
     }
 
+    /// The reporting pull reads BOTH pipes: a fake engine prints docker's
+    /// layer lines on stdout and an error-looking line on stderr. The
+    /// reports follow the layer lines; stderr is still returned whole.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bounded_authed_pull_reporting_reports_layers_and_keeps_stderr() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shim = dir.path().join("fake-engine");
+        {
+            let mut f = std::fs::File::create(&shim).expect("create shim");
+            writeln!(
+                f,
+                "#!/bin/sh\n\
+                 echo '1.27-alpine: Pulling from library/nginx'\n\
+                 echo '39c2ddfd6010: Pulling fs layer'\n\
+                 echo 'd7e507024086: Pulling fs layer'\n\
+                 echo 'd7e507024086: Pull complete'\n\
+                 echo 'a note on stderr' >&2\n\
+                 echo '39c2ddfd6010: Pull complete'\n\
+                 exit 0"
+            )
+            .expect("write shim");
+            let mut perms = f.metadata().expect("meta").permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&shim, perms).expect("chmod shim");
+        }
+
+        let reports = std::sync::Mutex::new(Vec::new());
+        let outcome = bounded_authed_pull_reporting(
+            shim.to_str().unwrap(),
+            "ghcr.io/test/x:0.0.1",
+            None,
+            &|p| reports.lock().unwrap().push(p.clone()),
+        )
+        .await
+        .expect("the fake pull completes");
+        assert!(outcome.success);
+        assert_eq!(
+            String::from_utf8_lossy(&outcome.stderr).trim(),
+            "a note on stderr"
+        );
+        let reports = reports.lock().unwrap();
+        let last = reports.last().expect("layer lines were reported");
+        assert_eq!(last.line1, "Pulling image - 2/2 layers");
+        assert_eq!(last.line2.as_deref(), Some("39c2ddfd6010: Pull complete"));
+        assert_eq!((last.done, last.total), (Some(2), Some(2)));
+    }
+
+    /// LIVE check against the real engine, opt-in: it pulls an image into
+    /// the local store. Run with
+    /// `VCT_LIVE_PULL_IMAGE=<image> [VCT_LIVE_PULL_RUNTIME=podman] cargo test
+    /// -p vct-launcher-core --lib live_pull_reports_layers -- --ignored
+    /// --nocapture` on an image that is NOT in the store yet.
+    #[tokio::test]
+    #[ignore = "pulls a real image; set VCT_LIVE_PULL_IMAGE"]
+    async fn live_pull_reports_layers() {
+        let image = std::env::var("VCT_LIVE_PULL_IMAGE").expect("set VCT_LIVE_PULL_IMAGE");
+        let runtime = std::env::var("VCT_LIVE_PULL_RUNTIME").unwrap_or_else(|_| "docker".into());
+        let reports = std::sync::Mutex::new(Vec::new());
+        let outcome = bounded_authed_pull_reporting(&runtime, &image, None, &|p| {
+            println!("{} | {:?} | {:?}/{:?}", p.line1, p.line2, p.done, p.total);
+            reports.lock().unwrap().push(p.clone());
+        })
+        .await
+        .expect("the pull ran");
+        assert!(
+            outcome.success,
+            "pull failed: {}",
+            String::from_utf8_lossy(&outcome.stderr)
+        );
+        assert!(
+            !reports.lock().unwrap().is_empty(),
+            "a pull of an image not in the store reports its layers"
+        );
+    }
+
     // ─── WP-Q item 3 (G6): parse_published_host_port ───────────────────────
 
     #[test]
@@ -6969,6 +7177,60 @@ mod tests {
             .cloned()
             .collect();
         (report, rms)
+    }
+
+    /// Docker host: the same decision on `docker ps --format json` output
+    /// (one object per line, string Names/Labels). KEEP the claimed
+    /// container whose image matches, even though it carries this
+    /// install's label; ACT on the labelled orphan only.
+    #[tokio::test]
+    async fn reaper_on_docker_keeps_the_healthy_container_and_removes_the_orphan() {
+        use crate::services::container_ownership::fake::{ok, FakeRunner};
+        let label = crate::services::container_ownership::LAUNCHER_LABEL;
+        let out = format!(
+            "{}\n{}\n",
+            serde_json::json!({
+                "Names": "vct-rl-reranker",
+                "Image": "localhost/vco-rl-reranker:0.3.2-cuda",
+                "Command": "\"python -m rl_server\"",
+                "Labels": format!("{label}=ours0123456789ab,other=x"),
+            }),
+            serde_json::json!({
+                "Names": "vct-rl-reranker-gone",
+                "Image": "ghcr.io/hotak92/vct-rl-reranker:0.1.0",
+                "Command": "\"python -m rl_server\"",
+                "Labels": format!("{label}=ours0123456789ab"),
+            }),
+        );
+        let r = FakeRunner::new("docker");
+        r.on("ps", ok(&out));
+        r.on("rm", ok(""));
+        let claimed = claimed_set(&["vct-rl-reranker"]);
+        let ids: std::collections::HashSet<String> =
+            ["vct-rl-reranker".to_string()].into_iter().collect();
+        let report = reap_with(
+            &r,
+            &claimed,
+            |n: &str| {
+                (n == "vct-rl-reranker").then(|| "localhost/vco-rl-reranker:0.3.2-cuda".to_string())
+            },
+            move |n: &str| module_name_matches(&ids, n),
+            Some("ours0123456789ab"),
+        )
+        .await;
+        let rms: Vec<Vec<String>> = r
+            .calls
+            .borrow()
+            .iter()
+            .filter(|c| c[0] == "rm")
+            .cloned()
+            .collect();
+        assert_eq!(report.errors, 0, "the docker listing must parse");
+        assert_eq!(report.reaped, 1);
+        assert_eq!(
+            rms,
+            vec![vec!["rm".to_string(), "-f".into(), "vct-rl-reranker-gone".into()]]
+        );
     }
 
     /// ACT: an orphan this install labelled is removed.

@@ -5,11 +5,23 @@
   // one. NDA-bound consultant work needs a who-changed-what record;
   // this is it.
 
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { invoke, isTauriRuntime } from '$lib/tauri';
   import LoadError from '$lib/components/LoadError.svelte';
   import { selectedProject, projects } from '$lib/stores/projects';
   import Dropdown from '$lib/components/Dropdown.svelte';
+  import NoProjectBanner from '$lib/components/NoProjectBanner.svelte';
+  import ScopeSwitch from '$lib/layout/ScopeSwitch.svelte';
+  import ScopeTitle from '$lib/layout/ScopeTitle.svelte';
+  import { chooseScope, resolveScope, scopeSubject, type Scope, type ScopeChoice } from '$lib/scope';
+  import {
+    AUDIT_MAX_ROWS,
+    AUDIT_ALL_FILTERS,
+    SENTINEL_GLOBAL,
+    SENTINEL_SHARED,
+    auditProjectFilter,
+    type AuditAllFilter,
+  } from '$lib/audit-scope';
   import {
     classifyOperation,
     countByFamily,
@@ -35,7 +47,6 @@
   let events = $state<AuditEvent[]>([]);
   let loading = $state(false);
   let error = $state<string | null>(null);
-  let filterProject = $state<'all' | string>('all');
   let filterText = $state('');
   let filterActor = $state('');
 
@@ -64,28 +75,53 @@
   const inTauri = isTauriRuntime();
   const allProjects = $derived($projects.projects);
 
+  // "This project | All projects" follows the top bar (rule in `$lib/scope`).
+  // The entries that belong to no project (shared, global) have their own
+  // filter, shown under "All projects".
+  let scopeChoice = $state<ScopeChoice | null>(null);
+  let allFilter = $state<AuditAllFilter>('all');
+  $effect.pre(() => {
+    if (scopeChoice && scopeChoice.projectId !== $selectedProject?.id) scopeChoice = null;
+  });
+  const scope = $derived(resolveScope(scopeChoice, $selectedProject?.id));
+  const filterProject = $derived(auditProjectFilter(scope, $selectedProject?.id, allFilter));
+
+  function changeScope(next: Scope) {
+    allFilter = 'all';
+    scopeChoice = chooseScope(next, $selectedProject?.id);
+  }
+
+  // Only the newest request may fill the list: a slow answer for the previous
+  // project must not land under the new project's title.
+  let loadSeq = 0;
+
   async function load() {
+    const seq = ++loadSeq;
     loading = true;
     error = null;
     try {
-      const project_id = filterProject === 'all' ? undefined : filterProject;
       const [from, to] = rangeBounds(filterRange);
       const actor = filterActor.trim() || undefined;
       const search = filterText.trim() || undefined;
-      // Browser preview: the note above says it needs the app.
+      // `invoke`, not the soft read: a failed read must not look like an
+      // empty log. In a browser preview there is nothing to read.
       if (!inTauri) return;
-      events = await invoke<AuditEvent[]>('list_audit_events', {
-        projectId: project_id,
+      const result = await invoke<AuditEvent[]>('list_audit_events', {
+        projectId: filterProject,
         actor,
         sinceMs: from ?? undefined,
         untilMs: to ?? undefined,
         search,
-        limit: 5000,
+        limit: AUDIT_MAX_ROWS,
       });
+      if (seq === loadSeq) events = result ?? [];
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      if (seq === loadSeq) {
+        events = [];
+        error = `The audit log could not be read: ${e instanceof Error ? e.message : String(e)}`;
+      }
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
@@ -107,20 +143,20 @@
     }, 250);
   }
 
-  onMount(() => {
-    if ($selectedProject) filterProject = $selectedProject.id;
-    load();
+  // First load, and again whenever the switch, the top bar or the shared /
+  // global filter changes whose entries are shown. The old rows go first:
+  // they belong to somebody else.
+  $effect(() => {
+    void filterProject;
+    untrack(() => {
+      events = [];
+      scheduleReload(true);
+    });
   });
 
   function fmtTime(ms: number): string {
     return new Date(ms).toLocaleString();
   }
-
-  // Sentinels used by the secrets layer (and any future scope-level
-  // operation) when an audit row isn't tied to a single project. See
-  // `commands/secrets_cmd.rs` SENTINEL_GLOBAL / SENTINEL_SHARED.
-  const SENTINEL_GLOBAL = '_global_';
-  const SENTINEL_SHARED = '_user_shared_';
 
   /** Plain text for CSV export only. */
   function projectName(id: string | null): string {
@@ -183,8 +219,10 @@
   // but those are now first-class filter inputs, so the loss is
   // intentional.
   const kindCounts = $derived(countByFamily(events));
-  // The chosen kind is dropped once the results no longer hold it.
+  // The chosen kind is dropped once the results no longer hold it (not while
+  // they are still being read: the list is empty then).
   $effect(() => {
+    if (loading) return;
     const kept = keptFamily(filterKind, kindCounts);
     if (kept !== filterKind) filterKind = kept;
   });
@@ -261,11 +299,34 @@
 
 <div class="page">
   <header class="page-header">
-    <h1>Audit log</h1>
+    <ScopeTitle page="Audit log" subject={scopeSubject(scope, $selectedProject?.name)} />
     <p class="lede">
       Read-only history of every state-changing action. Stored locally in <code>~/.vct/launcher.db</code>.
     </p>
   </header>
+
+  <div class="scope-row">
+    <ScopeSwitch
+      project={$selectedProject}
+      total={allProjects.length}
+      value={scope}
+      onchange={changeScope}
+    />
+  </div>
+
+  {#if inTauri && !$selectedProject}
+    <NoProjectBanner section="only its changes" />
+  {/if}
+
+  <p class="scope-note">
+    {#if scope === 'project'}
+      Only changes made in {$selectedProject?.name}.
+    {:else if allFilter === 'all'}
+      Changes in every project, plus the ones that belong to no single project.
+    {:else}
+      Only {allFilter === SENTINEL_SHARED ? 'shared' : 'global'} changes, which belong to no single project.
+    {/if}
+  </p>
 
   <details class="intro">
     <summary><span aria-hidden="true">ℹ</span> <b>What is this page for?</b> <span class="intro-short">A read-only record of what changed, when, and by whom.</span></summary>
@@ -283,7 +344,7 @@
         <li>You need a SOC2-style audit deliverable (NDA-bound consultant work, compliance)</li>
       </ul>
       <p>
-        Tip: filter by project, by actor, by date range, or search inside the operation/detail; the
+        Tip: switch between this project and all projects, filter by actor, by date range, or search inside the operation/detail; the
         chips narrow the list to one kind of action. Hit Export CSV to send to a client. Full schema
         and operation list:
         <a href="https://github.com/VibeCoded-Tools/orchestrator/blob/main/launcher/docs/AUDIT.md" target="_blank" rel="noopener">docs/AUDIT.md</a>.
@@ -292,21 +353,19 @@
   </details>
 
   <div class="controls">
-    <label>
-      <span>Project:</span>
-      <div class="dd-shell">
-        <Dropdown
-          options={[
-            { value: 'all', label: 'All projects' },
-            { value: SENTINEL_SHARED, label: 'shared (cross-project)' },
-            { value: SENTINEL_GLOBAL, label: 'global' },
-            ...allProjects.map((p) => ({ value: p.id, label: p.name })),
-          ]}
-          value={filterProject}
-          onChange={(v: string) => { filterProject = v; scheduleReload(true); }}
-        />
+    {#if scope === 'all'}
+      <div class="show-filter">
+        <span>Show:</span>
+        <div class="dd-shell">
+          <Dropdown
+            options={AUDIT_ALL_FILTERS}
+            value={allFilter}
+            ariaLabel="Which changes to show"
+            onChange={(v: string) => { allFilter = v as AuditAllFilter; }}
+          />
+        </div>
       </div>
-    </label>
+    {/if}
     <div class="range-pills" role="group" aria-label="Time range">
       <span class="range-label">When:</span>
       {#each [['24h', '24h'], ['7d', '7d'], ['30d', '30d'], ['all', 'All'], ['custom', 'Custom']] as [val, label]}
@@ -391,6 +450,11 @@
 
   {#if error}
     <LoadError what="the audit log" message={error} busy={loading} onRetry={() => void load()} />
+  {:else if events.length >= AUDIT_MAX_ROWS}
+    <p class="scope-note" role="status">
+      Only the newest {AUDIT_MAX_ROWS.toLocaleString()} changes are listed, counted and exported. Choose a shorter time
+      range to see older ones.
+    </p>
   {/if}
 
   {#if view === 'timeline'}
@@ -471,14 +535,18 @@
     margin-bottom: 18px;
   }
 
-  h1 {
-    font-size: 22px;
-    font-weight: 800;
-    color: var(--color-text);
-    letter-spacing: -0.5px;
-    margin-bottom: 4px;
+  .scope-row {
+    display: flex;
+    margin-bottom: 10px;
+  }
+  .scope-note {
+    margin: 0 0 14px;
+    font-size: 13px;
+    color: var(--color-mid);
+    overflow-wrap: anywhere;
   }
   .lede {
+    margin-top: 4px;
     font-size: 13px;
     color: var(--color-mid);
   }
@@ -644,7 +712,8 @@
     border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 12px;
   }
-  .controls label {
+  .controls label,
+  .show-filter {
     display: flex;
     align-items: center;
     gap: 6px;

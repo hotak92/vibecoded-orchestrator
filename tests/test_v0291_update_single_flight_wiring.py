@@ -199,6 +199,10 @@ def discover_commands(lines: list[str]) -> dict[str, str]:
 #: prose. Anything that must be visible to the scan has to be code.
 CLONE_WRITING_CALLS = (
     "run_install_py_update(",
+    # The streaming install.py runner the update path and the first install
+    # share: `install_orchestrator` used to spawn through `install_py_command(`
+    # directly and is recognised by this call now.
+    "run_install_py(",
     "install_py_command(",
     "stop_hub_and_rename_binaries_aside(",
     # v0.2.100 WP-03b: THE update pipeline and its two entry points. Every

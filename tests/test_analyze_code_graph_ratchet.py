@@ -135,7 +135,11 @@ _ANALYZER = REPO_ROOT / "templates" / "scripts" / "analyze_code_graph.py"
 # 7002 -> 6995, re-pinned DOWNWARD.
 # v0.2.113: the per-language ignore tables went (one set, in
 # `vco_lib.codegraph_row_classify`) - 6995 -> 6870, re-pinned DOWNWARD.
-_ANALYZER_LINES_MAX = 6870
+# Live progress (launcher audit #1/#2): the `--json-progress` stdout emitter
+# moved to `vco_lib.codegraph_walk_progress` with the new walk-progress file
+# emitter and the stage line (one call each here) - merged on top of
+# v0.2.113: 6870 -> 6842, re-pinned DOWNWARD.
+_ANALYZER_LINES_MAX = 6842
 
 
 def _measure() -> int:

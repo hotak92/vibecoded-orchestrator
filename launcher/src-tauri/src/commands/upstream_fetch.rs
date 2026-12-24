@@ -843,8 +843,11 @@ const FETCH_RETRY_DELAYS_MS: [u64; 4] = [1, 5, 30, 120];
 /// a stalled one is ended by git itself (`http.lowSpeedLimit`/`lowSpeedTime`,
 /// see [`fetch_args`]). Callers never queue behind a long fetch: their wait
 /// is bounded by [`fetch_wait_bound`].
-/// Under `cfg(test)` it is milliseconds, sized so a fake `git` script has
-/// time to start before the timeout fires.
+/// Under `cfg(test)` it is 2 s: long enough for a fake `git` script, or a
+/// real local `git fetch` in the `real_git` tests, to finish on a slow
+/// machine (0.47-0.71 s measured on a Windows laptop, where the former
+/// 400 ms ceiling failed six tests), short enough that the hung-attempt
+/// tests stay a few seconds long.
 #[cfg(not(test))]
 const FETCH_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -854,7 +857,7 @@ const FETCH_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(600);
 const FETCH_LOW_SPEED_LIMIT_BPS: u32 = 1000;
 const FETCH_LOW_SPEED_TIME_SECS: u32 = 60;
 #[cfg(test)]
-const FETCH_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(400);
+const FETCH_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(2_000);
 
 /// Fetch the canonical upstream (NOT `origin`) on the Persistent ladder.
 /// Caller MUST have run `ensure_upstream_remote` first.

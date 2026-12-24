@@ -173,6 +173,7 @@ from vco_lib import install_services_guard as _svc_guard  # noqa: E402
 from vco_lib import install_prompts as _install_prompts  # noqa: E402
 from vco_lib.local_model_server import api_key as _lm_api_key, native as _native_runtime  # noqa: E402
 from vco_lib import progress_event as _progress_event  # noqa: E402
+from vco_lib import subprocess_progress as _subprocess_progress  # noqa: E402
 from vco_lib import openai_key as _openai_key  # noqa: E402
 from vco_lib import embedding_pull_plan as _embedding_pull_plan, local_models_ops as _local_models_ops  # noqa: E402
 from vco_lib.deferral_report import (  # noqa: E402
@@ -10589,15 +10590,13 @@ def _run_logged_subprocess(
         dots_thread = threading.Thread(target=_dot_cycle, daemon=True)
         dots_thread.start()
 
+    # stdout is read LIVE (vco_lib.subprocess_progress): under the launcher each
+    # shown line is line 2 of its overlay and activity for its stall notice.
     try:
-        stdout_text, stderr_text = proc.communicate(timeout=timeout)
+        stdout_text, stderr_text = _subprocess_progress.communicate_live(proc, phase_label, timeout)
     except subprocess.TimeoutExpired:
         dots_stop = True
-        try:
-            proc.kill()
-            proc.communicate(timeout=5)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
+        _subprocess_progress.kill_and_reap(proc)
         if dots_thread is not None:
             dots_thread.join(timeout=2)
         _log_install_event(

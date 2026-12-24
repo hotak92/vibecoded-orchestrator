@@ -6,7 +6,7 @@
 // the destructive GLOBAL toggle switch — the switch's OFF deregisters the
 // entry from ~/.claude.json (a one-way loss: ON is refused because the
 // registration builder retired the wrappers). The non-destructive channel
-// for these rows is the per-project Permissions toggle
+// for these rows is the per-project MCP servers toggle
 // (`disabledMcpServers`).
 //
 // McpDashboard.svelte cannot be SSR-rendered here (it imports `$lib` and
@@ -84,7 +84,7 @@ describe('McpDashboard global switch for configurable:false rows (SF-1)', () => 
     ).toBe(true);
   });
 
-  it('configurable:false (legacy wrapper) rows: switch is inert — disabled, no onchange — and the note names the per-project Permissions channel', () => {
+  it('configurable:false (legacy wrapper) rows: switch is inert — disabled, no onchange — and the note names the per-project MCP servers channel', () => {
     const inputs = branchInputs(elseFragment);
     expect(inputs.length).toBeGreaterThan(0);
     for (const input of inputs) {
@@ -99,6 +99,6 @@ describe('McpDashboard global switch for configurable:false rows (SF-1)', () => 
       .map((n) => n.data as string)
       .join(' ');
     expect(text).toMatch(/Per-project toggle only/);
-    expect(text).toMatch(/Permissions/);
+    expect(text).toMatch(/MCP servers tab/);
   });
 });

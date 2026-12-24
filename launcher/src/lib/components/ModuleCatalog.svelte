@@ -7,6 +7,9 @@
   //   "Installed" / "Enabled toggle" / "Uninstall".
   // - Tier-required modules with `is_licensed=false` show "Activate license".
   // - Filter pills: All / Free / Paid / Installed. Search by name+description.
+  // - "This project | All projects" (`$lib/scope`): the tiles below are the
+  //   selected project's; "All projects" lists where each module is on
+  //   (`ModuleAllProjects.svelte`) and installs or changes nothing.
   // - Install flow: clicking Install runs `install_module_for_project`. The
   //   Rust backend emits a single `module://install-complete` event; we
   //   currently render a busy spinner while waiting.
@@ -16,7 +19,7 @@
   import { pollWhileActive } from '$lib/window-activity';
   import { invoke } from '@tauri-apps/api/core';
   import { goto } from '$app/navigation';
-  import { modules, installedIds } from '$lib/stores/modules';
+  import { modules, installedIds, loadProjectModuleReads } from '$lib/stores/modules';
   import { selectedProject, projects } from '$lib/stores/projects';
   import { license } from '$lib/stores/license';
   import { toast } from '$lib/stores/toast';
@@ -31,6 +34,15 @@
   import { startModuleInstall, type InstallOutcome, type RuntimeAvailability } from '$lib/module-install-flow';
   import { storeInstallDeps } from '$lib/module-install-deps';
   import DeprecationBanner from '$lib/components/DeprecationBanner.svelte';
+  import ModuleAllProjects from '$lib/components/ModuleAllProjects.svelte';
+  import NoProjectBanner from '$lib/components/NoProjectBanner.svelte';
+  import ScopeSwitch from '$lib/layout/ScopeSwitch.svelte';
+  import ScopeTitle from '$lib/layout/ScopeTitle.svelte';
+  import { chooseScope, resolveScope, scopeSubject, type ScopeChoice } from '$lib/scope';
+  // The launcher's two-line progress display (step / live detail / bar).
+  import ProgressLines from '$lib/components/ProgressLines.svelte';
+  // The activity registry: a catalog fetch that has to retry reports there.
+  import { activity } from '$lib/stores/activity';
   // v0.2.33 (Agent E, 2026-05-25):
   //   - L9 banner+modal for aggregated manifest-parse errors.
   //   - L0 freshness indicator (stale / unavailable).
@@ -45,6 +57,8 @@
   // with only an Uninstall CTA — no retry path short of a full
   // Uninstall-then-Install loop).
   import {
+    catalogRetryLines,
+    installProgressLines,
     resolveTileDisplay,
     truncateLastError,
     statusBadgeLabel,
@@ -70,6 +84,9 @@
   import {
     resolvePerProjectBadge,
     perProjectBadgeClass,
+    installedOnComputer,
+    moduleIdsNeedingEnableState,
+    type ProjectModuleReads,
   } from '$lib/module-per-project-display';
   // v0.2.91 decision #23 (F-3): the per-project enable control must drive
   // the mechanism that matches the module's install SCOPE. For a
@@ -92,9 +109,10 @@
     type ModuleEnableState,
     type ModuleTriChoice,
   } from '$lib/module-enable';
-  import { listen as tauriListen } from '$lib/tauri';
+  import { listen as tauriListen, tauriAvailable } from '$lib/tauri';
   // v0.2.106: what turning the RL reranker on does (opt-in, owner 2026-11-12).
-  import { rlOptInExplainer } from '$lib/rl-scoring-default';
+  import { RL_RERANKER_MODULE_ID, rlOptInExplainer } from '$lib/rl-scoring-default';
+  import RlRerankerStatusPanel from './RlRerankerStatusPanel.svelte';
   // v0.2.97 (lane V): the hub polls each module's `runtime.health_check`;
   // the tile shows the result as a pill (unknown is never shown as down).
   import {
@@ -137,12 +155,58 @@
   const project = $derived($selectedProject);
   const projectsState = $derived($projects);
   const mState = $derived($modules);
-  const installed = $derived($installedIds);
+  // The store holds the rows of the project it read last. Until those are the
+  // selected project's they say nothing about it: showing them would put
+  // another project's modules, and its Uninstall, under this title.
+  const installedKnown = $derived(
+    !project || !tauriAvailable() || mState.installedProjectId === project.id,
+  );
+  const NONE_INSTALLED: ReadonlySet<string> = new Set();
+  const installed = $derived<ReadonlySet<string>>(installedKnown ? $installedIds : NONE_INSTALLED);
+
+  // ─── "This project | All projects" ────────────────────────────────────
+  let scopeChoice = $state<ScopeChoice | null>(null);
+  $effect.pre(() => {
+    if (scopeChoice && scopeChoice.projectId !== project?.id) scopeChoice = null;
+  });
+  const scope = $derived(resolveScope(scopeChoice, project?.id));
+  const allProjects = $derived(projectsState.projects);
+  const catalogEntries = $derived(mState.catalog);
+
+  // What each project has, read only while "All projects" is on screen.
+  // Null = not read yet.
+  let projectReads = $state<Record<string, ProjectModuleReads> | null>(null);
+  let readsSeq = 0;
+  async function loadProjectReads() {
+    const seq = ++readsSeq;
+    if (scope !== 'all') {
+      // Things change in the project view: read again on the way back.
+      projectReads = null;
+      return;
+    }
+    const reads = await loadProjectModuleReads(
+      invoke,
+      allProjects.map((p) => p.id),
+      moduleIdsNeedingEnableState(catalogEntries),
+    );
+    if (seq === readsSeq) projectReads = reads;
+  }
+  $effect(() => {
+    // `installed` changes when an install started here finishes.
+    void installed;
+    void loadProjectReads();
+  });
+
+  /** "Open <name>": the project in the top bar, and this page on it (also
+   *  when it is the one already selected). */
+  function openProject(id: string) {
+    scopeChoice = null;
+    projects.select(id);
+  }
 
   // Long descriptions are clamped to a few lines so one verbose module does
   // not stretch its whole row; "Show more" opens that module alone in a
   // centred dialog with the full text, leaving the grid untouched.
-  const DESC_CLAMP_CHARS = 180;
   let descModule = $state<ModuleCatalogEntry | null>(null);
   const tier = $derived($license.cache?.orchestrator_tier ?? 'free');
 
@@ -156,6 +220,9 @@
   let enableStates = $state<Record<string, ModuleEnableState>>({});
   let enableBusy = $state<string | null>(null);
   let unlistenEnable: (() => void) | undefined;
+  /** The project `enableStates` belongs to, and the newest read of it. */
+  let enableStatesFor: string | null = null;
+  let enableSeq = 0;
 
   /**
    * The global-scope modules whose control needs cascade state.
@@ -188,17 +255,20 @@
    * `RlRerankerStatusPanel`'s independent reads).
    */
   async function loadEnableStates() {
-    if (!project) {
+    const seq = ++enableSeq;
+    const id = project?.id ?? null;
+    if (enableStatesFor !== id) {
+      enableStatesFor = id;
       enableStates = {};
-      return;
     }
+    if (!id) return;
     const ids = globalScopeInstalledIds();
     const next: Record<string, ModuleEnableState> = {};
     await Promise.all(
       ids.map(async (moduleId) => {
         try {
           next[moduleId] = await invoke<ModuleEnableState>('module_enable_state', {
-            projectId: project.id,
+            projectId: id,
             moduleId,
           });
         } catch (e) {
@@ -206,7 +276,7 @@
         }
       }),
     );
-    enableStates = next;
+    if (seq === enableSeq) enableStates = next;
   }
 
   /**
@@ -216,17 +286,18 @@
    */
   async function chooseEnable(moduleId: string, choice: ModuleTriChoice) {
     if (!project) return;
+    const id = project.id;
     enableBusy = moduleId;
     try {
       const state = await invoke<ModuleEnableState>(
         'module_set_enabled_for_project_v2',
         {
-          projectId: project.id,
+          projectId: id,
           moduleId,
           value: moduleTriChoiceToValue(choice),
         },
       );
-      enableStates = { ...enableStates, [moduleId]: state };
+      if (enableStatesFor === id) enableStates = { ...enableStates, [moduleId]: state };
     } catch (e) {
       toast.error(
         `Failed to change enable state: ${e instanceof Error ? e.message : String(e)}`,
@@ -252,6 +323,7 @@
       'module:enabled-for-project-changed',
       () => {
         void loadEnableStates();
+        void loadProjectReads();
       },
     ).then((un) => {
       unlistenEnable = un;
@@ -267,6 +339,14 @@
     if (project) {
       modules.loadInstalled(project.id);
     }
+  });
+
+  $effect(() => {
+    // An install or update started in another project ends by reading THAT
+    // project's rows: read the ones on screen again. Not after a failure,
+    // which offers "Try again" instead.
+    if (!project || installedKnown || mState.installedLoading || mState.installedLoadError) return;
+    void modules.loadInstalled(project.id);
   });
 
   $effect(() => {
@@ -451,9 +531,10 @@
   }
 
   function matchesFilter(m: ModuleCatalogEntry): boolean {
-    const isInstalled =
-      installed.has(m.id) || m.kind === 'bundled' || m.kind === 'installed' ||
-      m.kind === 'subcomponent';
+    const isInstalled = scope === 'all'
+      ? installedOnComputer(m)
+      : installed.has(m.id) || m.kind === 'bundled' || m.kind === 'installed' ||
+        m.kind === 'subcomponent';
     if (filter === 'installed') return isInstalled;
     if (filter === 'free') return !m.license_required;
     if (filter === 'paid') return m.license_required;
@@ -472,6 +553,14 @@
 
   const visible = $derived(
     mState.catalog.filter((m) => matchesVisibility(m) && matchesFilter(m) && matchesSearch(m))
+  );
+
+  // The number on the "Installed" pill: this project's install rows, or under
+  // "All projects" the entries that filter shows.
+  const installedCount = $derived(
+    scope === 'all'
+      ? mState.catalog.filter((m) => matchesVisibility(m) && installedOnComputer(m)).length
+      : installed.size,
   );
 
   // v0.2.31 Layer 1: surface a top-of-catalog banner for any INSTALLED
@@ -567,12 +656,13 @@
       return;
     }
     const toastKey = `module:${m.id}:update`;
+    const id = project.id;
     try {
-      await modules.update(project.id, m.id);
+      await modules.update(id, m.id);
       // Same caveat as the install flow: re-read catalog + installed and inspect
       // the recomputed kind — the resolved row can be misleadingly clean.
       await modules.loadCatalog();
-      await modules.loadInstalled(project.id);
+      await modules.loadInstalled(id);
       const errMsg = detectModuleErrorAfterAction(m.id, $modules.catalog, $modules.installed);
       if (errMsg) {
         toast.error(`${m.name}: ${errMsg}`, { key: toastKey });
@@ -626,17 +716,21 @@
       alert('Select a project from the menu bar first.');
       return;
     }
+    const id = project.id;
     startingModuleId = m.id;
     try {
       await invoke('start_module_container', {
-        projectId: project.id,
+        projectId: id,
         moduleId: m.id,
       });
-      await modules.loadInstalled(project.id);
+      await modules.loadInstalled(id);
     } catch (e) {
       alert(`Start failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       startingModuleId = null;
+      // The start reported on the install-progress event (image rebuild or
+      // pull, then the container); nothing else clears it for a start.
+      modules.clearInstallProgress(m.id);
     }
   }
 
@@ -662,14 +756,15 @@
         'anything it is doing right now (e.g. an in-flight training run) is dropped.',
     );
     if (!sure) return;
+    const id = project.id;
     restartingModuleId = m.id;
     try {
       await invoke('restart_module_container', {
-        projectId: project.id,
+        projectId: id,
         moduleId: m.id,
       });
       toast.success(`${m.name} container restarted`);
-      await modules.loadInstalled(project.id);
+      await modules.loadInstalled(id);
     } catch (e) {
       alert(`Restart failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -678,7 +773,7 @@
   }
 
   function getInstalledRow(m: ModuleCatalogEntry) {
-    return mState.installed.find((r) => r.module_id === m.id) ?? null;
+    return installedKnown ? (mState.installed.find((r) => r.module_id === m.id) ?? null) : null;
   }
 
   // v0.2.31 — module-deprecation surface (Layer 1, GUI).
@@ -772,7 +867,7 @@
   `enableState === undefined` means the read failed: render disabled and say
   so, rather than guessing a position (a guessed position is the lie).
 -->
-{#snippet enableCascadeControl(m: ModuleCatalogEntry, tileLicenseGated: boolean)}
+{#snippet enableCascadeControl(m: ModuleCatalogEntry, tileLicenseGated: boolean, inDialog = false)}
   {@const enableState = enableStates[m.id]}
   <!-- v0.2.100 W5R-02: while the module's effect is LOCKED (the RL scoring
        lock, served by the backend as `lock_reason`) no position is
@@ -802,6 +897,18 @@
           {MODULE_TRI_CHOICE_LABELS[choice]}
         </button>
       {/each}
+      {#if !inDialog && rlOptInExplainer(m.id)}
+        <!-- The long opt-in explanation used to sit in the card and made it
+             several times taller than its neighbours; it lives in the
+             Details dialog now, and its first words on hover. -->
+        <button
+          type="button"
+          class="mc-enable-info"
+          title={rlOptInExplainer(m.id)}
+          aria-label="How {m.name} works for this project"
+          onclick={() => (descModule = m)}
+        >?</button>
+      {/if}
     </div>
     <p class="mc-enable-line">
       {#if enableState === undefined}
@@ -816,7 +923,7 @@
         >
       {/if}
     </p>
-    {#if rlOptInExplainer(m.id)}
+    {#if inDialog && rlOptInExplainer(m.id)}
       <p class="mc-enable-line" data-testid="mc-enable-opt-in">{rlOptInExplainer(m.id)}</p>
     {/if}
   </div>
@@ -825,14 +932,14 @@
 <div class="catalog">
   <div class="catalog-header">
     <div>
-      <h1 class="catalog-title">Modules</h1>
+      <ScopeTitle page="Modules" subject={scopeSubject(scope, project?.name)} />
       <p class="catalog-subtitle">
-        {#if project}
+        {#if scope === 'project' && project}
           Installing into <span class="proj-name">{project.name}</span> ({project.host})
-        {:else if projectsState.projects.length === 0}
+        {:else if allProjects.length === 0}
           Create a project first to install modules
         {:else}
-          Select a project from the menu bar
+          Where each module is on. Open a project to install a module or turn it on or off.
         {/if}
       </p>
     </div>
@@ -843,6 +950,18 @@
       bind:value={search}
     />
   </div>
+
+  <div class="scope-row">
+    <ScopeSwitch
+      {project}
+      total={allProjects.length}
+      value={scope}
+      onchange={(next) => (scopeChoice = chooseScope(next, project?.id))}
+    />
+  </div>
+  {#if !project && allProjects.length > 0}
+    <NoProjectBanner section="only its modules, and to install new ones" />
+  {/if}
 
   <!-- v0.2.35 (a11y, Agent O): the filter pills are toggle buttons whose
        "active" state was previously color-only. Adding aria-pressed makes
@@ -860,7 +979,7 @@
       >
         {f.charAt(0).toUpperCase() + f.slice(1)}
         {#if f === 'installed'}
-          <span class="filter-count">{installed.size}</span>
+          <span class="filter-count">{installedCount}</span>
         {/if}
       </button>
     {/each}
@@ -916,23 +1035,25 @@
   {/each}
 
   {#if mState.loading && visible.length === 0}
-    <div class="catalog-empty">Loading catalog…</div>
-  {:else if !project}
-    <!-- v0.2.32 V2 (2026-05-23): when no project is selected the subtitle
-         above already says "Create a project first" or "Select a project
-         from the menu bar". Showing "No modules in catalog yet" in
-         parallel is misleading (the catalog has plenty — it's the install
-         target that's missing). Suppress the catalog body entirely until
-         the user picks a project. -->
+    <!-- A fetch that has to retry (up to 5 attempts, minutes of waiting)
+         says which attempt is next and when; before that, the plain text. -->
+    {@const retry = catalogRetryLines($activity.running)}
+    {#if retry}
+      <div class="catalog-empty" data-testid="catalog-retry">
+        <ProgressLines line1={retry.line1} line2={retry.line2} fallback="Loading catalog" align="center" />
+      </div>
+    {:else}
+      <div class="catalog-empty">Loading catalog…</div>
+    {/if}
+  {:else if allProjects.length === 0}
+    <!-- v0.2.32 V2 (2026-05-23): with no project at all the subtitle above
+         already says "Create a project first". Showing "No modules in
+         catalog yet" in parallel is misleading (the catalog has plenty —
+         it's the install target that's missing), so the body says what to
+         do. With projects but none selected, "All projects" is shown. -->
     <div class="catalog-empty">
       <p>Modules install into a specific project.</p>
-      <p class="hint">
-        {#if projectsState.projects.length === 0}
-          Create a project first using the menu bar above.
-        {:else}
-          Select a project from the menu bar above to browse and install modules.
-        {/if}
-      </p>
+      <p class="hint">Create a project first using the menu bar above.</p>
     </div>
   {:else if visible.length === 0}
     <div class="catalog-empty">
@@ -946,6 +1067,22 @@
         <p>No modules match the current filter.</p>
       {/if}
     </div>
+  {:else if scope === 'project' && project && !installedKnown}
+    <div class="catalog-empty" data-testid="installed-unknown" role="status">
+      {#if mState.installedLoadError}
+        Could not read which modules {project.name} has: {mState.installedLoadError}
+        <button type="button" class="refresh-btn" onclick={() => modules.loadInstalled(project.id)}>Try again</button>
+      {:else}
+        Reading the modules of {project.name}…
+      {/if}
+    </div>
+  {:else if scope === 'all'}
+    <ModuleAllProjects
+      modules={visible}
+      projects={allProjects}
+      reads={projectReads}
+      onopen={openProject}
+    />
   {:else}
     <div class="card-grid">
       {#each visible as m (m.id)}
@@ -1058,21 +1195,11 @@
             </div>
           </div>
           <p class="card-desc clamped">{m.description || 'No description provided.'}</p>
-          {#if (m.description ?? '').length > DESC_CLAMP_CHARS}
-            <button type="button" class="desc-toggle" onclick={() => (descModule = m)} aria-haspopup="dialog">
-              Show more
-            </button>
-          {/if}
           <!-- v0.2.100 (WP-08, F-W1-03): the backend's catalog warning (module
                no longer in the catalog, or versions that cannot be ordered) —
                set by `modules.rs`, never rendered before. -->
           {#if m.catalog_warning}
             <p class="card-catalog-warning" data-testid="catalog-warning">{m.catalog_warning}</p>
-          {/if}
-          {#if m.compatibility_hosts.length}
-            <p class="card-hosts">
-              Hosts: {m.compatibility_hosts.join(', ')}
-            </p>
           {/if}
           {#if display.kind === 'errored'}
             <!-- v0.2.35 (Agent J): error/broken tile — explicit
@@ -1109,13 +1236,13 @@
           {/if}
           <div class="card-footer">
             {#if display.kind === 'bundled'}
-              <!-- Bug 16: launcher itself — no Install/Uninstall -->
-              <span class="status-badge status-badge-bundled">Bundled</span>
+              <!-- Bug 16: launcher itself — no Install/Uninstall. The head
+                   badge already says "Bundled"; the footer says what that
+                   means for the user. -->
+              <span class="card-footer-note">Ships with VCO, nothing to set.</span>
             {:else if display.kind === 'included'}
-              <!-- Bug 16: KG / Code Graph — shipped with orchestrator -->
-              <span class="status-badge status-badge-included"
-                >Included with {display.parent_id}</span
-              >
+              <!-- Bug 16: KG / Code Graph — shipped with orchestrator. The
+                   head badge says "Included"; the parent is in Details. -->
               {#if display.cta_route}
                 <button
                   class="btn-3d btn-3d-ghost btn-3d-sm"
@@ -1228,6 +1355,25 @@
               >
                 Uninstall
               </button>
+              <!-- A start from this tile reports where it is: a missing
+                   image is rebuilt or pulled first (minutes), so the two
+                   lines appear under the buttons while Start says
+                   "Starting…". Nothing before the first report. -->
+              {#if startingModuleId === m.id}
+                {@const startLines = installProgressLines(progress)}
+                {#if startLines}
+                  <div class="install-lines" data-testid="module-start-progress">
+                    <ProgressLines
+                      line1={startLines.line1}
+                      line2={startLines.line2}
+                      done={startLines.done}
+                      total={startLines.total}
+                      startedAtMs={startLines.startedAtMs}
+                      fallback="Starting"
+                    />
+                  </div>
+                {/if}
+              {/if}
             {:else if display.kind === 'errored'}
               <!-- v0.2.35 (Agent J): retry + uninstall pair for
                    status='error' (install pipeline failed) and
@@ -1253,15 +1399,29 @@
                 Uninstall
               </button>
             {:else if display.kind === 'installing'}
-              <!-- In-flight install/retry/update — spinner + live stage
-                   label (v0.2.67). `display.progress` is the store's
-                   latest install-progress message (e.g. "Pulling image…
-                   40%"); falls back to a static "Installing…" before the
-                   first progress event arrives. -->
-              <span class="status-badge status-badge-bundled">
-                <span class="spinner-sm" aria-hidden="true"></span>
-                {display.progress ?? 'Installing…'}
-              </span>
+              <!-- In-flight install/retry/update. Once a progress event has
+                   arrived (v0.2.67) it is shown in the launcher's two-line
+                   form: line 1 = the stage ("Building image - step 18/34"),
+                   line 2 = what the step is doing + elapsed minutes, and a
+                   bar when the step has a real total. Before the first
+                   event: the static "Installing…" spinner. -->
+              {#if display.lines}
+                <div class="install-lines" data-testid="module-install-progress">
+                  <ProgressLines
+                    line1={display.lines.line1}
+                    line2={display.lines.line2}
+                    done={display.lines.done}
+                    total={display.lines.total}
+                    startedAtMs={display.lines.startedAtMs}
+                    fallback="Installing"
+                  />
+                </div>
+              {:else}
+                <span class="status-badge status-badge-bundled">
+                  <span class="spinner-sm" aria-hidden="true"></span>
+                  Installing…
+                </span>
+              {/if}
             {:else if display.kind === 'available' && display.needs_license}
               <!-- Not installed + tier-required + unlicensed: activate, not "upgrade". -->
               <button
@@ -1273,14 +1433,20 @@
               </button>
             {:else}
               <!-- display.kind === 'available' && !needs_license -->
+              {@const repairOnly = showsProjectSettingControl(m)}
               <button
-                class="btn-3d btn-3d-primary btn-3d-sm"
+                class="btn-3d btn-3d-sm"
+                class:btn-3d-primary={!repairOnly}
+                class:btn-3d-ghost={repairOnly}
                 onclick={() => handleInstall(m)}
                 disabled={installing || !project}
-                aria-label="Install {m.name}"
+                aria-label="{repairOnly ? 'Reinstall' : 'Install'} {m.name}"
+                title={repairOnly
+                  ? 'Already installed for every project. Reinstall repairs a damaged install; it does not turn the module on or off.'
+                  : undefined}
                 data-testid="btn-install"
               >
-                Install
+                {repairOnly ? 'Reinstall' : 'Install'}
               </button>
               {#if showsProjectSettingControl(m)}
                 <!-- v0.2.91 decision #23 (F-3): a GLOBAL-scope module that IS
@@ -1294,6 +1460,14 @@
                 {@render enableCascadeControl(m, moduleIsLicenseGated(m, $license.cache))}
               {/if}
             {/if}
+            <button
+              type="button"
+              class="card-details-btn"
+              onclick={() => (descModule = m)}
+              aria-haspopup="dialog"
+            >
+              Details
+            </button>
           </div>
         </div>
       {/each}
@@ -1357,7 +1531,33 @@
       <p class="card-meta"><span class="mono">v{descModule?.version}</span> · {descModule?.category}</p>
     {/snippet}
     {#snippet body()}
-      <p class="desc-dialog-text">{descModule?.description}</p>
+      {@const dm = descModule}
+      {#if dm}
+        <p class="desc-dialog-text">{dm.description || 'No description provided.'}</p>
+        <dl class="desc-dialog-info">
+          {#if dm.compatibility_hosts.length}
+            <dt>Hosts</dt>
+            <dd>{dm.compatibility_hosts.join(', ')}</dd>
+          {/if}
+          {#if dm.kind === 'subcomponent' && dm.parent_id}
+            <dt>Included with</dt>
+            <dd>{dm.parent_id}</dd>
+          {/if}
+        </dl>
+        <!-- The same per-project control the card shows (a global module
+             installed on this host, or one with its own install row here),
+             with its full explanation, which the card no longer carries. -->
+        {#if scope === 'project' && project && (showsProjectSettingControl(dm) || (getInstalledRow(dm) && installedTileUsesCascade(dm)))}
+          <h3 class="desc-dialog-sub">For {project.name}</h3>
+          {@render enableCascadeControl(dm, moduleIsLicenseGated(dm, $license.cache), true)}
+        {/if}
+        {#if scope === 'project' && project && dm.id === RL_RERANKER_MODULE_ID}
+          <!-- The reranker's training status, the same panel its config page
+               shows (weights, last training, data collected, the gate). -->
+          <h3 class="desc-dialog-sub">Training</h3>
+          <RlRerankerStatusPanel projectId={project.id} />
+        {/if}
+      {/if}
     {/snippet}
     {#snippet footer()}
       <button type="button" class="btn-3d btn-3d-sm" onclick={() => (descModule = null)}>Close</button>
@@ -1379,15 +1579,14 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 20px;
-    margin-bottom: 18px;
+    flex-wrap: wrap;
+    gap: 12px 20px;
+    margin-bottom: 14px;
   }
 
-  .catalog-title {
-    font-size: 22px;
-    font-weight: 800;
-    color: var(--color-text);
-    letter-spacing: -0.5px;
+  .scope-row {
+    display: flex;
+    margin-bottom: 14px;
   }
 
   .catalog-subtitle {
@@ -1403,6 +1602,7 @@
 
   .search-input {
     width: 240px;
+    max-width: 100%;
     padding: 8px 14px;
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid rgba(255, 255, 255, 0.08);
@@ -1417,6 +1617,7 @@
 
   .filters {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     margin-bottom: 16px;
     align-items: center;
@@ -1713,11 +1914,6 @@
     color: var(--color-purple, #b29bff);
     border: 1px solid rgba(123, 95, 255, 0.3);
   }
-  .status-badge-included {
-    background: rgba(0, 191, 166, 0.08);
-    color: var(--color-teal);
-    border: 1px solid rgba(0, 191, 166, 0.25);
-  }
 
   .card-meta {
     font-size: 11px;
@@ -1734,8 +1930,8 @@
   .card-desc.clamped {
     flex: 0 0 auto;
     display: -webkit-box;
-    -webkit-line-clamp: 4;
-    line-clamp: 4;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
@@ -1750,23 +1946,26 @@
     color: var(--color-light, #e8ecf8);
     white-space: pre-line;
   }
-  .desc-toggle {
-    align-self: flex-start;
-    margin-top: -4px;
-    padding: 0;
-    background: none;
-    border: none;
-    color: var(--color-teal);
+  .desc-dialog-info {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 4px 14px;
+    margin: 14px 0 0;
     font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
   }
-
-  .card-hosts {
-    font-size: 10px;
-    color: var(--color-muted);
+  .desc-dialog-info dt {
+    color: var(--color-mid);
+  }
+  .desc-dialog-info dd {
+    margin: 0;
+  }
+  .desc-dialog-sub {
+    margin: 18px 0 8px;
+    font-size: 11px;
+    font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.5px;
+    color: var(--color-mid);
   }
 
   .card-error {
@@ -1827,12 +2026,42 @@
     overflow-y: auto;
   }
 
+  /* The footer sits at the bottom of every card (the description no longer
+     grows), and wraps: the per-project control takes a whole line, which it
+     could not do in a row that never wrapped. Details is always last. */
   .card-footer {
+    margin-top: auto;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding-top: 6px;
+    gap: 8px 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .card-footer-note {
+    font-size: 11px;
+    color: var(--color-mid);
+  }
+  .card-details-btn {
+    margin-left: auto;
+    padding: 0;
+    background: none;
+    border: none;
+    color: var(--color-teal);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .card-details-btn:focus-visible,
+  .mc-enable-info:focus-visible {
+    outline: 2px solid var(--color-teal);
+    outline-offset: 2px;
+  }
+
+  /* In-flight install: the two progress lines take the footer's width. */
+  .install-lines {
+    flex: 1 1 100%;
+    min-width: 0;
   }
 
   .enabled-toggle {
@@ -1876,7 +2105,24 @@
   }
   .mc-enable-seg {
     display: inline-flex;
+    align-items: center;
     gap: 4px;
+  }
+  .mc-enable-info {
+    width: 18px;
+    height: 18px;
+    margin-left: 4px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--color-mid);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .mc-enable-info:hover {
+    color: var(--color-light);
   }
   .mc-enable-btn {
     background: rgba(255, 255, 255, 0.05);

@@ -272,3 +272,22 @@ describe('Services page lifecycle (review M10)', () => {
     expect(src).toMatch(/onDestroy\(\(\) => \{\s*destroyed = true;/);
   });
 });
+
+describe('Services page: a running start shows the two-line progress display', () => {
+  it('feeds ProgressLines the step, the live wrapper line and the start time of the folded stream', () => {
+    const lines = component(PAGE.fragment, 'ProgressLines');
+    expect(lines, '<ProgressLines> in the page').toBeDefined();
+    const attr = (name: string) =>
+      JSON.stringify((lines!.attributes as Node[]).find((a) => a.name === name) ?? null);
+    expect(attr('line1')).toContain('"message"');
+    expect(attr('line2')).toContain('"liveLine"');
+    expect(attr('startedAtMs')).toContain('"startedAtMs"');
+    // No bar: a start has no total, so none is passed.
+    expect(attr('total')).toBe('null');
+    expect(attr('done')).toBe('null');
+  });
+
+  it('folds every lifecycle event through foldLifecycle', () => {
+    expect(calls(PAGE.instance, 'foldLifecycle').length).toBe(1);
+  });
+});

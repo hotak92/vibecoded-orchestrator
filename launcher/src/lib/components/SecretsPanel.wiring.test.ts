@@ -360,7 +360,7 @@ describe('SecretsPanel suggests the Claude API key slot (v0.2.104)', () => {
   });
 });
 
-// ─── R22 NIT-C: a Shared-only name typed outside the Shared tab ────────────
+// ─── R22 NIT-C: a Shared-only name typed for another scope ────────────
 // The hub serves `slot_exclusive` names (vct-module.json) from VCO's Shared
 // slot only, so a project/global row under such a name is skipped silently.
 // The panel must say "served from Shared only" while such a name is typed.
@@ -408,8 +408,8 @@ describe('SecretsPanel hints that slot-exclusive names are served from Shared on
 // ─── v0.2.111: "Add another key" opens the add form pre-filled ─────────────
 // Preferences → Keys per provider navigates to `/preferences/secrets?add=<name>`;
 // the route hands the NAME to the panel as `prefillKey`. On mount the panel
-// must put it in the KEY field, switch to the Shared scope (the gateway reads
-// the shared scope) and open the form — and only for a NAME-shaped value.
+// must put it in the KEY field, switch to All projects → Shared (the gateway
+// reads the shared scope) and open the form — and only for a NAME-shaped value.
 describe('SecretsPanel opens the add form pre-filled from prefillKey', () => {
   const isIdent = (n: unknown, name: string) =>
     (n as Record<string, unknown> | undefined)?.type === 'Identifier' &&
@@ -425,7 +425,7 @@ describe('SecretsPanel opens the add form pre-filled from prefillKey', () => {
     expect(decl, 'prefillKey is not read from $props()').toBeTruthy();
   });
 
-  it('on mount: KEY field, shared scope, form open — behind the name check', () => {
+  it('on mount: KEY field, All projects as Shared, form open — behind the name check', () => {
     const mountCall = NODES.find((n) => n.type === 'CallExpression' && isIdent(n.callee, 'onMount'));
     expect(mountCall, 'no onMount call').toBeTruthy();
     const guard = [...walk(mountCall)].find(
@@ -436,7 +436,10 @@ describe('SecretsPanel opens the add form pre-filled from prefillKey', () => {
     const assigns = (name: string) =>
       inside.filter((n) => n.type === 'AssignmentExpression' && isIdent(n.left, name));
     expect(assigns('newKey').length).toBe(1);
-    expect(assigns('scope').some((n) => subtreeHasLiteral(n.right, 'shared'))).toBe(true);
+    expect(assigns('allScope').some((n) => subtreeHasLiteral(n.right, 'shared'))).toBe(true);
+    expect(
+      inside.some((n) => n.type === 'CallExpression' && isIdent(n.callee, 'showScope') && subtreeHasLiteral(n, 'all')),
+    ).toBe(true);
     expect(inside.some((n) => n.type === 'CallExpression' && isIdent(n.callee, 'openAdd'))).toBe(true);
   });
 });

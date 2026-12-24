@@ -335,7 +335,11 @@ RL_EVENTS_PAYLOAD_SHAPE_VERSION = 3
 #: `ollama.port_override` is kept, it names old data its importers read;
 #: service_endpoints is rebuilt to replace the CHECK on its primary key).
 #: Bumped ATOMICALLY with mig 055's Rust registration.
-LAUNCHER_DB_TABLE_SET_VERSION = 55
+#: 56 = migration 056_code_graph_build_progress.sql (code_graph_builds gains
+#: the nullable progress_json column: the latest "files n / N" report a
+#: DETACHED code-graph walk relayed to the hub; additive, no table rebuild).
+#: Bumped ATOMICALLY with mig 056's Rust registration.
+LAUNCHER_DB_TABLE_SET_VERSION = 56
 
 
 # ===========================================================================

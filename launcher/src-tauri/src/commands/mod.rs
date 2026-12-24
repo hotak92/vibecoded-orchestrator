@@ -20,6 +20,12 @@ pub mod bundled_modules;
 pub mod changes_cmd;
 pub mod claude_env;
 pub mod codegraph;
+// Live progress of the launcher-run code-graph build (streamed analyzer run,
+// activity-registry lines, event throttle).
+pub mod codegraph_build_progress;
+// Follows detached code-graph walks (rows the hub writes) into the activity
+// registry and the build-progress event.
+pub mod codegraph_detached_watch;
 pub mod gpu;
 pub mod gpu_policy;
 pub mod kg_reviewer_model;
@@ -97,6 +103,8 @@ pub mod install_preflight;
 pub mod kg;
 pub mod kg_summary;
 pub mod kg_sync;
+// "Re-sync KG" and "Re-build KG summaries" in the activity registry.
+pub mod knowledge_activity;
 pub mod lifecycle;
 // v0.2.106: Preferences, KG Summaries, "Local summary model" (opt-out).
 pub mod local_summary_model;
@@ -205,6 +213,7 @@ pub mod modules;
 // `vct-hub::module_supervisor` and converts the Tauri commands into HTTP
 // proxies to the hub's lifecycle endpoints.
 pub mod module_service;
+pub mod module_start_progress;
 // V52-F (v0.2.52): per-module update GUI surface.
 // Adds `check_module_updates_available` + `update_module_to_latest` Tauri
 // commands + a 24h background poll that emits `vct-module-updates-available`.

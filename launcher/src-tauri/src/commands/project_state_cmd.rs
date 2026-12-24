@@ -274,11 +274,11 @@ pub async fn rescan_project_from_filesystem(
 // ─── MCP servers (migration 010, 2026-05-10) ─────────────────────────────
 //
 // Resolves the KNOWN_ISSUES.md "Custom MCP tab is not populated by initial
-// project registration" entry. The Custom MCP tab calls
-// `list_project_mcp_servers` returns every row (bundled + user-added);
-// `is_user_added=true` marks anything beyond the bundled allowlist in
-// `crate::db::project_mcp_servers::BUNDLED_MCP_NAMES`, so the user-added
-// view is a client-side filter (McpMaintenanceSection does exactly that).
+// project registration" entry. `list_project_mcp_servers` returns every row
+// (bundled + user-added); `is_user_added=true` marks anything beyond the
+// bundled allowlist in
+// `crate::db::project_mcp_servers::BUNDLED_MCP_NAMES`. The GUI's one reader
+// is `lib/mcp/project-mcp.ts`.
 
 #[command]
 pub async fn list_project_mcp_servers(

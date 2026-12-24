@@ -221,37 +221,62 @@ fn is_step_count(token: &str) -> bool {
     }
 }
 
-/// What one line of build output says about where the build is, in words
-/// a person can follow, or `None` for the many lines that change nothing
-/// (download chunks, `DONE`, cache notes). Pure.
+/// Where a build is, read from one line of engine output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildStep {
+    /// Step `done` of `total` (of `stage`, in a multi-stage build), running
+    /// `command`.
+    Step {
+        done: u64,
+        total: u64,
+        stage: Option<String>,
+        command: String,
+    },
+    /// The engine is writing the finished image.
+    Export,
+}
+
+/// `"5/34"` → `(5, 34)`; a zero total or a count past the total is not a
+/// step count.
+fn step_count(token: &str) -> Option<(u64, u64)> {
+    if !is_step_count(token) {
+        return None;
+    }
+    let (done, total) = token.split_once('/')?;
+    let (done, total) = (done.parse::<u64>().ok()?, total.parse::<u64>().ok()?);
+    (total > 0 && done <= total).then_some((done, total))
+}
+
+/// What one line of build output says about where the build is, or `None`
+/// for the many lines that change nothing (download chunks, `DONE`, cache
+/// notes). Pure.
 ///
-/// Docker plain: `#12 [runtime 5/34] RUN pip install ...` →
-/// `step 5/34 (runtime): RUN pip install ...`; `#49 exporting layers` →
-/// `writing the image`. Podman: `STEP 5/12: RUN ...` → `step 5/12: RUN ...`,
-/// with a `[1/2] ` stage prefix in a multi-stage build, and `COMMIT <tag>` at
-/// the end. Docker's builder without BuildKit: `Step 5/12 : RUN ...`.
-pub fn build_progress_step(line: &str) -> Option<String> {
+/// Docker plain: `#12 [runtime 5/34] RUN pip install ...` → step 5 of 34 of
+/// stage `runtime`; `#49 exporting layers` → [`BuildStep::Export`].
+/// Podman: `STEP 5/12: RUN ...` → step 5 of 12, with a `[1/2] ` stage prefix
+/// in a multi-stage build (stage `stage 1/2`), and `COMMIT <tag>` at the end
+/// → [`BuildStep::Export`]. Docker's builder without BuildKit:
+/// `Step 5/12 : RUN ...`.
+pub fn build_progress_step(line: &str) -> Option<BuildStep> {
     let line = line.trim();
     let (stage, unprefixed) = match line.strip_prefix('[').and_then(|r| r.split_once("] ")) {
         Some((stage, rest)) if is_step_count(stage) => (Some(stage), rest),
         _ => (None, line),
     };
     if unprefixed.starts_with("COMMIT ") {
-        return Some("writing the image".to_string());
+        return Some(BuildStep::Export);
     }
     if let Some(rest) = unprefixed
         .strip_prefix("STEP ")
         .or_else(|| unprefixed.strip_prefix("Step "))
     {
         let (count, text) = rest.split_once(':')?;
-        let count = count.trim();
-        if !is_step_count(count) {
-            return None;
-        }
-        let text = shorten(text, STEP_TEXT_CHARS);
-        return Some(match stage {
-            Some(stage) => format!("step {count} (stage {stage}): {text}"),
-            None => format!("step {count}: {text}"),
+        let (done, total) = step_count(count.trim())?;
+        return Some(BuildStep::Step {
+            done,
+            total,
+            stage: stage.map(|stage| format!("stage {stage}")),
+            command: shorten(text, STEP_TEXT_CHARS),
         });
     }
     let rest = line.strip_prefix('#')?;
@@ -261,34 +286,189 @@ pub fn build_progress_step(line: &str) -> Option<String> {
     }
     let rest = rest.trim_start();
     if rest.starts_with("exporting to image") || rest.starts_with("exporting layers") {
-        return Some("writing the image".to_string());
+        return Some(BuildStep::Export);
     }
     let inner_and_text = rest.strip_prefix('[')?;
     let (inner, text) = inner_and_text.split_once(']')?;
     let mut tokens: Vec<&str> = inner.split_whitespace().collect();
-    let count = tokens.pop().filter(|t| is_step_count(t))?;
-    let text = shorten(text, STEP_TEXT_CHARS);
-    if text.is_empty() {
+    let (done, total) = tokens.pop().and_then(step_count)?;
+    let command = shorten(text, STEP_TEXT_CHARS);
+    if command.is_empty() {
         return None;
     }
-    Some(match tokens.first() {
-        Some(stage) => format!("step {count} ({stage}): {text}"),
-        None => format!("step {count}: {text}"),
+    Some(BuildStep::Step {
+        done,
+        total,
+        stage: tokens.first().map(|s| s.to_string()),
+        command,
     })
 }
 
-/// The message a caller shows for a build that has run for `elapsed` and
-/// last reported `step` (`None` before the first step line). Pure.
-pub fn build_progress_message(step: Option<&str>, elapsed: std::time::Duration) -> String {
-    let minutes = elapsed.as_secs() / 60;
-    let time = if minutes == 0 {
-        "under a minute".to_string()
-    } else {
-        format!("{minutes} min")
-    };
+/// What the running step just printed, for the engines whose output marks
+/// it: Docker plain prefixes a step's own output with the step id and the
+/// seconds since the step began (`#12 45.2 Downloading torch-2.11.0`), so
+/// `Downloading torch-2.11.0` is what the build is doing right now. `None`
+/// for every other line — Podman prints a step's output with no marker, so
+/// it cannot be told apart from the engine's own notes and is not guessed.
+/// Pure.
+pub fn build_progress_detail(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix('#')?;
+    let (id, rest) = rest.split_once(' ')?;
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let (seconds, text) = rest.trim_start().split_once(' ')?;
+    let is_clock = seconds.contains('.')
+        && seconds.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && seconds.parse::<f64>().is_ok();
+    if !is_clock {
+        return None;
+    }
+    // The one cleaner of live output lines (no colour codes, the last
+    // redraw frame, no bare progress bar), at the step text's width.
+    // `shorten` (the step's command) cuts at the width and adds the `…`.
+    crate::line_stream::display_line_within(text, STEP_TEXT_CHARS + 1)
+}
+
+/// One build progress report in the launcher's two-line shape: `line1` is
+/// the step, `line2` what is happening now, `done` / `total` the step
+/// count (a real total: the engine printed it). Elapsed time is NOT in the
+/// text — the display computes it from the operation's start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildProgress {
+    pub line1: String,
+    pub line2: Option<String>,
+    pub done: Option<u64>,
+    pub total: Option<u64>,
+}
+
+/// The report for a build that last reported `step` (`None` before the
+/// first step line) and whose running step last printed `live` (see
+/// [`build_progress_detail`]; `None` shows the step's command instead).
+/// Pure.
+pub fn build_progress_message(step: Option<&BuildStep>, live: Option<&str>) -> BuildProgress {
     match step {
-        Some(step) => format!("Building image - {step} - {time}"),
-        None => format!("Building image - {time}"),
+        None => BuildProgress {
+            line1: "Building image".to_string(),
+            line2: None,
+            done: None,
+            total: None,
+        },
+        Some(BuildStep::Export) => BuildProgress {
+            line1: "Building image - writing the image".to_string(),
+            line2: None,
+            done: None,
+            total: None,
+        },
+        Some(BuildStep::Step {
+            done,
+            total,
+            stage,
+            command,
+        }) => BuildProgress {
+            line1: match stage {
+                Some(stage) => format!("Building image - step {done}/{total} ({stage})"),
+                None => format!("Building image - step {done}/{total}"),
+            },
+            line2: Some(live.unwrap_or(command).to_string()),
+            done: Some(*done),
+            total: Some(*total),
+        },
+    }
+}
+
+/// How often a step's own output may refresh `line2`. A `pip install`
+/// prints hundreds of lines a second; one report every two seconds reads
+/// as live without flooding the caller.
+pub const LIVE_DETAIL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Where a build is, folded from the engine's output lines: the step it
+/// last announced and what that step last printed. Decides which lines
+/// become a report; the reading and the timers are the caller's
+/// ([`build_with_tick`]). The step's output goes through
+/// [`LatestThrottle`](crate::line_stream::LatestThrottle): at most one
+/// report per interval, and the newest line held back is reported when the
+/// interval has passed ([`on_timer`](Self::on_timer)) or the build ends
+/// ([`finish`](Self::finish)) — never dropped. Pure (the clock is passed in).
+struct BuildFollower {
+    step: Option<BuildStep>,
+    /// What the running step last printed (line 2 of the last report).
+    detail: Option<String>,
+    live: crate::line_stream::LatestThrottle<String>,
+}
+
+/// What one engine line did to a [`BuildFollower`].
+#[derive(Debug, PartialEq, Eq)]
+enum Followed {
+    /// The build moved to another step: report it (and log it).
+    NewStep,
+    /// The running step printed a line that is shown now: report it.
+    NewDetail,
+    /// Nothing to report (noise, the same step again, or a line held back).
+    Nothing,
+}
+
+impl BuildFollower {
+    fn new(interval: std::time::Duration) -> Self {
+        Self {
+            step: None,
+            detail: None,
+            live: crate::line_stream::LatestThrottle::new(interval),
+        }
+    }
+
+    fn on_line(&mut self, line: &str, now: std::time::Instant) -> Followed {
+        if let Some(new_step) = build_progress_step(line) {
+            if self.step.as_ref() == Some(&new_step) {
+                return Followed::Nothing;
+            }
+            // A line the previous step still had held back is about a step
+            // that is over: the new step shows its command, then its own
+            // first line at once.
+            self.step = Some(new_step);
+            self.detail = None;
+            self.live.reset();
+            return Followed::NewStep;
+        }
+        if !matches!(self.step, Some(BuildStep::Step { .. })) {
+            return Followed::Nothing;
+        }
+        let Some(new_detail) = build_progress_detail(line) else {
+            return Followed::Nothing;
+        };
+        let shown = self.live.offer(new_detail, now);
+        self.show(shown)
+    }
+
+    /// When the held line becomes due (`None`: nothing is held).
+    fn next_due(&self) -> Option<std::time::Instant> {
+        self.live.next_due()
+    }
+
+    /// The timer for [`next_due`](Self::next_due) fired.
+    fn on_timer(&mut self, now: std::time::Instant) -> Followed {
+        let due = self.live.take_due(now);
+        self.show(due)
+    }
+
+    /// The engine's output ended: the last held line, if any, is reported.
+    fn finish(&mut self) -> Followed {
+        let last = self.live.flush();
+        self.show(last)
+    }
+
+    fn show(&mut self, line: Option<String>) -> Followed {
+        match line {
+            Some(line) => {
+                self.detail = Some(line);
+                Followed::NewDetail
+            }
+            None => Followed::Nothing,
+        }
+    }
+
+    fn report(&self) -> BuildProgress {
+        build_progress_message(self.step.as_ref(), self.detail.as_deref())
     }
 }
 
@@ -323,16 +503,15 @@ async fn forward_lines(
     is_stderr: bool,
     tx: tokio::sync::mpsc::Sender<(bool, String)>,
 ) {
-    use tokio::io::AsyncBufReadExt as _;
     let Some(stream) = stream else { return };
-    let mut reader = tokio::io::BufReader::new(stream);
-    let mut buf = Vec::new();
+    // The one read-until-newline loop (`line_stream::LineReader`); what is
+    // this function's own is the channel with back-pressure.
+    let mut reader = crate::line_stream::LineReader::new(stream);
     loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) => return,
-            Ok(_) => {
-                let line = String::from_utf8_lossy(&buf).into_owned();
+        match reader.next_line().await {
+            Ok(None) => return,
+            Ok(Some(raw)) => {
+                let line = String::from_utf8_lossy(raw).into_owned();
                 if tx.send((is_stderr, line)).await.is_err() {
                     return;
                 }
@@ -346,16 +525,21 @@ async fn forward_lines(
 }
 
 /// [`container_build`] that also tells `on_progress` where the build is:
-/// a message from [`build_progress_message`] each time the step changes, and
-/// once a minute in between even when the engine prints nothing, so a long
-/// `pip install` still shows the clock moving. Each step change is also
+/// a [`BuildProgress`] each time the step changes; while the running step
+/// prints output the engine marks as its own, at most one every
+/// [`LIVE_DETAIL_INTERVAL`] carrying the latest line — a line printed
+/// inside the interval is held and reported when the interval has passed,
+/// so a long `pip install` shows the download it is waiting on, not the
+/// line before it; and the last report again
+/// once a minute even when the engine prints nothing, so a listener always
+/// hears that the build is still running. Each step change is also
 /// logged, so the launcher / hub log records how far a build got.
 pub async fn container_build_reporting(
     runtime: &str,
     image_ref: &str,
     variant: &BuildVariant,
     inputs: &BuildInputs,
-    on_progress: &(dyn Fn(&str) + Send + Sync),
+    on_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
 ) -> Result<(), String> {
     build_with_tick(
         runtime,
@@ -374,7 +558,7 @@ async fn build_with_tick(
     image_ref: &str,
     variant: &BuildVariant,
     inputs: &BuildInputs,
-    on_progress: &(dyn Fn(&str) + Send + Sync),
+    on_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
     tick: std::time::Duration,
 ) -> Result<(), String> {
     tracing::info!(
@@ -415,32 +599,64 @@ async fn build_with_tick(
     };
 
     let started = std::time::Instant::now();
-    on_progress(&build_progress_message(None, started.elapsed()));
+    on_progress(&build_progress_message(None, None));
     let (tx, mut rx) = tokio::sync::mpsc::channel::<(bool, String)>(256);
     let read_stdout = forward_lines(child.stdout.take(), false, tx.clone());
     let read_stderr = forward_lines(child.stderr.take(), true, tx);
     let mut stdout = OutputWindow::default();
     let mut stderr = OutputWindow::default();
     let follow = async {
-        let mut step: Option<String> = None;
+        let mut build = BuildFollower::new(LIVE_DETAIL_INTERVAL);
         let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            tokio::select! {
-                received = rx.recv() => {
-                    // Both streams reached end of file.
-                    let Some((is_stderr, line)) = received else { break };
-                    if is_stderr { stderr.push(&line) } else { stdout.push(&line) }
-                    let new_step = build_progress_step(&line);
-                    if new_step.is_none() || new_step == step {
-                        continue;
-                    }
-                    step = new_step;
-                    tracing::info!(image = %image_ref, "[container_build] {}", step.as_deref().unwrap_or_default());
+            // Wakes the loop when a held line of the step's output is due.
+            let held_due = build.next_due();
+            let held = async {
+                match held_due {
+                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
                 }
-                _ = ticker.tick() => {}
+            };
+            let followed = tokio::select! {
+                received = rx.recv() => {
+                    match received {
+                        Some((is_stderr, line)) => {
+                            if is_stderr { stderr.push(&line) } else { stdout.push(&line) }
+                            build.on_line(&line, std::time::Instant::now())
+                        }
+                        // Both streams reached end of file: the last line
+                        // the step printed is reported before the result.
+                        None => {
+                            if build.finish() == Followed::NewDetail {
+                                on_progress(&build.report());
+                            }
+                            break;
+                        }
+                    }
+                }
+                _ = held => build.on_timer(std::time::Instant::now()),
+                // No new line for a whole tick: say again where the build is.
+                _ = ticker.tick() => Followed::NewDetail,
+            };
+            match followed {
+                Followed::Nothing => continue,
+                Followed::NewStep => {
+                    let report = build.report();
+                    tracing::info!(
+                        image = %image_ref,
+                        "[container_build] {}{}",
+                        report.line1,
+                        report
+                            .line2
+                            .as_deref()
+                            .map(|command| format!(": {command}"))
+                            .unwrap_or_default()
+                    );
+                }
+                Followed::NewDetail => {}
             }
-            on_progress(&build_progress_message(step.as_deref(), started.elapsed()));
+            on_progress(&build.report());
         }
     };
     tokio::join!(read_stdout, read_stderr, follow);
@@ -568,10 +784,30 @@ pub enum EnsureImageOutcome {
 /// Callers surface the outcome themselves (log line + audit row); an `Err`
 /// propagates to the start's existing failure surface (the module tile's
 /// `last_error`, the HTTP error envelope).
+///
+/// This form has nobody listening to the rebuild. It is what the hub's
+/// start paths call: the hub is a separate process with no channel to the
+/// launcher's window or to its activity registry, so a rebuild it runs is
+/// visible in the hub log only — `container_build_reporting` logs every
+/// step change (`[container_build] Building image - step n/m: …`) whoever
+/// listens. A start from the launcher uses
+/// [`ensure_bundled_image_reporting`].
 pub async fn ensure_bundled_image(
     manifest: &ModuleManifest,
     gpu_mode: Option<GpuMode>,
     runtime: &str,
+) -> Result<(String, EnsureImageOutcome), String> {
+    ensure_bundled_image_reporting(manifest, gpu_mode, runtime, &|_| {}).await
+}
+
+/// [`ensure_bundled_image`] that tells `on_progress` where the rebuild is
+/// (the same reports as an install's build; nothing is reported when the
+/// image is present — there is no build).
+pub async fn ensure_bundled_image_reporting(
+    manifest: &ModuleManifest,
+    gpu_mode: Option<GpuMode>,
+    runtime: &str,
+    on_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
 ) -> Result<(String, EnsureImageOutcome), String> {
     if manifest.install.method != InstallMethod::ContainerBuild {
         return Ok((String::new(), EnsureImageOutcome::Present));
@@ -580,7 +816,7 @@ pub async fn ensure_bundled_image(
         .map_err(|e| format!("cannot locate the orchestrator checkout: {e}"))?
         .path;
     let gpu = cuda_build::ask(&root);
-    ensure_bundled_image_in(&root, manifest, gpu_mode, runtime, gpu).await
+    ensure_bundled_image_in_reporting(&root, manifest, gpu_mode, runtime, gpu, on_progress).await
 }
 
 /// [`ensure_bundled_image`] against an explicit checkout root (what the
@@ -592,6 +828,20 @@ pub async fn ensure_bundled_image_in(
     gpu_mode: Option<GpuMode>,
     runtime: &str,
     gpu: impl Future<Output = Result<CudaBuild, String>>,
+) -> Result<(String, EnsureImageOutcome), String> {
+    ensure_bundled_image_in_reporting(root, manifest, gpu_mode, runtime, gpu, &|_| {}).await
+}
+
+/// [`ensure_bundled_image_in`] with a listener for the rebuild (a missing
+/// image, or a `cuda` image of another GPU's build): the ONE body of the
+/// start-path guard.
+pub async fn ensure_bundled_image_in_reporting(
+    root: &Path,
+    manifest: &ModuleManifest,
+    gpu_mode: Option<GpuMode>,
+    runtime: &str,
+    gpu: impl Future<Output = Result<CudaBuild, String>>,
+    on_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
 ) -> Result<(String, EnsureImageOutcome), String> {
     if manifest.install.method != InstallMethod::ContainerBuild {
         return Ok((String::new(), EnsureImageOutcome::Present));
@@ -614,7 +864,7 @@ pub async fn ensure_bundled_image_in(
         return Ok((image_ref, EnsureImageOutcome::Present));
     }
     if present {
-        match rebuild_for_this_gpu(gpu, &inputs, &image_ref, runtime).await {
+        match rebuild_for_this_gpu(gpu, &inputs, &image_ref, runtime, on_progress).await {
             Ok(true) => return Ok((image_ref, EnsureImageOutcome::Rebuilt)),
             Ok(false) => {}
             Err(e) => tracing::warn!(
@@ -636,7 +886,7 @@ pub async fn ensure_bundled_image_in(
     );
     let rebuilt = async {
         let variant = build_variant(gpu_mode, gpu).await?;
-        container_build(runtime, &image_ref, &variant, &inputs).await
+        container_build_reporting(runtime, &image_ref, &variant, &inputs, on_progress).await
     };
     rebuilt.await.map_err(|e| {
         format!("the bundled image {image_ref} is missing and could not be rebuilt: {e}")
@@ -665,6 +915,7 @@ async fn rebuild_for_this_gpu(
     inputs: &BuildInputs,
     image_ref: &str,
     runtime: &str,
+    on_progress: &(dyn Fn(&BuildProgress) + Send + Sync),
 ) -> Result<bool, String> {
     let gpu = gpu.await?;
     let image_build = image_cuda_build(runtime, image_ref).await;
@@ -681,7 +932,7 @@ async fn rebuild_for_this_gpu(
         variant: variant_build_arg(GpuMode::Cuda),
         cuda_build: Some(gpu.build),
     };
-    container_build(runtime, image_ref, &variant, inputs).await?;
+    container_build_reporting(runtime, image_ref, &variant, inputs, on_progress).await?;
     Ok(true)
 }
 
@@ -689,41 +940,180 @@ async fn rebuild_for_this_gpu(
 mod tests {
     use super::*;
 
+    // ─── live output: which of a step's lines are reported, and when ────
+
+    fn follower_at_a_pip_step() -> (BuildFollower, std::time::Instant) {
+        let mut build = BuildFollower::new(LIVE_DETAIL_INTERVAL);
+        let t0 = std::time::Instant::now();
+        assert_eq!(
+            build.on_line("#12 [runtime 6/34] RUN pip install torch\n", t0),
+            Followed::NewStep
+        );
+        assert_eq!(
+            build.report().line2.as_deref(),
+            Some("RUN pip install torch")
+        );
+        (build, t0)
+    }
+
+    /// pip prints `Collecting` and the `Downloading` line milliseconds
+    /// apart, then nothing for the whole download: the line shown during
+    /// the download must be the Downloading one.
+    #[test]
+    fn the_line_before_a_long_silence_is_reported_when_its_interval_passes() {
+        use std::time::Duration;
+        let (mut build, t0) = follower_at_a_pip_step();
+        let ms = |n| t0 + Duration::from_millis(n);
+        assert_eq!(
+            build.on_line("#12 0.412 Collecting torch==2.11.0\n", ms(400)),
+            Followed::NewDetail
+        );
+        assert_eq!(
+            build.on_line(
+                "#12 0.420   Downloading torch-2.11.0-cp312-none-any.whl (2.4 GB)\n",
+                ms(410)
+            ),
+            Followed::Nothing,
+            "inside the interval: held, not reported yet"
+        );
+        assert_eq!(
+            build.report().line2.as_deref(),
+            Some("Collecting torch==2.11.0")
+        );
+        assert_eq!(build.next_due(), Some(ms(400) + LIVE_DETAIL_INTERVAL));
+        assert_eq!(build.on_timer(ms(1000)), Followed::Nothing, "too early");
+        assert_eq!(build.on_timer(ms(2400)), Followed::NewDetail);
+        assert_eq!(
+            build.report().line2.as_deref(),
+            Some("Downloading torch-2.11.0-cp312-none-any.whl (2.4 GB)")
+        );
+        // Reported once: nothing is held any more.
+        assert_eq!(build.next_due(), None);
+        assert_eq!(build.finish(), Followed::Nothing);
+    }
+
+    #[test]
+    fn the_final_line_of_a_build_is_reported_when_the_output_ends() {
+        use std::time::Duration;
+        let (mut build, t0) = follower_at_a_pip_step();
+        build.on_line("#12 0.4 Collecting torch\n", t0);
+        build.on_line(
+            "#12 0.5 Successfully installed torch-2.11.0\n",
+            t0 + Duration::from_millis(100),
+        );
+        assert_eq!(build.finish(), Followed::NewDetail);
+        assert_eq!(
+            build.report().line2.as_deref(),
+            Some("Successfully installed torch-2.11.0")
+        );
+    }
+
+    #[test]
+    fn a_new_step_drops_the_held_line_of_the_step_before_it() {
+        use std::time::Duration;
+        let (mut build, t0) = follower_at_a_pip_step();
+        let ms = |n| t0 + Duration::from_millis(n);
+        build.on_line("#12 0.4 Collecting torch\n", ms(0));
+        build.on_line("#12 0.5 Downloading torch (2.4 GB)\n", ms(10));
+        assert_eq!(
+            build.on_line("#13 [runtime 7/34] COPY app /app\n", ms(20)),
+            Followed::NewStep
+        );
+        assert_eq!(build.next_due(), None);
+        assert_eq!(build.on_timer(ms(5000)), Followed::Nothing);
+        assert_eq!(build.report().line2.as_deref(), Some("COPY app /app"));
+        // The new step's first line is shown at once, whatever the clock.
+        assert_eq!(
+            build.on_line("#13 0.1 copying files\n", ms(30)),
+            Followed::NewDetail
+        );
+        // The same step announced again, and noise, report nothing.
+        assert_eq!(
+            build.on_line("#13 [runtime 7/34] COPY app /app\n", ms(40)),
+            Followed::Nothing
+        );
+        assert_eq!(
+            build.on_line("#13 0.2 ━━━━━━━━━━\n", ms(5000)),
+            Followed::Nothing
+        );
+    }
+
+    #[test]
+    fn output_before_the_first_step_is_not_a_detail() {
+        let mut build = BuildFollower::new(LIVE_DETAIL_INTERVAL);
+        let now = std::time::Instant::now();
+        assert_eq!(build.on_line("#1 0.1 resolving\n", now), Followed::Nothing);
+        assert_eq!(build.report().line2, None);
+    }
+
+    #[test]
+    fn a_step_output_line_is_cleaned_and_cut_at_the_step_width() {
+        assert_eq!(
+            build_progress_detail("#12 4.2 \u{1b}[32mDownloading 10%\rDownloading 55%\r")
+                .as_deref(),
+            Some("Downloading 55%")
+        );
+        let long = format!(
+            "#12 4.2 Installing collected packages: {}",
+            "pkg, ".repeat(40)
+        );
+        let got = build_progress_detail(&long).expect("a line");
+        assert_eq!(got.chars().count(), STEP_TEXT_CHARS + 1);
+        assert!(got.ends_with('…'));
+    }
+
     // ─── build progress: what a line of engine output says ──────────────
+
+    fn step(done: u64, total: u64, stage: Option<&str>, command: &str) -> BuildStep {
+        BuildStep::Step {
+            done,
+            total,
+            stage: stage.map(str::to_string),
+            command: command.to_string(),
+        }
+    }
 
     #[test]
     fn a_docker_step_line_names_the_step_the_stage_and_the_command() {
         assert_eq!(
             build_progress_step(
                 "#32 [runtime 18/34] COPY --chown=app:app claude_mcp_servers/rl_reranker/online_learning.py          /app/rl_reranker/online_learning.py"
-            )
-            .as_deref(),
-            Some("step 18/34 (runtime): COPY --chown=app:app claude_mcp_servers/rl_reranker/online_learning.py…")
+            ),
+            Some(step(
+                18,
+                34,
+                Some("runtime"),
+                "COPY --chown=app:app claude_mcp_servers/rl_reranker/online_learning.py…"
+            ))
         );
         assert_eq!(
-            build_progress_step("#7 [3/9] RUN pip install torch").as_deref(),
-            Some("step 3/9: RUN pip install torch")
+            build_progress_step("#7 [3/9] RUN pip install torch"),
+            Some(step(3, 9, None, "RUN pip install torch"))
         );
     }
 
     #[test]
     fn the_export_at_the_end_is_reported() {
         assert_eq!(
-            build_progress_step("#49 exporting to image").as_deref(),
-            Some("writing the image")
+            build_progress_step("#49 exporting to image"),
+            Some(BuildStep::Export)
         );
         assert_eq!(
-            build_progress_step("#49 exporting layers 105.2s done").as_deref(),
-            Some("writing the image")
+            build_progress_step("#49 exporting layers 105.2s done"),
+            Some(BuildStep::Export)
         );
     }
 
     #[test]
     fn a_podman_step_line_is_read_too() {
         assert_eq!(
-            build_progress_step("STEP 5/12: RUN pip install --no-cache-dir -r requirements.txt")
-                .as_deref(),
-            Some("step 5/12: RUN pip install --no-cache-dir -r requirements.txt")
+            build_progress_step("STEP 5/12: RUN pip install --no-cache-dir -r requirements.txt"),
+            Some(step(
+                5,
+                12,
+                None,
+                "RUN pip install --no-cache-dir -r requirements.txt"
+            ))
         );
     }
 
@@ -731,27 +1121,33 @@ mod tests {
     /// one) and ends with `COMMIT`; docker without BuildKit writes `Step`.
     #[test]
     fn the_other_builders_lines_are_read_too() {
+        let staged = build_progress_step("[2/2] STEP 5/12: COPY a b");
+        assert_eq!(staged, Some(step(5, 12, Some("stage 2/2"), "COPY a b")));
         assert_eq!(
-            build_progress_step("[2/2] STEP 5/12: COPY a b").as_deref(),
-            Some("step 5/12 (stage 2/2): COPY a b")
+            build_progress_message(staged.as_ref(), None).line1,
+            "Building image - step 5/12 (stage 2/2)"
         );
         assert_eq!(
-            build_progress_step("[2/2] COMMIT localhost/x:1").as_deref(),
-            Some("writing the image")
+            build_progress_step("[2/2] COMMIT localhost/x:1"),
+            Some(BuildStep::Export)
         );
         assert_eq!(
-            build_progress_step("Step 5/12 : RUN x").as_deref(),
-            Some("step 5/12: RUN x")
+            build_progress_step("COMMIT localhost/x:1"),
+            Some(BuildStep::Export)
+        );
+        assert_eq!(
+            build_progress_step("Step 5/12 : RUN x"),
+            Some(step(5, 12, None, "RUN x"))
         );
     }
 
     /// Run a build against a shell script standing in for the engine;
-    /// returns the result and every progress message.
+    /// returns the result and every progress report.
     #[cfg(unix)]
     async fn run_script_build(
         body: &str,
         tick: std::time::Duration,
-    ) -> (Result<(), String>, Vec<String>) {
+    ) -> (Result<(), String>, Vec<BuildProgress>) {
         let root = checkout_with();
         let engine = script(root.path(), "engine", body);
         let inputs = build_inputs(root.path(), &manifest()).unwrap();
@@ -764,7 +1160,7 @@ mod tests {
                 cuda_build: None,
             },
             &inputs,
-            &|m| seen.lock().unwrap().push(m.to_string()),
+            &|m| seen.lock().unwrap().push(m.clone()),
             tick,
         )
         .await;
@@ -792,7 +1188,9 @@ mod tests {
         );
         assert!(
             seen.iter()
-                .any(|m| m.contains("step 3/9 (stage 1/2): RUN pip install torch")),
+                .any(|m| m.line1 == "Building image - step 3/9 (stage 1/2)"
+                    && m.line2.as_deref() == Some("RUN pip install torch")
+                    && (m.done, m.total) == (Some(3), Some(9))),
             "{seen:?}"
         );
     }
@@ -807,7 +1205,7 @@ mod tests {
         )
         .await;
         result.unwrap();
-        let repeats = seen.iter().filter(|m| m.contains("step 3/9")).count();
+        let repeats = seen.iter().filter(|m| m.line1.contains("step 3/9")).count();
         assert!(repeats >= 3, "{seen:?}");
     }
 
@@ -820,6 +1218,10 @@ mod tests {
             "#12 [runtime 5/34]",
             "Collecting torch==2.5.1",
             "STEP five: RUN x",
+            // A count that cannot be a step: no total, or past the total.
+            "#7 [3/0] RUN x",
+            "#7 [9/3] RUN x",
+            "STEP 4/0: RUN x",
             "",
         ] {
             assert_eq!(build_progress_step(line), None, "{line:?}");
@@ -827,19 +1229,112 @@ mod tests {
     }
 
     #[test]
-    fn the_message_carries_the_step_and_the_minutes() {
-        use std::time::Duration;
+    fn a_steps_own_output_is_the_live_detail() {
         assert_eq!(
-            build_progress_message(None, Duration::from_secs(20)),
-            "Building image - under a minute"
+            build_progress_detail(
+                "#12 45.23 Downloading torch-2.11.0-cp312-manylinux.whl (2.4 GB)"
+            )
+            .as_deref(),
+            Some("Downloading torch-2.11.0-cp312-manylinux.whl (2.4 GB)")
         );
         assert_eq!(
-            build_progress_message(
-                Some("step 3/9: RUN pip install torch"),
-                Duration::from_secs(14 * 60 + 5)
-            ),
-            "Building image - step 3/9: RUN pip install torch - 14 min"
+            build_progress_detail(
+                "#12 301.7 Installing collected packages: transformers, sentence-transformers\n"
+            )
+            .as_deref(),
+            Some("Installing collected packages: transformers, sentence-transformers")
         );
+        let long = format!("#3 1.0 {}", "x".repeat(200));
+        assert_eq!(
+            build_progress_detail(&long).unwrap().chars().count(),
+            STEP_TEXT_CHARS + 1,
+            "a long line is cut"
+        );
+    }
+
+    #[test]
+    fn engine_notes_are_not_a_steps_output() {
+        for line in [
+            // No clock after the step id: the engine's own lines.
+            "#12 DONE 45.2s",
+            "#12 CACHED",
+            "#5 sha256:572cebbc2b15 1.05GB / 2.48GB 45.2s",
+            "#12 [runtime 5/34] RUN pip install torch",
+            "#49 exporting layers 105.2s done",
+            "#12 extracting sha256:572cebbc2b15",
+            // A clock but nothing to read.
+            "#12 45.2 ",
+            "#12 45.2    ━━━━━━━━━━━━━━━━",
+            // Podman prints a step's output unmarked: not guessed.
+            "Collecting torch==2.5.1",
+            "--> Using cache 3f2a",
+            "STEP 5/12: RUN x",
+            "",
+        ] {
+            assert_eq!(build_progress_detail(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_report_puts_the_step_on_line_one_and_the_work_on_line_two() {
+        assert_eq!(
+            build_progress_message(None, None),
+            BuildProgress {
+                line1: "Building image".to_string(),
+                line2: None,
+                done: None,
+                total: None,
+            }
+        );
+        let pip = step(3, 9, None, "RUN pip install torch");
+        assert_eq!(
+            build_progress_message(Some(&pip), None),
+            BuildProgress {
+                line1: "Building image - step 3/9".to_string(),
+                line2: Some("RUN pip install torch".to_string()),
+                done: Some(3),
+                total: Some(9),
+            }
+        );
+        // What the step printed replaces its command on line two.
+        assert_eq!(
+            build_progress_message(Some(&pip), Some("Downloading torch-2.11.0 (2.4 GB)")),
+            BuildProgress {
+                line1: "Building image - step 3/9".to_string(),
+                line2: Some("Downloading torch-2.11.0 (2.4 GB)".to_string()),
+                done: Some(3),
+                total: Some(9),
+            }
+        );
+        // A multi-stage build names the stage its count belongs to.
+        assert_eq!(
+            build_progress_message(Some(&step(18, 34, Some("runtime"), "COPY a b")), None).line1,
+            "Building image - step 18/34 (runtime)"
+        );
+    }
+
+    #[test]
+    fn the_report_never_carries_elapsed_time_or_an_invented_total() {
+        let export = build_progress_message(Some(&BuildStep::Export), Some("ignored"));
+        assert_eq!(
+            export,
+            BuildProgress {
+                line1: "Building image - writing the image".to_string(),
+                line2: None,
+                done: None,
+                total: None,
+            }
+        );
+        for report in [
+            build_progress_message(None, None),
+            export,
+            build_progress_message(Some(&step(3, 9, None, "RUN x")), None),
+        ] {
+            assert!(
+                !report.line1.contains("min"),
+                "the display adds the minutes, not the build: {report:?}"
+            );
+        }
     }
 
     const MANIFEST: &str = r#"{
@@ -1114,6 +1609,74 @@ mod tests {
         );
         // ... and the build argument is the one it was told.
         assert!(state.contains("CUDA_BUILD=cu128"), "{state}");
+    }
+
+    /// The start-path guard tells its listener about a rebuild and stays
+    /// silent when there is none.
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn a_rebuild_for_start_is_reported_and_a_present_image_is_not() {
+        let reports = std::sync::Mutex::new(Vec::<BuildProgress>::new());
+        let listen = |p: &BuildProgress| reports.lock().unwrap().push(p.clone());
+
+        let root = checkout_with();
+        let bin = fake_runtime(root.path(), true);
+        ensure_bundled_image_in_reporting(
+            root.path(),
+            &manifest(),
+            Some(GpuMode::Cpu),
+            bin.to_str().unwrap(),
+            no_gpu_question(),
+            &listen,
+        )
+        .await
+        .unwrap();
+        assert!(reports.lock().unwrap().is_empty(), "no build, no report");
+
+        let root = checkout_with();
+        let bin = fake_runtime(root.path(), false);
+        let (_, outcome) = ensure_bundled_image_in_reporting(
+            root.path(),
+            &manifest(),
+            Some(GpuMode::Cpu),
+            bin.to_str().unwrap(),
+            no_gpu_question(),
+            &listen,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, EnsureImageOutcome::Rebuilt);
+        let reports = reports.lock().unwrap();
+        assert_eq!(
+            reports.first().map(|p| p.line1.as_str()),
+            Some("Building image"),
+            "the rebuild announces itself before its first step"
+        );
+    }
+
+    /// v0.2.112: a `cuda` image of another GPU's build is rebuilt at start,
+    /// and that rebuild reports like the one of a missing image.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rebuild_for_another_gpu_is_reported_too() {
+        let reports = std::sync::Mutex::new(Vec::<BuildProgress>::new());
+        let root = checkout_with();
+        let engine = engine_with_cuda_image(root.path(), "cu126", 0);
+        let (_, outcome) = ensure_bundled_image_in_reporting(
+            root.path(),
+            &manifest(),
+            Some(GpuMode::Cuda),
+            engine.to_str().unwrap(),
+            gpu("cu128", true),
+            &|p| reports.lock().unwrap().push(p.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, EnsureImageOutcome::Rebuilt);
+        assert_eq!(
+            reports.lock().unwrap().first().map(|p| p.line1.clone()),
+            Some("Building image".to_string())
+        );
     }
 
     ///

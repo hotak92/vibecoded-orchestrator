@@ -42,8 +42,8 @@
   Scope:
     * Machine-wide settings (`scope: "global"`) have one value for this
       computer.
-    * Per-project settings are for the project picked at the top (defaults
-      to the launcher's selected project). An installed module's per-project
+    * Per-project settings are for the project picked at the top. It follows
+      the top bar's project; a pick made here lasts until that one changes. An installed module's per-project
       settings are shown only for a project it is installed and enabled in; a
       present module's (registered with Claude Code, not installed by the
       launcher), only where its server is on.
@@ -86,10 +86,15 @@
   let loading = $state(true);
   let loadError = $state<string | null>(null);
 
-  // The project per-project settings are edited for. `null` = follow the
-  // launcher's selected project until the user picks one here.
-  let pickedProjectId = $state<string | null>(null);
-  const projectId = $derived(pickedProjectId ?? $selectedProject?.id ?? '');
+  // The project per-project settings are edited for: the top bar's, unless
+  // the user picked another here while that one was selected (`picked.while`).
+  // Changing the top bar drops the pick, so coming back does not revive it.
+  let picked = $state<{ id: string; while: string | null } | null>(null);
+  const topBarId = $derived($selectedProject?.id ?? null);
+  $effect.pre(() => {
+    if (picked && picked.while !== topBarId) picked = null;
+  });
+  const projectId = $derived((picked && picked.while === topBarId ? picked.id : topBarId) ?? '');
   const projectName = $derived(
     $projects.projects.find((p) => p.id === projectId)?.name ?? 'the picked project',
   );
@@ -364,7 +369,7 @@
           <select
             id="cms-project"
             value={projectId}
-            onchange={(e) => (pickedProjectId = (e.currentTarget as HTMLSelectElement).value)}
+            onchange={(e) => (picked = { id: (e.currentTarget as HTMLSelectElement).value, while: topBarId })}
           >
             {#if projectId === ''}
               <option value="" disabled>— pick a project —</option>
@@ -426,7 +431,7 @@
               <div class="group-head">
                 <span class="badge">Per project</span>
                 <span class="group-note">
-                  {projectId === '' ? 'Pick a project above to see these.' : `For ${projectName}.`}
+                  {#if projectId === ''}Pick a project above to see these.{:else}Only for <strong>{projectName}</strong>.{/if}
                 </span>
               </div>
               {#if projectId !== '' && !moduleOffersProject(m, projectId)}
