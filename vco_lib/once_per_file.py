@@ -84,21 +84,29 @@ def apply_once(paths: Sequence[str], apply: Callable[[Path], dict[str, Any]], *,
     # put back a value the user removed.
     record = {**recorded, **{p: ADDED for p in todo}}
 
-    def _save() -> None:
-        for path in ledgers:
+    def _save(content: dict[str, str], to: Sequence[Path] = ledgers) -> None:
+        for path in to:
             vs._write_owner_only_json(
-                path, {"files": record, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
+                path, {"files": content, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
                 label=label, reason="once_ledger_not_lockable")
 
     try:
-        _save()
+        _save(record)
     except (vs.SettingsRefused, OSError) as exc:
+        # One copy may already say "added" for an edit that is not made: take
+        # that back, or no later update would try again.
+        for path in ledgers:
+            try:
+                if _recorded(path) == record:
+                    _save(recorded, [path])
+            except (vs.SettingsRefused, OSError):
+                pass
         return {"ok": False, "targets": [], "message": f"cannot write the {label}: {exc}"}
     rows = [apply(Path(p)) for p in todo]
     record.update({row["path"]: row["status"] for row in rows})
     message = "; ".join(row["message"] for row in rows if row["status"] == REFUSED)
     try:
-        _save()
+        _save(record)
     except (vs.SettingsRefused, OSError) as exc:
         message = "; ".join(filter(None, [message, f"cannot write the {label}: {exc}"]))
     return {"ok": not message, "targets": rows, "message": message}

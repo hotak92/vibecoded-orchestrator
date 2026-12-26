@@ -18,6 +18,7 @@ from tests.common.child_env import child_env
 from vco_lib import claude_full_context as fc
 from vco_lib import install_companions, jsonc_edit
 from vco_lib import machine_migrations as mm
+from vco_lib import vscode_settings as vs
 from vco_lib.deferral_report import DeferralReport
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +74,23 @@ def test_a_broken_file_is_untouched_and_tried_again(tmp_path) -> None:
     assert not _run(tmp_path, path)["ok"]
     assert path.read_text(encoding="utf-8") == "{broken"
     path.write_text("{}\n", encoding="utf-8")
+    assert _run(tmp_path, path)["ok"] and _data(path)["autoCompactWindow"] == 1000000
+
+
+def test_a_ledger_copy_that_cannot_be_written_does_not_lose_the_edit(tmp_path, monkeypatch) -> None:
+    """The first copy said "added", the second failed, nothing was edited: retry."""
+    path = _file(tmp_path, "{}\n")
+    real = vs._write_owner_only_json
+
+    def _second_fails(target, *a, **kw):
+        if target.parent.name == "b":
+            raise OSError("disk full")
+        return real(target, *a, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(vs, "_write_owner_only_json", _second_fails)
+        assert not _run(tmp_path, path)["ok"]
+    assert path.read_text(encoding="utf-8") == "{}\n"
     assert _run(tmp_path, path)["ok"] and _data(path)["autoCompactWindow"] == 1000000
 
 
