@@ -232,6 +232,18 @@ def test_worktree_owned_by_vco_sweep_is_not_listed(tmp_path: Path) -> None:
     assert _report(repo) == ""
 
 
+def test_where_use_cannot_be_asked_the_folder_is_not_touched_and_it_says_so(tmp_path, monkeypatch) -> None:
+    """Windows: the only probe renames the folder; a reminder must not do that."""
+    repo = _repo(tmp_path)
+    wt = _worktree_with_commit(tmp_path, repo, "wt-win", "feat-win")
+    _git(repo, "merge", "-q", "--no-edit", "feat-win")
+    monkeypatch.setattr(mw, "_can_probe", lambda: False)
+    monkeypatch.setattr(mw, "_probe_in_use", lambda *_a: pytest.fail("probed"))
+    monkeypatch.setattr(mw, "_allowed_repo_roots", lambda p: [str(p)])
+    text = mw.report(repo, session_cwd=str(tmp_path))
+    assert Path(wt).name in text and "not known whether a program has it open" in text
+
+
 @pytest.mark.skipif(sys.platform == "win32",
                     reason="the shared in-use probe reads /proc or lsof")
 def test_in_use_worktree_is_not_listed(tmp_path: Path) -> None:

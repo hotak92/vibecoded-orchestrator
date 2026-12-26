@@ -24,9 +24,10 @@ the project's ENABLED code folders is listed when ALL hold:
   remote-tracking default branch;
 * ``git status --porcelain --untracked-files=all`` is empty;
 * it is not locked (``git worktree lock``), no process has its cwd inside it
-  (the existing ``_wtrec_in_use`` / ``Test-WtrecInUse`` probe in
-  ``templates/hooks/_lib/worktree-records.{sh,ps1}`` is invoked, never copied),
-  and it does not contain the session's cwd;
+  (the existing ``_wtrec_in_use`` probe in
+  ``templates/hooks/_lib/worktree-records.sh`` is invoked, never copied; on
+  Windows no such question can be asked without renaming the folder, so the
+  entry says that it is not known), and it does not contain the session's cwd;
 * VCO's own reap sweep does not own it (a ``wt-*.json`` record under
   ``.claude/state/worktree-guard/``), so nothing is reported twice.
 
@@ -122,6 +123,7 @@ class Candidate:
     branch: str
     main: str
     unknown_ignored: tuple[str, ...] = ()
+    use_unknown: bool = False
 
 
 @dataclass(frozen=True)
@@ -259,6 +261,8 @@ def _shell_word(value: str) -> str:
 
 def _entry_text(c: Candidate) -> str:
     lines = [f"- {c.path} (branch {c.branch})"]
+    if c.use_unknown:
+        lines.append("  not known whether a program has it open; close it everywhere first")
     if c.unknown_ignored:
         shown = ", ".join(c.unknown_ignored[:MAX_IGNORED_NAMES])
         extra = len(c.unknown_ignored) - MAX_IGNORED_NAMES
@@ -503,62 +507,28 @@ def _run_bash_probe(bash: str, lib_sh: Path, func: str, path: str,
     return lines[0].strip() if lines else None
 
 
-def _run_powershell_probe(ps: str, lib_ps1: Path, path: str,
-                          timeout: float) -> Optional[str]:
-    cmd = ('. $env:VCO_WTREC_LIB; '
-           '$u = Test-WtrecInUse $env:VCO_WT_PATH; '
-           "if ($u -eq 'unsupported') { $u = Test-WtrecFolderFree $env:VCO_WT_PATH }; "
-           "Write-Output $u")
-    argv = [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-Command", cmd]
-    env = _probe_env({"VCO_WTREC_LIB": str(lib_ps1), "VCO_WT_PATH": path})
-    try:
-        proc = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, encoding="utf-8", errors="replace",
-                              timeout=timeout, env=env, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    lines = proc.stdout.strip().splitlines()
-    return lines[0].strip() if lines else None
-
-
 def _probe_in_use(path: str, project: str, repo: str,
                   deadline: _Deadline) -> Optional[bool]:
     """``True`` in use, ``False`` free, ``None`` cannot tell (any doubt).
 
-    Calls the shipped ``_wtrec_in_use`` (``Test-WtrecInUse`` on Windows, plus
-    the folder-rename probe when Windows reports ``unsupported``) — the same
-    logic session-worktree-reap uses. It cannot be imported from Python, so it
-    is run as a subprocess.
+    Calls the shipped ``_wtrec_in_use``, the logic session-worktree-reap uses;
+    it cannot be imported from Python, so it is run as a subprocess. Never asked
+    on Windows (:func:`_can_probe`): the only answer there comes from renaming
+    the folder aside and back, and a reminder must not touch a user's worktree.
     """
     if deadline.expired():
         return None
-    timeout = max(0.2, min(PROBE_TIMEOUT_S, deadline.remaining()))
     bash = shutil.which("bash")
     lib_sh = _find_hook_lib(project, repo, "worktree-records.sh")
-    if bash and lib_sh is not None:
-        out = _run_bash_probe(bash, lib_sh, "_wtrec_in_use", path, timeout)
-        if out == "no":
-            return False
-        if out == "yes":
-            return True
-        if out == "unsupported":
-            out2 = _run_bash_probe(bash, lib_sh, "_wtrec_folder_free", path,
-                                   max(0.2, min(PROBE_TIMEOUT_S, deadline.remaining())))
-            return False if out2 == "free" else True
+    if not bash or lib_sh is None:
         return None
-    ps = shutil.which("pwsh") or shutil.which("powershell")
-    lib_ps1 = _find_hook_lib(project, repo, "worktree-records.ps1")
-    if ps and lib_ps1 is not None:
-        out = _run_powershell_probe(ps, lib_ps1, path, timeout)
-        if out in ("no", "free"):
-            return False
-        if out in ("yes", "in_use", "stuck"):
-            return True
-        return None
-    return None
+    out = _run_bash_probe(bash, lib_sh, "_wtrec_in_use", path,
+                          max(0.2, min(PROBE_TIMEOUT_S, deadline.remaining())))
+    return {"no": False, "yes": True}.get(out or "")
+
+
+def _can_probe() -> bool:
+    return os.name != "nt"
 
 
 # ── repository inspection ────────────────────────────────────────────────
@@ -684,7 +654,9 @@ def _candidates_for_repo(project: str, top: str, cwd: str,
         facts = replace(facts, clean=_status_clean(wt.path, deadline))
         if verdict(wt, facts) is False:
             continue
-        facts = replace(facts, in_use=_probe_in_use(wt.path, project, top, deadline))
+        probed = _can_probe()
+        facts = replace(facts, in_use=(_probe_in_use(wt.path, project, top, deadline)
+                                       if probed else False))
         if not is_finished(wt, facts):
             continue
         ignored = _ignored_entries(wt.path, deadline)
@@ -692,7 +664,7 @@ def _candidates_for_repo(project: str, top: str, cwd: str,
             continue  # a git error is a doubt: not listed
         unknown = tuple(classify_ignored(ignored, patterns))
         out.append(Candidate(path=wt.path, branch=wt.branch, main=main,
-                             unknown_ignored=unknown))
+                             unknown_ignored=unknown, use_unknown=not probed))
     return out
 
 
