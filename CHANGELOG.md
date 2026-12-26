@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The search reranker no longer misses the searches with the most results.** Its server refused any citation larger
+  than 1 MiB. A search that returned fifteen notes with their linked notes is about 2 MB, so exactly the projects with a
+  rich knowledge graph taught their model little, and after two refusals the rest of that turn was not sent either.
+- **Updated machines run the current search reranker.** Its container image is rebuilt only when the module's version
+  changes, and the versions 0.2.111 to 0.2.113 changed the program without changing that number, so an existing install
+  went on with the November one. The module is now 0.3.3, and a test refuses a changed image under an old version.
+
 ## [0.2.113] - 2026-12-24
 
 ### Added

@@ -117,6 +117,11 @@ logger = logging.getLogger(__name__)
 # rl_global_port_contract.rs). Until v0.2.110 a bare run defaulted to 11438 —
 # the port of the pre-container per-project RL server, which it could collide with.
 _DEFAULT_PORT = 11450
+#: Largest request body the server reads. aiohttp's own default is 1 MiB; one
+#: citation event of 15 notes with 5 linked vectors each is about 2 MB of JSON
+#: (90 vectors of 1024 numbers), so the richest searches were refused and
+#: never trained the project's model.
+_MAX_REQUEST_BYTES = 64 * 1024 * 1024
 
 # v0.2.10 — per-project routing constants.
 #
@@ -1324,7 +1329,10 @@ class RLServer:
                 "functionality unaffected.",
             )
 
-        self._app = web.Application(middlewares=[_reject_invalid_project_header])
+        self._app = web.Application(
+            middlewares=[_reject_invalid_project_header],
+            client_max_size=_MAX_REQUEST_BYTES,
+        )
         self._app.router.add_get("/health", self._health)
         self._app.router.add_post("/cache_nodes", self._cache_nodes)
         self._app.router.add_post("/rl_update", self._rl_update)
