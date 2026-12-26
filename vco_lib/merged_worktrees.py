@@ -62,6 +62,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -250,13 +251,15 @@ def parse_worktree_list(out: str) -> list[Worktree]:
     return entries
 
 
-def _shell_word(value: str) -> str:
-    """Quote a command argument only when it needs quoting (double quotes)."""
-    if value and re.fullmatch(r"[A-Za-z0-9_./:@%+,=~-]+", value):
+def _shell_word(value: str, *, windows: Optional[bool] = None) -> str:
+    """One literal argument for the shell the reader has: nothing in a path may
+    be expanded, or the command could name another worktree. PowerShell on
+    Windows (single quotes, an inner one doubled), POSIX elsewhere."""
+    if not (os.name == "nt" if windows is None else windows):
+        return shlex.quote(value)
+    if re.fullmatch(r"[A-Za-z0-9_./:\\+=~-]+", value):
         return value
-    escaped = (value.replace("\\", "\\\\").replace('"', '\\"')
-               .replace("$", "\\$").replace("`", "\\`"))
-    return f'"{escaped}"'
+    return "'" + value.replace("'", "''") + "'"
 
 
 def _entry_text(c: Candidate) -> str:

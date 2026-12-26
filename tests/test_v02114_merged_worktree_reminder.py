@@ -101,7 +101,7 @@ def _run_cli(project: Path, *args: str, **env_extra: str) -> subprocess.Complete
     return subprocess.run(
         [sys.executable, "-m", "vco_lib.merged_worktrees", "report",
          "--project", str(project), *args],
-        capture_output=True, text=True, env=_env(project, **env_extra),
+        capture_output=True, text=True, env=child_env(_env(project, **env_extra)),
         cwd=str(project.parent), timeout=60,
     )
 
@@ -251,7 +251,7 @@ def test_in_use_worktree_is_not_listed(tmp_path: Path) -> None:
     wt = _worktree_with_commit(tmp_path, repo, "wt-busy", "busy")
     proc = subprocess.Popen(
         [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(120)"],
-        cwd=str(wt), stdout=subprocess.PIPE, text=True)
+        cwd=str(wt), stdout=subprocess.PIPE, text=True, env=child_env())
     try:
         assert proc.stdout is not None
         assert proc.stdout.readline().strip() == "ready"
@@ -300,8 +300,18 @@ def test_path_with_space_is_quoted(tmp_path: Path) -> None:
     repo = _repo(base, "proj dir")
     wt = _worktree_with_commit(base, repo, "wt with space", "feat-x")
     out = _report(repo)
-    assert f'git -C "{repo}" worktree remove "{wt}"' in out
-    assert f'git -C "{repo}" branch -d feat-x' in out
+    assert f"git -C '{repo}' worktree remove '{wt}'" in out
+    assert f"git -C '{repo}' branch -d feat-x" in out
+
+
+@pytest.mark.parametrize("value, posix, windows", [
+    ("/a/b-1", "/a/b-1", "/a/b-1"), ("C:/x/w", "C:/x/w", "C:/x/w"), ("C:\\x\\w", "'C:\\x\\w'", "C:\\x\\w"),
+    ("/a b", "'/a b'", "'/a b'"), ("/l/$old", "'/l/$old'", "'/l/$old'"), ("/l/`x`", "'/l/`x`'", "'/l/`x`'"),
+    ("/it's", """'/it'"'"'s'""", "'/it''s'"),
+])
+def test_a_path_is_one_literal_argument_in_both_shells(value, posix, windows) -> None:
+    assert mw._shell_word(value, windows=False) == posix
+    assert mw._shell_word(value, windows=True) == windows
 
 
 def test_nothing_to_say_prints_nothing(tmp_path: Path) -> None:
