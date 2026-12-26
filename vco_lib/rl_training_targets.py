@@ -62,7 +62,8 @@ def literal_citations(event: Mapping[str, Any]) -> dict[str, bool]:
     The one reader of the logged ``literal_cited``: an event written under rule
     1 keeps the flag of a distinctive title only. (Its answer text is not
     logged, so a short title that WAS linked cannot be told apart and is
-    dropped with the rest.)"""
+    dropped with the rest. A note's file name needs no such cleaning: before
+    v0.2.114 the check never received the path of a note.)"""
     flags = {str(t): bool(v) for t, v in (event.get("literal_cited") or {}).items()}
     if int(event.get("literal_rule") or 1) >= LITERAL_RULE:
         return flags

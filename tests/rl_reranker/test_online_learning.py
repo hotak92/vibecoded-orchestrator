@@ -86,7 +86,7 @@ def _event(rng, *, good: bool = True, n: int = 6) -> tuple[dict, list[dict]]:
                          for c in cands],
         "query_emb": q.tolist(),
         "cosine_sims": cos,
-        "literal_cited": {useful: True},
+        "literal_rule": 2, "literal_cited": {useful: True},
         "cross_encoder_cited": None,
     }
     return task, cands
@@ -527,7 +527,7 @@ def _exposure_task(cited: str) -> dict:
             nd["shown_rank"] = shown[t]
         nodes.append(nd)
     return {"nodes_packed": nodes, "query_emb": e[0].tolist(),
-            "cosine_sims": {t: 0.5 for t in vecs}, "literal_cited": {cited: True},
+            "cosine_sims": {t: 0.5 for t in vecs}, "literal_rule": 2, "literal_cited": {cited: True},
             "cross_encoder_cited": None}
 
 
@@ -1013,7 +1013,7 @@ def _ipw_task(shown: "list[str]", cited: str) -> dict:
         if t in shown:
             nd["shown_rank"] = shown.index(t)
         nodes.append(nd)
-    return {"nodes_packed": nodes, "query_emb": e[0].tolist(), "literal_cited": {cited: True}}
+    return {"nodes_packed": nodes, "query_emb": e[0].tolist(), "literal_rule": 2, "literal_cited": {cited: True}}
 
 
 _TITLES12 = [f"n{i}" for i in range(12)]

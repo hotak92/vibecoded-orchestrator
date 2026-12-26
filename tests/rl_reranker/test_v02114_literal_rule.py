@@ -66,6 +66,22 @@ def test_both_writers_name_the_rule(build) -> None:
     assert out["literal_rule"] == LITERAL_RULE and literal_citations(out) == FLAGS
 
 
+@pytest.mark.parametrize("rule, cited", [(None, {LONG}), (LITERAL_RULE, {LONG, "Install"})])
+def test_the_live_path_cleans_what_an_old_client_sends(rule, cited) -> None:
+    from claude_mcp_servers.rl_reranker import online_learning as ol
+
+    vec = [1.0] + [0.0] * 7
+    task = {"nodes_packed": [{"title": t, "n_emb": vec} for t in COS], "query_emb": vec,
+            "cosine_sims": COS, "literal_cited": FLAGS}
+    if rule:
+        task["literal_rule"] = rule
+    q, why = ol.labelled_query(task, ol.VectorStore(8), profile="qwen3", ts_ms=0)
+    assert q is not None, why
+    want, _ = compute_unified_targets(COS, literal_cited={t: t in cited for t in COS})
+    assert q.literal.tolist() == [t in cited for t in COS]
+    assert q.target.tolist() == pytest.approx([want[t] for t in COS])
+
+
 def test_the_trainability_check_counts_the_same_citations() -> None:
     from scripts import trainability_check as tc
 

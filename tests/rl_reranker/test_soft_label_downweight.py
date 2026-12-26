@@ -61,7 +61,7 @@ def _pair(soft_label: bool | None, window_tokens: int | None = 5000):
         "schema_version": 3,
         "task_id": "t1",
         "cosine_sims": {"A": 0.9},
-        "literal_cited": {"A": True},
+        "literal_rule": 2, "literal_cited": {"A": True},
     }
     if soft_label is not None:
         cit["soft_label"] = soft_label

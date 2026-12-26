@@ -73,7 +73,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from vco_lib.rl_training_targets import literal_citations
+from vco_lib.rl_training_targets import LITERAL_RULE, literal_citations
 
 logger = logging.getLogger(__name__)
 
@@ -1070,7 +1070,7 @@ def retrieval_task(ret_ev: "dict[str, Any]", literal_cited: "dict[str, Any]") ->
                 rec[key] = n[key]
         nodes.append(rec)
     return {"nodes_packed": nodes, "query_emb": ret_ev.get("query_emb"),
-            "literal_cited": literal_cited}
+            "literal_cited": literal_cited, "literal_rule": LITERAL_RULE}
 
 
 # ---------------------------------------------------------------------------

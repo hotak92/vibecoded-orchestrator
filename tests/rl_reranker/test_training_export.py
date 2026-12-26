@@ -54,7 +54,7 @@ def _citation(tid: str, n_nodes: int, *, soft: bool = False, window: int = 3000)
     ev = {"event": "citation", "schema_version": 4, "task_id": tid,
           "citations": {t: i % 2 == 0 for i, t in enumerate(titles)},
           "cosine_sims": {t: 0.8 - 0.1 * i for i, t in enumerate(titles)},
-          "literal_cited": {t: i == 0 for i, t in enumerate(titles)},
+          "literal_rule": 2, "literal_cited": {t: i == 0 for i, t in enumerate(titles)},
           "window_tokens": window}
     if soft:
         ev["soft_label"] = True

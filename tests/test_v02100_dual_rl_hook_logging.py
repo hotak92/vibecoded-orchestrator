@@ -158,6 +158,10 @@ def test_hook_path_stages_dual_ctx_and_the_drain_writes_both_citations(world, pr
     assert ctx["other_embedding_source"] == "arctic"
     assert ctx["other_query_emb"][0] == H.ARCTIC_VEC[0]
     assert ctx["other_nodes"] and all(n["n_emb"] for n in ctx["other_nodes"])
+    # v0.2.114: an answer names a note by its path, so both staged lists carry it
+    # (until then only titles reached the check); no event does.
+    assert all(n["file_path"].endswith(".md") for n in ctx["nodes"] + ctx["other_nodes"])
+    assert not any("file_path" in n for e in state["emitted"] for n in e["nodes"])
 
     # The drain's compute (citation_compute.compute_citation is the drain's
     # default compute_fn) must write BOTH citations: T and T:arctic.
