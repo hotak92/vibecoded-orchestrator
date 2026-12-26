@@ -38,7 +38,8 @@ def copied_files() -> list[Path]:
             assert path.exists(), f"the Dockerfile copies {src}, which does not exist"
             out.update([path] if path.is_file() else (
                 f for f in path.rglob("*") if f.is_file() and "__pycache__" not in f.parts))
-    return sorted(out)
+    # by text: Path objects sort without regard to case on Windows
+    return sorted(out, key=lambda p: p.relative_to(ROOT).as_posix())
 
 
 def _content(path: Path) -> bytes:
