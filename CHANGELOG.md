@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A session-start reminder about git worktrees whose work is already merged.** When a worktree of the project (or of an enabled
+  code folder) sits on a merged branch, is clean and is not in use, VCO lists it at the start of the session with the exact
+  commands to remove it. It never removes anything itself, never uses the network, and leaves out locked, in-use and
+  VCO-managed worktrees. A worktree holding ignored files that are not build output (for example `.env`) is named without a
+  removal command, because git deletes ignored files without warning: check those with the user first.
+
 ## [0.2.113] - 2026-12-24
 
 ### Added

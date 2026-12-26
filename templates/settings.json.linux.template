@@ -118,6 +118,11 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/compact-context-reinject.sh\"",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/merged-worktree-reminder.sh\"",
+            "timeout": 600
           }
         ]
       },
