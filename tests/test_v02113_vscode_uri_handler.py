@@ -148,6 +148,7 @@ def test_the_update_step_adds_it_once_and_says_so(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(install, "PROJECT_ROOT", root)
     monkeypatch.setattr(install, "_log_install_event", lambda *_a, **_kw: None)
     monkeypatch.setattr(mm, "_metrics_archive", lambda _event: {"ok": True})
+    monkeypatch.setattr(mm, "_full_context", lambda *_a: {"ok": True, "targets": []})
     install._run_machine_migrations(DeferralReport())
     assert _ids(path) == [uh.EXTENSION_ID]
     out = capsys.readouterr().out

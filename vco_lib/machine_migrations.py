@@ -71,6 +71,7 @@ EventSink = Callable[[str, str, str], None]
 STEP_METRICS = "metrics_migration"
 STEP_PANEL_PIN = "panel_default_pin_migration"
 STEP_URI_HANDLER = "vscode_uri_handler"
+STEP_FULL_CONTEXT = "claude_full_context"
 
 #: Deferral raised when the panel leg could not do its job (no venv, the
 #: child failed, a settings file it could not read). Registered in
@@ -82,6 +83,7 @@ CID_PANEL_PIN_FAILED = "vscode_default_pin_migration_failed"
 #: (nothing is owed; the ``bundle_retired_hook_registration`` shape).
 AUTO_RESOLUTION_PANEL_PIN = "vscode_default_pin_removed"
 AUTO_RESOLUTION_URI_HANDLER = "vscode_uri_handler_confirmed"
+AUTO_RESOLUTION_FULL_CONTEXT = "claude_full_context_window_set"
 
 #: The child re-reads a handful of small JSON files; two minutes is a hang,
 #: not a slow disk.
@@ -122,6 +124,7 @@ def run_every_run(
         "metrics_archive": _metrics_archive(event),
         "panel_default_pin": _panel_default_pin(event, say, root, report),
         "uri_handler": _uri_handler(event, say, root),
+        "full_context": _full_context(event, say, root),
     }
 
 
@@ -264,36 +267,65 @@ def _panel_default_pin(
     return result
 
 
-def _uri_handler(event: EventSink, say: Callable[[str], None],
-                 install_root: Path) -> dict[str, Any]:
-    """Claude Code links open in VS Code without a question
-    (:mod:`vco_lib.vscode_uri_handler`; once per settings file).
+def _once_per_file_leg(
+    event: EventSink, say: Callable[[str], None], install_root: Path, *,
+    module: str, step: str, resolution_id: str, resolution_title: str,
+    describe: Callable[[str, str], str], prefix: str, failed: str,
+) -> dict[str, Any]:
+    """Run one :mod:`vco_lib.once_per_file` module and say what it added.
 
     A file that could not be edited is printed and logged, and every update
-    tries it again; no deferral entry, because nothing is broken meanwhile —
-    VS Code asks its question, as it did before."""
+    tries it again; no deferral entry, because nothing is broken meanwhile."""
     from vco_lib.deferral_emit import record_auto_resolution
 
     try:
-        result = _run_settings_child(install_root, "vco_lib.vscode_uri_handler")
+        result = _run_settings_child(install_root, module)
         for row in result.get("targets", []):
             if row.get("status") != "added":
                 continue
-            line = (f"added anthropic.claude-code to extensions.confirmedUriHandlerExtensionIds "
-                    f"in {row['path']} (backup: {row.get('backup_path') or 'none written'}): "
-                    "Claude Code links open without a question. Remove the entry to be asked "
-                    "again; VCO does not add it twice")
-            say(f"[vct] VS Code: {line}.")
-            event(STEP_URI_HANDLER, "ok", line)
-            record_auto_resolution(install_root, AUTO_RESOLUTION_URI_HANDLER,
-                                   "Claude Code links confirmed in VS Code", line)
+            line = describe(row["path"], row.get("backup_path") or "none written")
+            say(f"[vct] {prefix}: {line}.")
+            event(step, "ok", line)
+            record_auto_resolution(install_root, resolution_id, resolution_title, line)
         if not result.get("ok", False):
             raise _PinLegFailed(str(result.get("message") or "no reason given"))
     except Exception as exc:  # noqa: BLE001 — best-effort by design
-        say(f"[vct] VS Code: Claude Code links will still ask before opening ({exc}).")
-        event(STEP_URI_HANDLER, "warn", str(exc))
+        say(f"[vct] {prefix}: {failed} ({exc}).")
+        event(step, "warn", str(exc))
         return {"ok": False, "status": "error", "error": str(exc)}
     return result
+
+
+def _uri_handler(event: EventSink, say: Callable[[str], None],
+                 install_root: Path) -> dict[str, Any]:
+    """Claude Code links open in VS Code without a question
+    (:mod:`vco_lib.vscode_uri_handler`; once per settings file)."""
+    return _once_per_file_leg(
+        event, say, install_root, module="vco_lib.vscode_uri_handler",
+        step=STEP_URI_HANDLER, resolution_id=AUTO_RESOLUTION_URI_HANDLER,
+        resolution_title="Claude Code links confirmed in VS Code", prefix="VS Code",
+        failed="Claude Code links will still ask before opening",
+        describe=lambda path, backup: (
+            f"added anthropic.claude-code to extensions.confirmedUriHandlerExtensionIds "
+            f"in {path} (backup: {backup}): "
+            "Claude Code links open without a question. Remove the entry to be asked "
+            "again; VCO does not add it twice"))
+
+
+def _full_context(event: EventSink, say: Callable[[str], None],
+                  install_root: Path) -> dict[str, Any]:
+    """Claude Code compacts at the model's full window, not near 400k tokens
+    (:mod:`vco_lib.claude_full_context`; once per settings file)."""
+    return _once_per_file_leg(
+        event, say, install_root, module="vco_lib.claude_full_context",
+        step=STEP_FULL_CONTEXT, resolution_id=AUTO_RESOLUTION_FULL_CONTEXT,
+        resolution_title="Claude Code uses the full context window", prefix="Claude Code",
+        failed="long chats will still compact near 400k tokens",
+        describe=lambda path, backup: (
+            f"set autoCompactWindow to 1000000 in {path} (backup: {backup}): chats use the "
+            "model's whole context window before they are compacted, which costs more tokens "
+            "in long chats. Type /autocompact with a size to choose another for a model, or "
+            "remove the key for Claude Code's own default; VCO does not set it twice"))
 
 
 def _report_removal(say: Callable[[str], None], install_root: Path, one: dict) -> None:
@@ -376,9 +408,11 @@ def _pin_leg_could_not_run(
 
 __all__ = [
     "AUTO_RESOLUTION_PANEL_PIN",
+    "AUTO_RESOLUTION_FULL_CONTEXT",
     "AUTO_RESOLUTION_URI_HANDLER",
     "CID_PANEL_PIN_FAILED",
     "EventSink",
+    "STEP_FULL_CONTEXT",
     "STEP_METRICS",
     "STEP_PANEL_PIN",
     "STEP_URI_HANDLER",

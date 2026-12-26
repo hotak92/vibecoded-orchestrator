@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Chats use the model's whole context window before they are compacted.** Claude Code compacts a chat on a 1M model
+  near 400k tokens by default, and a size saved with `/autocompact` stops applying when a new model version comes out.
+  Install and update now set `"autoCompactWindow": 1000000` once in your Claude Code user settings, for every project on
+  the machine. Long chats use more tokens. A value you already have is kept, a size you save with `/autocompact` wins, and
+  if you remove the key VCO does not put it back.
+
 ## [0.2.113] - 2026-12-24
 
 ### Added

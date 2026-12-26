@@ -241,6 +241,8 @@ def claude_user_dir() -> Path:
     ``~/.claude`` is Claude Code's directory and the standing directive is that
     VCO writes nothing under it the harness did not ask for. If you are adding
     a WRITE under this root, that is the thing to justify — not the path.
+    One write is justified that way (owner, 2026-12-26): the auto-compact window
+    default in ``settings.json``, once per file (:mod:`vco_lib.claude_full_context`).
 
     v0.2.92 W-CLAUDE, the leak the override closes: ``embedding_service``'s
     failure capture reconstructed ``Path.home() / ".claude" / "metrics"``
