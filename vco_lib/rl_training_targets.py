@@ -31,7 +31,42 @@ Pure function: no I/O, no async, no globals. Reproducible by construction.
 
 from __future__ import annotations
 
-__all__ = ["compute_unified_targets"]
+import re
+from typing import Any, Mapping
+
+__all__ = ["LITERAL_RULE", "compute_unified_targets", "is_distinctive_name",
+           "literal_citations"]
+
+#: The rule that decided a citation event's ``literal_cited`` flags, written on
+#: the event as ``literal_rule``. 1 (events without the field, before v0.2.114):
+#: any note whose title appeared as words in the answer. 2: a title or slug of
+#: one or two words ("Install", "Troubleshooting") counts only when the answer
+#: links it (``[[Title]]``) or names its file path; ordinary prose uses such words
+#: without meaning the note. Measured 2026-12-26 over 228 600 logged citations:
+#: 29 such notes made up 35% of all "citations", five of them 73% of those.
+LITERAL_RULE = 2
+
+_MIN_DISTINCTIVE_WORDS = 3
+
+
+def is_distinctive_name(name: str) -> bool:
+    """True when ``name`` (a title or a file slug) is long enough that finding
+    it in prose means the note: three words or more, split at spaces and
+    ``- _ / . :``."""
+    return len(re.findall(r"[^\s\-_/.:]+", name)) >= _MIN_DISTINCTIVE_WORDS
+
+
+def literal_citations(event: Mapping[str, Any]) -> dict[str, bool]:
+    """The ``{title: cited}`` flags a trainer may use of one citation event.
+
+    The one reader of the logged ``literal_cited``: an event written under rule
+    1 keeps the flag of a distinctive title only. (Its answer text is not
+    logged, so a short title that WAS linked cannot be told apart and is
+    dropped with the rest.)"""
+    flags = {str(t): bool(v) for t, v in (event.get("literal_cited") or {}).items()}
+    if int(event.get("literal_rule") or 1) >= LITERAL_RULE:
+        return flags
+    return {t: v and is_distinctive_name(t) for t, v in flags.items()}
 
 
 def compute_unified_targets(
@@ -71,8 +106,8 @@ def compute_unified_targets(
             similarity between the agent's ANSWER and each candidate node's
             existing Weaviate embedding. RAW values, no bonuses pre-applied.
         literal_cited: ``{node_title: bool}`` — True iff the node's identity
-            (title / slug / wikilink / file_path) appears in the ANSWER text
-            via word-boundary regex. Missing entries default to False.
+            (wikilink / file_path / distinctive title or slug) appears in the
+            ANSWER text (:data:`LITERAL_RULE`). Missing entries default to False.
         cross_encoder_cited: ``{node_title: bool}`` — the cross-encoder
             verdict. None or empty when no cross-encoder ran (reranking off
             or not yet serving for the project). Missing entries default to False.

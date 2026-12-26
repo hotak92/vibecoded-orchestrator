@@ -171,7 +171,9 @@ logger = logging.getLogger(__name__)
 #: per observation (``exposure`` module) and the exposure table counts only
 #: the plain order, per (shown count, cosine rank); a format-4 state is
 #: discarded (its weights came from the averaged served shown-rate).
-STATE_FORMAT_VERSION = 5
+#: 6 (2026-12-26, v0.2.114): citations follow ``rl_training_targets.LITERAL_RULE``
+#: 2; a format-5 state is discarded (its record counted common words as citations).
+STATE_FORMAT_VERSION = 6
 
 
 @dataclass(frozen=True)

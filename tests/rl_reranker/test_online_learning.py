@@ -662,7 +662,7 @@ def _db_pairs(rng, n=24, *, soft_every=0):
                        "nodes": [{"title": nd["title"], "node_type": nd["node_type"],
                                   "emb": nd["n_emb"]} for nd in task["nodes_packed"]]})
         cit = {"event": "citation", "task_id": tid, "cosine_sims": task["cosine_sims"],
-               "literal_cited": task["literal_cited"]}
+               "literal_cited": task["literal_cited"], "literal_rule": 2}
         if soft_every and i % soft_every == 0:
             cit.update(soft_label=True, window_tokens=10)  # below the floor: discarded
         events.append(cit)

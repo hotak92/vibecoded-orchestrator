@@ -50,6 +50,7 @@ from typing import Any, Iterable, Iterator, Optional
 import numpy as np
 
 from vco_lib.rl_event_types import CITATION, RETRIEVAL, TRAINING_PAIR
+from vco_lib.rl_training_targets import literal_citations
 from vco_lib.rl_vector_codec import decode_event_vectors
 
 from ..hub_event_loader import resolve_max_training_events
@@ -483,7 +484,7 @@ def _citation_record(payload: dict[str, Any]) -> Optional[_CitationRecord]:
         return None
     targets, weight = decided
     cos = payload.get("cosine_sims") or {}
-    literal = payload.get("literal_cited") or {}
+    literal = literal_citations(payload)
     cited = payload.get("citations") or {}
     entries: dict[bytes, tuple[float, float, int, int]] = {}
     for title, target in targets.items():
