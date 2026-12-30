@@ -37,7 +37,7 @@ from tests.common.pwsh import PWSH_BASE_FLAGS
 
 SEEN_SH = HOOKS / "_lib" / "seen-store.sh"
 SEEN_PS1 = HOOKS / "_lib" / "seen-store.ps1"
-BLOB = "CODE: race.symbol | function | def race.py:1 | callers: (none)\n"
+BLOB = "CODE: race.symbol | function | def race.py:1 | callers: none found\n"
 CLAIM_CALL = "command -v vco_seen_claim"
 
 

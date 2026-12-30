@@ -133,7 +133,7 @@ def main():
         return
     open(os.environ["VCO_TEST_PRODUCER_MARKER"], "a").write("started")
     time.sleep(12)  # a code-graph query against a slow backend
-    print("CODE: never | function | def x.py:1 | callers: (none) | src=x.py")
+    print("CODE: never | function | def x.py:1 | callers: none found | src=x.py")
 """
 
 

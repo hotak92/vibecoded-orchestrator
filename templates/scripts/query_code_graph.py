@@ -2533,7 +2533,7 @@ def format_structure_hook_block(
             else:
                 rendered.append(str(it))
         more = len(items) - len(rendered)
-        items_str = ", ".join(rendered) if rendered else "(none)"
+        items_str = ", ".join(rendered) if rendered else "none found"
         if more > 0:
             items_str += f" (+{more})"
         parts.append(f"{rel}: {items_str}")

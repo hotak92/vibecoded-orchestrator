@@ -100,6 +100,11 @@ class TestFormatterShape:
         out = qcg.format_structure_hook_block("callers", "mod.fn", [_ent("mod.fn")])
         assert "CODE-REV" not in out
 
+    def test_empty_callers_do_not_claim_none_exist(self, qcg: types.ModuleType) -> None:
+        out = qcg.format_structure_hook_block("callers", "mod.fn", [_ent("mod.fn")])
+        assert "callers: none found |" in out
+        assert "callers: (none)" not in out
+
     def test_empty_entities_emit_no_rows(self, qcg: types.ModuleType) -> None:
         out = qcg.format_structure_hook_block("callers", "mod.fn", [])
         assert not [ln for ln in out.splitlines() if ln.startswith("CODE:")]
