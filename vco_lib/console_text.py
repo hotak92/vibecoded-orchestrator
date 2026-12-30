@@ -80,6 +80,10 @@ def to_console_ascii(text: str) -> str:
 
 
 def _ascii_error_handler(exc: UnicodeError) -> "tuple[str, int]":
+    if isinstance(exc, UnicodeDecodeError):
+        # A stream that is also read back (a captured output file) can hold the
+        # bytes of a child that printed UTF-8 into it.
+        return "\N{REPLACEMENT CHARACTER}", exc.end
     if not isinstance(exc, UnicodeEncodeError):
         raise exc
     return to_console_ascii(exc.object[exc.start:exc.end]), exc.end
