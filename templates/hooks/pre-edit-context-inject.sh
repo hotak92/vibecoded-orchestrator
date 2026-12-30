@@ -190,12 +190,13 @@ if command -v vco_seen_store_path >/dev/null 2>&1; then
     SEEN_READS_FILE="$(vco_seen_store_path reads "$STORE_KEY" "$PROJECT_ROOT")"
 fi
 
-# === Cache key from the file path (md5; portable fallback) ===
+# === Cache key from the file path and the folders left out of notes (md5; portable fallback) ===
+CACHE_ID="$FILE_PATH|${VCO_INJECT_EXCLUDE-default}"
 if [ -n "${PY:-}" ]; then
-    FILE_HASH=$(printf '%s' "$FILE_PATH" | "$PY" -c "import hashlib,sys; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())" 2>/dev/null)
+    FILE_HASH=$(printf '%s' "$CACHE_ID" | "$PY" -c "import hashlib,sys; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())" 2>/dev/null)
 fi
 if [ -z "${FILE_HASH:-}" ]; then
-    FILE_HASH=$(printf '%s' "$FILE_PATH" | tr '/' '_' | tr ' ' '_' | head -c 100)
+    FILE_HASH=$(printf '%s' "$CACHE_ID" | tr '/|,' '___' | tr ' ' '_' | head -c 100)
 fi
 CACHE_FILE="$CACHE_DIR/$FILE_HASH"
 BASENAME=$(basename "$FILE_PATH")

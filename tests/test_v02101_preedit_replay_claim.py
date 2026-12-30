@@ -145,7 +145,7 @@ class ReplayRig(Rig):
         self.session = session
         self.target = self.proj / "mod.py"
         self.target.write_text("x = 1\n", encoding="utf-8")
-        h = hashlib.md5(str(self.target).encode("utf-8")).hexdigest()
+        h = hashlib.md5(f"{self.target}|default".encode("utf-8")).hexdigest()
         self.cache_dir = self.proj / ".claude" / "state" / f"edit_cache_{session}"
         self.cache_dir.mkdir(parents=True)
         self.cache_file = self.cache_dir / h

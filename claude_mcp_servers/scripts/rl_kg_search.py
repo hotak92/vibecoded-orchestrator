@@ -163,6 +163,10 @@ def resolve_task_type(arg: "str | None") -> str:
     return DEFAULT_TASK_TYPE
 
 
+#: How much further a search looks when excluded notes filled its first page.
+_EXCLUDE_REFILL = 4
+
+
 def stage_no_results_event(
     args,
     task_type: str,
@@ -172,6 +176,7 @@ def stage_no_results_event(
     embedding_source: str,
     embedding_model: str,
     embedding_dim: int,
+    failure_mode: str = "no_results",
 ) -> tuple:
     """Build the degraded retrieval event for a ZERO-RESULT search (W3R-6,
     v0.2.102).
@@ -180,6 +185,8 @@ def stage_no_results_event(
     so "no event" was indistinguishable from "no search" — censoring the
     query-distribution + failure-rate signal (the MCP ``hybrid_search`` path
     has always emitted a degraded ``failure_mode`` event on total failure).
+    ``failure_mode`` is ``"all_excluded"`` when notes were found but every one
+    sits in a folder left out of automatic notes: not a failed search.
     The event (``nodes=[]``, ``failure_mode="no_results"``) goes through the
     same consumer gate (``_retrieval_emit_has_consumer`` — local logging off
     AND no upload consent ⇒ no event) and the same emit machinery as a
@@ -218,7 +225,7 @@ def stage_no_results_event(
             task_id=f"{task_type.removesuffix('_kg_search')}_{_uuid.uuid4().hex[:8]}",
             task_type=task_type,
             session_id=resolve_session_id(""),
-            failure_mode="no_results",
+            failure_mode=failure_mode,
         )
         if getattr(args, "hook_format", False):
             return tuple(deferred_events) + (DeferredEmit(ev),)
@@ -337,6 +344,7 @@ async def main():
         inject_exclude_folders()
         if gate is not None and gate.exclude_folders else ()
     )
+    emptied_by_exclusion: list[str] = []
     if args.injection_profile and gate is None:
         # A profile with NO KG leg (§2.1: bash_search / grep) must never
         # reach this script from the router; if it does, stay silent rather
@@ -495,17 +503,17 @@ async def main():
                     _note_query_failure(coll_name)
                     continue
                 c_vector, c_target = await _vector_for(coll_name, q_text, q_vector)
-                try:
+                def _query(n: int) -> list:
                     if EMBEDDING_SOURCE == "weaviate":
-                        primary = coll.query.near_text(
+                        found = coll.query.near_text(
                             query=q_text,
-                            limit=q_limit,
+                            limit=n,
                             return_metadata=["distance"],
                         )
                     else:
                         nv_kwargs: dict[str, Any] = dict(
                             near_vector=c_vector,
-                            limit=q_limit,
+                            limit=n,
                             return_metadata=["distance"],
                             # F-G: ask Weaviate to return the per-object vector so
                             # we can attach `emb` (and thus n_emb) on the hook path.
@@ -513,38 +521,51 @@ async def main():
                         )
                         if q_target := c_target:
                             nv_kwargs["target_vector"] = q_target
-                        primary = coll.query.near_vector(**nv_kwargs)
+                        found = coll.query.near_vector(**nv_kwargs)
+                    return list(found.objects or [])
+
+                def _allowed(objects: list) -> list:
+                    """The (object, formatted row) pairs this search may use."""
+                    # v0.2.102 W4-G: per-node `cross_project_access` — a row
+                    # from a NON-SELF collection (shared / peer) restricted to
+                    # another project never reaches an injection. One home:
+                    # `vco_lib.kg_node_access` via the server wrapper, the same
+                    # filter the MCP fan-out applies.
+                    rows = [
+                        (obj, _format_obj(obj, coll_name, obj.metadata.distance))
+                        for obj in _filter_cross_project_access(
+                            objects, is_self=(coll_name == KG_COLLECTION))
+                    ]
+                    if not excluded_folders:
+                        return rows
+                    # Folders left out of automatic notes. Object and row go
+                    # together: the vector attached below belongs to the object.
+                    return [
+                        (obj, row) for obj, row in rows
+                        if not inject_path_excluded(
+                            row.get("file_path", "") or "", excluded_folders,
+                            project_root=os.environ.get("CLAUDE_PROJECT_DIR", ""))
+                    ]
+
+                try:
+                    found = _query(q_limit)
                 except Exception:
                     _note_query_failure(coll_name)
                     continue
-                # v0.2.102 W4-G: per-node `cross_project_access` — a row
-                # from a NON-SELF collection (shared / peer) restricted to
-                # another project never reaches an injection. One home:
-                # `vco_lib.kg_node_access` via the server wrapper, the same
-                # filter the MCP fan-out applies.
-                primary_objects = _filter_cross_project_access(
-                    list(primary.objects or []),
-                    is_self=(coll_name == KG_COLLECTION),
-                )
-                if not primary_objects:
+                kept = _allowed(found)
+                if excluded_folders and len(kept) < len(found) >= q_limit:
+                    # Results are chunks: one long excluded note can fill the
+                    # whole page. Look further, keep the page's size.
+                    try:
+                        kept = _allowed(_query(q_limit * _EXCLUDE_REFILL))[:q_limit]
+                    except Exception:
+                        _note_query_failure(coll_name)
+                if not kept:
+                    if excluded_folders and found:
+                        emptied_by_exclusion.append(coll_name)
                     continue
-                coll_formatted = [
-                    _format_obj(obj, coll_name, obj.metadata.distance)
-                    for obj in primary_objects
-                ]
-                # Injection-only folder exclusion: do it on the over-fetched
-                # candidates before chunk enrichment, query-chunk combining,
-                # ranking, telemetry and the final top-N cut. The next eligible
-                # candidate therefore fills a freed place. Explicit searches
-                # (gate=None) and the prompt profile never enter this branch.
-                if excluded_folders:
-                    coll_formatted = [
-                        row for row in coll_formatted
-                        if not inject_path_excluded(
-                            row.get("file_path", "") or "", excluded_folders)
-                    ]
-                    if not coll_formatted:
-                        continue
+                primary_objects = [obj for obj, _row in kept]
+                coll_formatted = [row for _obj, row in kept]
                 # F-G: attach the matched node's active-slot vector (mirrors the
                 # MCP emb-enrichment block). Soft-fail per result.
                 if q_vector is not None:
@@ -625,6 +646,7 @@ async def main():
                 embedding_source=EMBEDDING_SOURCE,
                 embedding_model=EMBEDDING_MODEL,
                 embedding_dim=_embedding_dim_for(EMBEDDING_MODEL),
+                failure_mode="all_excluded" if emptied_by_exclusion else "no_results",
             )
             if args.hook_format and gate is None:
                 print(f"KG: no-results | query='{args.query}' | limit={args.limit}")

@@ -29,7 +29,7 @@ def _service_free(monkeypatch):
 def _search(monkeypatch, capsys, tmp_path: Path, profile: str | None = "edit",
             *, paths: dict[str, str] | None = None,
             distances: dict[str, float] | None = None,
-            oversized: bool = False, capture_pipeline: bool = False):
+            oversized: bool = False, capture_pipeline: bool = False, rows=None):
     from claude_mcp_servers.rl_client import query_chunking, search_pipeline
     from weaviate_mcp import server
 
@@ -37,7 +37,8 @@ def _search(monkeypatch, capsys, tmp_path: Path, profile: str | None = "edit",
     state: dict = {}
     install_fakes(
         server, search_pipeline, state=state, patch=monkeypatch.setattr,
-        cfg={"collections": ["Example_KnowledgeGraph"], "no_pending_staging": True},
+        cfg={"collections": ["Example_KnowledgeGraph"], "no_pending_staging": True,
+             "collection_behaviour": {"Example_KnowledgeGraph": rows} if rows else {}},
     )
     paths = paths or {}
     distances = distances or {}
@@ -66,6 +67,7 @@ def _search(monkeypatch, capsys, tmp_path: Path, profile: str | None = "edit",
 
         async def capture(request):
             state["pipeline_titles"] = [row["title"] for row in request.candidates]
+            state["pipeline_embs"] = {row["title"]: row.get("emb") for row in request.candidates}
             return await real_rerank(request)
 
         monkeypatch.setattr(search_pipeline, "rerank_and_emit", capture)
@@ -173,6 +175,8 @@ def test_unset_default_none_and_custom_environment_values():
 
 
 def test_cache_key_contains_the_effective_exclude_list(monkeypatch):
+    scripts = Path(__file__).resolve().parent.parent / "claude_mcp_servers" / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
     import hook_context_router as router
 
     plan = router._Plan()
@@ -202,3 +206,63 @@ def test_a_relative_path_matches_from_the_project_folder(path, left_out):
     from vco_lib.inject_intent import inject_path_excluded
 
     assert inject_path_excluded(path, ("docs",), windows=False) is left_out
+
+
+def _rows_with_own_vectors(titles):
+    from tests.common.rl_kg_search_harness import ACTIVE_SLOT, FakeObj
+
+    objects = []
+    for n, title in enumerate(titles):
+        obj = FakeObj(title, "Example_KnowledgeGraph", 0.10 + n * 0.001)
+        obj.vector[ACTIVE_SLOT] = [0.1 * (n + 1)] * 1024
+        objects.append(obj)
+    return lambda limit: objects[:limit]
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_a_kept_note_keeps_its_own_vector(monkeypatch, capsys, tmp_path, oversized):
+    """The vector goes to the reranker and into the training records."""
+    _out, state = _search(
+        monkeypatch, capsys, tmp_path, oversized=oversized, capture_pipeline=True,
+        rows=_rows_with_own_vectors(["handoff", "useful"]),
+        paths={"handoff": HANDOFF, "useful": USEFUL},
+    )
+    assert state["pipeline_titles"] == ["useful"]
+    assert state["pipeline_embs"]["useful"] == [0.2] * 1024
+
+
+def test_a_long_excluded_note_does_not_use_up_the_page(monkeypatch, capsys, tmp_path):
+    """Results are chunks: six of one handoff come before the useful note."""
+    titles = [f"handoff-{n}" for n in range(6)] + ["useful"]
+    paths = {title: HANDOFF for title in titles}
+    paths["useful"] = USEFUL
+    out, state = _search(monkeypatch, capsys, tmp_path, rows=_rows_with_own_vectors(titles),
+                         paths=paths, capture_pipeline=True)
+    assert "useful" in out and "handoff" not in out
+    assert state["queried"] == ["Example_KnowledgeGraph"] * 2
+
+
+def test_nothing_excluded_costs_no_second_query(monkeypatch, capsys, tmp_path):
+    _out, state = _search(monkeypatch, capsys, tmp_path, paths={
+        "Example_KnowledgeGraph-node-a": USEFUL, "Example_KnowledgeGraph-node-b": USEFUL})
+    assert state["queried"] == ["Example_KnowledgeGraph"]
+
+
+@pytest.mark.parametrize("path, reason", [(HANDOFF, "all_excluded"), (None, "no_results")])
+def test_an_emptied_search_is_not_recorded_as_a_failed_one(
+        monkeypatch, capsys, tmp_path, path, reason):
+    from claude_mcp_servers.rl_client import search_pipeline
+
+    monkeypatch.setattr(search_pipeline, "_retrieval_emit_has_consumer", lambda: True)
+    rows = _rows_with_own_vectors(["handoff"] if path else [])
+    _out, state = _search(monkeypatch, capsys, tmp_path, rows=rows,
+                          paths={"handoff": path} if path else {})
+    assert [event.get("failure_mode") for event in state["emitted"]] == [reason]
+
+
+def test_a_folder_above_the_project_does_not_count():
+    from vco_lib.inject_intent import inject_path_excluded
+
+    root = "/home/u/docs/proj"
+    assert not inject_path_excluded(f"{root}/knowledge/a.md", ("docs",), project_root=root)
+    assert inject_path_excluded(f"{root}/docs/a.md", ("docs",), project_root=root)

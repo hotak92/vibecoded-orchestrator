@@ -760,7 +760,8 @@ def main(argv: Optional[list] = None) -> int:
             "throttle). The only mutating flag on this otherwise read-only "
             "tool — explicit trigger for opted-out users / freshly-tightened "
             "retention bounds (v0.2.75 NEW-2). Covers the rows of EVERY "
-            "project on this machine, whatever their own retention settings."
+            "project on this machine, with the retention settings of the shell "
+            "it runs in: with RL_EVENTS_RETENTION_DISABLED set there, it does nothing."
         ),
     )
     args = parser.parse_args(argv)

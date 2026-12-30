@@ -1363,12 +1363,14 @@ def inject_exclude_folders(env: Optional[Mapping[str, str]] = None) -> Tuple[str
 
 
 def inject_path_excluded(file_path: str, folders: Sequence[str], *,
-                         windows: Optional[bool] = None) -> bool:
+                         windows: Optional[bool] = None,
+                         project_root: str = "") -> bool:
     """Match complete, consecutive path segments, with either separator.
 
     A relative stored path matches from its first segment (``docs`` is not
-    ``packages/x/docs``). An absolute one matches wherever the folder's
-    segments occur: its project root is not known here.
+    ``packages/x/docs``), and so does an absolute one inside ``project_root``.
+    Any other absolute path matches wherever the folder's segments occur: the
+    project it belongs to is not known here.
     Case folds on Windows only.
     """
     fold_case = os.name == "nt" if windows is None else windows
@@ -1382,6 +1384,9 @@ def inject_path_excluded(file_path: str, folders: Sequence[str], *,
 
     candidate = parts(file_path)
     absolute = re.match(r"[/\\]|[A-Za-z]:", (file_path or "").strip()) is not None
+    root = parts(project_root)
+    if absolute and root and candidate[:len(root)] == root:
+        candidate, absolute = candidate[len(root):], False
     for folder in folders:
         excluded = parts(folder)
         width = len(excluded)

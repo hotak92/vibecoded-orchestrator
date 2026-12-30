@@ -850,6 +850,24 @@ mod tests {
 
     /// A task that spans an unowned and a registered project moves only its
     /// unowned rows: the task is completed inside the scope, never outside.
+    /// Not being able to read `projects` is an error, never "nobody is
+    /// registered": nothing is archived or deleted.
+    #[test]
+    fn unowned_prune_without_a_readable_projects_table_deletes_nothing() {
+        let db = Db::open_in_memory().unwrap();
+        seed_scopes(&db);
+        let before = left_by_scope(&db);
+        db.lock()
+            .execute_batch("PRAGMA foreign_keys = OFF; ALTER TABLE projects RENAME TO gone;")
+            .unwrap();
+        let arch = tempfile::tempdir().unwrap();
+        assert!(db
+            .prune_rl_events(Some(i64::MAX), None, &PruneScope::Unowned, arch.path())
+            .is_err());
+        assert_eq!(left_by_scope(&db), before);
+        assert_eq!(std::fs::read_dir(arch.path()).unwrap().count(), 0);
+    }
+
     #[test]
     fn unowned_scope_completes_a_task_inside_the_scope() {
         let db = Db::open_in_memory().unwrap();

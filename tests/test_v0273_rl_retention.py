@@ -331,7 +331,8 @@ def _prune_body_sent(monkeypatch, **kw) -> dict:
 
 def test_unknown_project_request_names_the_unowned_scope(monkeypatch):
     body = _prune_body_sent(monkeypatch, project_id=None)
-    assert body == {"cutoff_ms": 10, "scope": "unowned"}
+    # The empty id: a hub from before `scope` reads a missing one as "all".
+    assert body == {"cutoff_ms": 10, "scope": "unowned", "project_id": ""}
 
 
 def test_known_project_request_names_the_project(monkeypatch):

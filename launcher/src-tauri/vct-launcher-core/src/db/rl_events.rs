@@ -1613,6 +1613,7 @@ mod tests {
                 Some(PruneScope::Project("proj-a".to_string())),
             ),
             (Some("unowned"), None, Some(PruneScope::Unowned)),
+            (Some("unowned"), Some(""), Some(PruneScope::Unowned)),
             (Some("all"), None, Some(PruneScope::All)),
             (None, None, Some(PruneScope::Unowned)),
             (Some("unowned"), Some("proj-a"), None),

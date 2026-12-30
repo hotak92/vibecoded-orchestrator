@@ -647,6 +647,11 @@ def post_rl_prune(
     body_obj["scope"] = scope or ("project" if project_id else "unowned")
     if project_id:
         body_obj["project_id"] = str(project_id)
+    elif body_obj["scope"] == "unowned":
+        # A hub from before `scope` ignores that key and reads "no project_id"
+        # as every project. An empty one selects nothing there, and this hub
+        # reads it as none.
+        body_obj["project_id"] = ""
 
     try:
         body = json.dumps(body_obj).encode("utf-8")
