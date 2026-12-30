@@ -30,6 +30,12 @@ def _rust_grammar_installed() -> bool:
     return importlib.util.find_spec("tree_sitter_rust") is not None
 
 
+def _tsx_grammar_installed() -> bool:
+    if importlib.util.find_spec("tree_sitter") is None:
+        return False
+    return importlib.util.find_spec("tree_sitter_typescript") is not None
+
+
 def _load_analyzer_module() -> types.ModuleType:
     spec = importlib.util.spec_from_file_location(
         "_xref_analyze_code_graph", str(_ANALYZER_PATH)
@@ -141,6 +147,39 @@ def test_rust_call_names_written_through_facade() -> None:
     # The resolvable call (helper → u-helper) became a calls reference edge.
     assert ("u-caller", "calls", "u-helper") in inst.functions_collection.data.refs
     assert stats["calls"] >= 1
+
+
+@pytest.mark.skipif(
+    not _tsx_grammar_installed(),
+    reason="codegraph-ts extra not installed (tree_sitter_typescript absent)",
+)
+def test_tsx_component_call_names_written_through_facade() -> None:
+    """The stored TypeScript row's file_path selects the TSX grammar."""
+    mod = _load_analyzer_module()
+    rows = {
+        "u-page": {
+            "full_name": "ui.Page",
+            "function_body": "function Page() { return <Widget />; }",
+            "language": "typescript",
+            "file_path": "src/Page.tsx",
+            "total_chunks": 1,
+        },
+        "u-widget": {
+            "full_name": "ui.Widget",
+            "function_body": "function Widget() { return <div />; }",
+            "language": "typescript",
+            "file_path": "src/Widget.tsx",
+            "total_chunks": 1,
+        },
+    }
+    inst = _wire(mod, rows, {"ui.Page": "u-page", "ui.Widget": "u-widget"})
+
+    stats = inst.create_cross_references(changed_files=None)
+
+    written = inst.functions_collection.data.updates.get("u-page", {})
+    assert written.get("call_names") == ["Widget"]
+    assert ("u-page", "calls", "u-widget") in inst.functions_collection.data.refs
+    assert stats["calls"] == 1
 
 
 def test_rust_leave_alone_when_extra_absent() -> None:

@@ -80,7 +80,7 @@ def main():
             fh.write("\\n")
     if "--indexed-revision" in ns.rest:
         print("CODE-REV: stubrev000")
-    print("CODE: stub.symbol | function | def stub.py:1 | callers: (none) | src=stub.py")
+    print("CODE: stub.symbol | function | def stub.py:1 | callers: none found | src=stub.py")
     return 0
 '''
 

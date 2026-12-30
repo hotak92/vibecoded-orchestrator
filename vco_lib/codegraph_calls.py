@@ -85,6 +85,10 @@ _PYTHON_LANG = "python"
 # then reduces it to the trailing identifier — so one query per grammar covers
 # free calls, method calls and namespaced calls uniformly.
 _CallSpec = Tuple[str, Optional[str]]
+_JSX_CALL_QUERY = (
+    "(jsx_opening_element name: (_) @jsx_callee)\n"
+    "(jsx_self_closing_element name: (_) @jsx_callee)"
+)
 _CALL_QUERIES: Dict[str, _CallSpec] = {
     "rust": (
         "(call_expression function: (_) @callee)",
@@ -120,11 +124,17 @@ _CALL_QUERIES: Dict[str, _CallSpec] = {
     ),
     "javascript": (
         "(call_expression function: (_) @callee)",
-        None,
+        _JSX_CALL_QUERY,
     ),
     "typescript": (
         "(call_expression function: (_) @callee)",
         None,
+    ),
+    # Internal grammar-dispatch key for a stored TypeScript row from `.tsx`.
+    # Plain TypeScript has no JSX node types, so its query must stay separate.
+    "tsx": (
+        "(call_expression function: (_) @callee)",
+        _JSX_CALL_QUERY,
     ),
 }
 
@@ -293,15 +303,21 @@ def _extract_treesitter_calls(lang: str, body: str) -> Optional[List[str]]:
             captures = cursor.captures(tree.root_node)
         except Exception:  # noqa: BLE001 — query mismatch on a body → skip
             continue
-        for node in captures.get("callee", []):
-            name = _leaf_name(node)
-            if name and name not in seen:
-                seen.add(name)
-                calls.append(name)
+        for capture_name, is_jsx in (("callee", False), ("jsx_callee", True)):
+            for node in captures.get(capture_name, []):
+                name = _leaf_name(node)
+                # JSX lower-case names are HTML; fragments have no name node.
+                if is_jsx and (not name or not name[:1].isupper()):
+                    continue
+                if name and name not in seen:
+                    seen.add(name)
+                    calls.append(name)
     return calls
 
 
-def extract_call_names(language: str, body: str) -> Optional[List[str]]:
+def extract_call_names(
+    language: str, body: str, file_path: str = ""
+) -> Optional[List[str]]:
     """Extract the names of functions/methods called within ``body``.
 
     Args:
@@ -309,6 +325,8 @@ def extract_call_names(language: str, body: str) -> Optional[List[str]]:
             stamped by ``analyze_code_graph._canonical_lang_id``. Unknown or
             unsupported ids return ``None``.
         body: the function/method source body.
+        file_path: stored source path; its ``.tsx`` suffix selects the TSX
+            grammar for a row whose canonical language is ``typescript``.
 
     Returns:
         An ordered, de-duplicated ``list[str]`` of called names, OR ``None``
@@ -326,16 +344,24 @@ def extract_call_names(language: str, body: str) -> Optional[List[str]]:
         return None
     if not body:
         return []
-    return _extract_treesitter_calls(lang, body)
+    grammar = (
+        "tsx"
+        if lang == "typescript" and str(file_path or "").lower().endswith(".tsx")
+        else lang
+    )
+    return _extract_treesitter_calls(grammar, body)
 
 
 def call_grammars(language: str) -> "frozenset[str]":
     """Grammar ids CALL extraction needs for a code-graph language (dispatch
-    key): the language's own grammar when it has a call query, ``javascript``
-    for Svelte (its ``<script>`` blocks are passed as JavaScript), none for
-    Python (``ast``) and the languages excluded above."""
+    key): the language's own grammar when it has a call query, both TypeScript
+    factories for its plain and TSX bodies, ``javascript`` for Svelte (its
+    ``<script>`` blocks are passed as JavaScript), none for Python (``ast``)
+    and the languages excluded above."""
     if language == "svelte":
         return frozenset({"javascript"})
+    if language == "typescript":
+        return frozenset({"typescript", "tsx"})
     return frozenset({language}) if language in _CALL_QUERIES else frozenset()
 
 
@@ -351,6 +377,8 @@ def supported_call_languages() -> "frozenset[str]":
     """
     available = {_PYTHON_LANG}
     for lang in _CALL_QUERIES:
+        if lang == "tsx":  # grammar dispatch key, not a stored language id
+            continue
         if _load_runtime(lang) is not None:
             available.add(lang)
     return frozenset(available)

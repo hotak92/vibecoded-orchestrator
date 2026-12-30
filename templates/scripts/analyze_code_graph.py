@@ -5449,7 +5449,12 @@ class CodeGraphAnalyzer:
                 _row_lang = _canonical_lang_id(
                     str(_lang_raw) if _lang_raw else ""
                 ) or "python"
-                call_names = _extract_call_names(_row_lang, body)
+                call_names = _extract_call_names(
+                    _row_lang, body,
+                    file_path=str(
+                        (canonical.properties or {}).get("file_path") or _row_file
+                    ),
+                )
                 if call_names is None:
                     # No extractor for this language (or the body failed to
                     # parse) → keep today's behaviour: no call edges for it.
