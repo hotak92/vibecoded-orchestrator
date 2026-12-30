@@ -160,10 +160,10 @@ def test_merged_and_clean_worktree_is_listed(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     wt = _worktree_with_commit(tmp_path, repo, "wt-merged", "feature")
     out = _report(repo)
-    assert str(wt) in out
+    assert wt.as_posix() in out
     assert "branch feature" in out
-    assert f"git -C {repo} worktree remove {wt}" in out
-    assert f"git -C {repo} branch -d feature" in out
+    assert f"git -C {repo.as_posix()} worktree remove {wt.as_posix()}" in out
+    assert f"git -C {repo.as_posix()} branch -d feature" in out
     assert "Never use --force" in out
     assert len(out) <= mw.MAX_CHARS
 
@@ -278,7 +278,7 @@ def test_ignored_env_is_named_and_no_remove_command(tmp_path: Path) -> None:
     wt = _worktree_with_commit(tmp_path, repo, "wt-env", "envwork")
     (wt / ".env").write_text("SECRET=1\n", encoding="utf-8")
     out = _report(repo)
-    assert str(wt) in out
+    assert wt.as_posix() in out
     assert "ignored files not known build/dependency output: .env" in out
     assert "worktree remove" not in out
     assert "git -C" not in out
@@ -290,7 +290,7 @@ def test_ignored_build_output_only_still_gets_the_remove_command(tmp_path: Path)
     (wt / "target").mkdir()
     (wt / "target" / "CACHEDIR.TAG").write_text("cache\n", encoding="utf-8")
     out = _report(repo)
-    assert f"git -C {repo} worktree remove {wt}" in out
+    assert f"git -C {repo.as_posix()} worktree remove {wt.as_posix()}" in out
     assert "ignored files not known build/dependency output" not in out
 
 
@@ -300,8 +300,8 @@ def test_path_with_space_is_quoted(tmp_path: Path) -> None:
     repo = _repo(base, "proj dir")
     wt = _worktree_with_commit(base, repo, "wt with space", "feat-x")
     out = _report(repo)
-    assert f"git -C '{repo}' worktree remove '{wt}'" in out
-    assert f"git -C '{repo}' branch -d feat-x" in out
+    assert f"git -C '{repo.as_posix()}' worktree remove '{wt.as_posix()}'" in out
+    assert f"git -C '{repo.as_posix()}' branch -d feat-x" in out
 
 
 @pytest.mark.parametrize("value, posix, windows", [
@@ -326,8 +326,8 @@ def test_hub_unreachable_still_reports_the_project_root(tmp_path: Path) -> None:
     wt = _worktree_with_commit(tmp_path, repo, "wt-hub", "hubwork")
     # _env pins VCT_HUB_PORT=9: no hub answers for the project's code folders.
     out = _report(repo)
-    assert str(wt) in out
-    assert f"git -C {repo} worktree remove {wt}" in out
+    assert wt.as_posix() in out
+    assert f"git -C {repo.as_posix()} worktree remove {wt.as_posix()}" in out
 
 
 def test_at_most_five_worktrees_plus_a_count(tmp_path: Path) -> None:
@@ -360,8 +360,8 @@ def test_sh_hook_emits_additional_context(tmp_path: Path) -> None:
     data = json.loads(proc.stdout)
     assert data["hookSpecificOutput"]["hookEventName"] == "SessionStart"
     ctx = data["hookSpecificOutput"]["additionalContext"]
-    assert str(wt) in ctx
-    assert f"git -C {repo} worktree remove {wt}" in ctx
+    assert wt.as_posix() in ctx
+    assert f"git -C {repo.as_posix()} worktree remove {wt.as_posix()}" in ctx
 
 
 @pytest.mark.skipif(_BASH is None, reason="bash required")
@@ -393,5 +393,5 @@ def test_ps1_hook_emits_additional_context(tmp_path: Path) -> None:
     data = json.loads(proc.stdout)
     assert data["hookSpecificOutput"]["hookEventName"] == "SessionStart"
     ctx = data["hookSpecificOutput"]["additionalContext"]
-    assert str(wt) in ctx
-    assert f"git -C {repo} worktree remove {wt}" in ctx
+    assert wt.as_posix() in ctx
+    assert f"git -C {repo.as_posix()} worktree remove {wt.as_posix()}" in ctx
