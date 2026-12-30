@@ -37,8 +37,8 @@ def _search(monkeypatch, capsys, tmp_path: Path, profile: str | None = "edit",
     state: dict = {}
     install_fakes(
         server, search_pipeline, state=state, patch=monkeypatch.setattr,
-        cfg={"collections": ["Example_KnowledgeGraph"], "no_pending_staging": True,
-             "collection_behaviour": {"Example_KnowledgeGraph": rows} if rows else {}},
+        cfg={"collections": ["Acme_KnowledgeGraph"], "no_pending_staging": True,
+             "collection_behaviour": {"Acme_KnowledgeGraph": rows} if rows else {}},
     )
     paths = paths or {}
     distances = distances or {}
@@ -78,8 +78,8 @@ def _search(monkeypatch, capsys, tmp_path: Path, profile: str | None = "edit",
 
 def _paths() -> dict[str, str]:
     return {
-        "Example_KnowledgeGraph-node-a": HANDOFF,
-        "Example_KnowledgeGraph-node-b": USEFUL,
+        "Acme_KnowledgeGraph-node-a": HANDOFF,
+        "Acme_KnowledgeGraph-node-b": USEFUL,
     }
 
 
@@ -90,7 +90,7 @@ def test_automatic_profiles_skip_handoffs_and_fill_the_freed_place(
     assert "node-b" in out
     assert "node-a" not in out
     emitted_titles = [node["title"] for event in state["emitted"] for node in event["nodes"]]
-    assert "Example_KnowledgeGraph-node-a" not in emitted_titles
+    assert "Acme_KnowledgeGraph-node-a" not in emitted_titles
 
 
 @pytest.mark.parametrize("profile", ["prompt", None])
@@ -108,7 +108,7 @@ def test_none_disables_exclusion(monkeypatch, capsys, tmp_path):
 
 def test_all_excluded_candidates_stay_silent(monkeypatch, capsys, tmp_path):
     paths = _paths()
-    paths["Example_KnowledgeGraph-node-b"] = ".claude/context/handoffs/older.md"
+    paths["Acme_KnowledgeGraph-node-b"] = ".claude/context/handoffs/older.md"
     out, _state = _search(monkeypatch, capsys, tmp_path, paths=paths)
     assert out == ""
 
@@ -116,7 +116,7 @@ def test_all_excluded_candidates_stay_silent(monkeypatch, capsys, tmp_path):
 def test_custom_list_excludes_its_own_folder(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv("VCO_INJECT_EXCLUDE", "docs/old")
     paths = _paths()
-    paths["Example_KnowledgeGraph-node-a"] = "docs/old/obsolete.md"
+    paths["Acme_KnowledgeGraph-node-a"] = "docs/old/obsolete.md"
     out, _state = _search(monkeypatch, capsys, tmp_path, paths=paths)
     assert "node-b" in out
     assert "node-a" not in out
@@ -125,7 +125,7 @@ def test_custom_list_excludes_its_own_folder(monkeypatch, capsys, tmp_path):
 def test_custom_list_replaces_the_default(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv("VCO_INJECT_EXCLUDE", "docs/old")
     paths = _paths()
-    paths["Example_KnowledgeGraph-node-b"] = "docs/old/obsolete.md"
+    paths["Acme_KnowledgeGraph-node-b"] = "docs/old/obsolete.md"
     out, _state = _search(monkeypatch, capsys, tmp_path, paths=paths)
     assert "node-a" in out
     assert "node-b" not in out
@@ -137,15 +137,15 @@ def test_filter_precedes_chunk_combining_and_the_reranker(monkeypatch, capsys, t
         capture_pipeline=True,
     )
     assert "node-b" in out and "node-a" not in out
-    assert state["pipeline_titles"] == ["Example_KnowledgeGraph-node-b"]
+    assert state["pipeline_titles"] == ["Acme_KnowledgeGraph-node-b"]
 
 
 def test_multi_chunk_render_receives_only_the_allowed_candidate(monkeypatch, capsys, tmp_path):
     out, _state = _search(
         monkeypatch, capsys, tmp_path, "agent_brief", paths=_paths(),
         distances={
-            "Example_KnowledgeGraph-node-a": 0.01,
-            "Example_KnowledgeGraph-node-b": 0.05,
+            "Acme_KnowledgeGraph-node-a": 0.01,
+            "Acme_KnowledgeGraph-node-b": 0.05,
         },
     )
     assert "node-b" in out and "3 CHUNKS" in out
@@ -213,7 +213,7 @@ def _rows_with_own_vectors(titles):
 
     objects = []
     for n, title in enumerate(titles):
-        obj = FakeObj(title, "Example_KnowledgeGraph", 0.10 + n * 0.001)
+        obj = FakeObj(title, "Acme_KnowledgeGraph", 0.10 + n * 0.001)
         obj.vector[ACTIVE_SLOT] = [0.1 * (n + 1)] * 1024
         objects.append(obj)
     return lambda limit: objects[:limit]
@@ -239,13 +239,13 @@ def test_a_long_excluded_note_does_not_use_up_the_page(monkeypatch, capsys, tmp_
     out, state = _search(monkeypatch, capsys, tmp_path, rows=_rows_with_own_vectors(titles),
                          paths=paths, capture_pipeline=True)
     assert "useful" in out and "handoff" not in out
-    assert state["queried"] == ["Example_KnowledgeGraph"] * 2
+    assert state["queried"] == ["Acme_KnowledgeGraph"] * 2
 
 
 def test_nothing_excluded_costs_no_second_query(monkeypatch, capsys, tmp_path):
     _out, state = _search(monkeypatch, capsys, tmp_path, paths={
-        "Example_KnowledgeGraph-node-a": USEFUL, "Example_KnowledgeGraph-node-b": USEFUL})
-    assert state["queried"] == ["Example_KnowledgeGraph"]
+        "Acme_KnowledgeGraph-node-a": USEFUL, "Acme_KnowledgeGraph-node-b": USEFUL})
+    assert state["queried"] == ["Acme_KnowledgeGraph"]
 
 
 @pytest.mark.parametrize("path, reason", [(HANDOFF, "all_excluded"), (None, "no_results")])
