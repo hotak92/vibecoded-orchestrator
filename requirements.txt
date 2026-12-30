@@ -97,7 +97,7 @@ transformers>=4.40.0,<4.50.0
 # source with Rust + OpenSSL. MUST MATCH pyproject.toml [mcp]; locked by
 # tests/test_v02113_intel_mac_requirements.py.
 torch>=2.11.0; sys_platform != "darwin" or platform_machine != "x86_64"
-torch==2.2.2; sys_platform == "darwin" and platform_machine == "x86_64" and python_version < "3.13"
+torch==2.13.0; sys_platform == "darwin" and platform_machine == "x86_64" and python_version < "3.13"
 numpy<2; sys_platform == "darwin" and platform_machine == "x86_64" and python_version < "3.13"
 cryptography<49; sys_platform == "darwin" and platform_machine == "x86_64"
 
