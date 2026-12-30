@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Install and update now set `"autoCompactWindow": 1000000` once in your Claude Code user settings, for every project on
   the machine. Long chats use more tokens. A value you already have is kept, a size you save with `/autocompact` wins, and
   if you remove the key VCO does not put it back.
+- **The "Pending VCO action" block in `CLAUDE.md` now appears only when something needs doing.** When a deferral ledger
+  holds only records or notes about the machine, `UPDATE_DEFERRED.md` is still written with every entry, but no block
+  is added to `CLAUDE.md`: a block already there is removed, and a file without one is left unchanged.
 
 ### Fixed
 

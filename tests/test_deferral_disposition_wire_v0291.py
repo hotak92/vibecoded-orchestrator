@@ -257,6 +257,7 @@ class SplitAndReminderTests(unittest.TestCase):
     def test_reminder_split_is_singular_for_one_record(self):
         (self.folder / "CLAUDE.md").write_text("# Project\n", encoding="utf-8")
         report = DeferralReport()
+        report.add_entry(_entry("bundle_user_modified_preserved"))
         report.add_entry(_entry("kg_access_phantom_repaired", severity="info"))
         report.write(self.folder)
         claude_md = (self.folder / "CLAUDE.md").read_text(encoding="utf-8")
@@ -306,9 +307,13 @@ class SplitAndReminderTests(unittest.TestCase):
             "bundle_user_modified_preserved",
             disposition="informational_record",
         ))
+        report.add_entry(_entry(
+            "dual_ollama_detected",
+            disposition="action_required",
+        ))
         report.write(self.folder)
         claude_md = (self.folder / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertIn("**0 actionable**", claude_md)
+        self.assertIn("**1 actionable**", claude_md)
         self.assertIn("1 informational/record.", claude_md)
 
     def test_reminder_block_is_stripped_when_the_ledger_empties(self):
