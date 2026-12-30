@@ -70,6 +70,7 @@ def _citation(task_id: str) -> dict[str, Any]:
         "task_id": task_id,
         "cosine_sims": {"NodeA": 0.92, "NodeB": 0.31},
         "literal_cited": {"NodeA": True, "NodeB": False},
+        "literal_rule": 2,
     }
 
 

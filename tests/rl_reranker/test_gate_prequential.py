@@ -64,7 +64,7 @@ def _event(idx: int, cites: bool) -> dict:
                       "linked_embs": [], "linked_type_names": []})
     return {"nodes_packed": nodes, "query_emb": q.tolist(),
             "cosine_sims": {f"n{i}": 0.9 - 0.1 * i for i in range(N_NODES)},
-            "literal_cited": {"n0": True} if cites else {},
+            "literal_rule": 2, "literal_cited": {"n0": True} if cites else {},
             "cross_encoder_cited": None}
 
 

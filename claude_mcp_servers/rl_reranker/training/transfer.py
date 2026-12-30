@@ -55,6 +55,8 @@ from typing import Any, Optional
 
 import numpy as np
 
+from vco_lib.rl_training_targets import LITERAL_RULE
+
 from . import eval_harness
 from . import shard_trainer as st
 from ..rl_model import NODE_TYPES, TYPE_CODE_OTHER
@@ -499,7 +501,8 @@ def export_task(shard: Any, qi: int) -> "tuple[dict[str, Any], np.ndarray]":
         "nodes_packed": nodes,
         "query_emb": np.asarray(vec[int(q["vec"][qi])], dtype=np.float32),
         "cosine_sims": cos,
-        "literal_cited": lit,
+        "literal_cited": lit,  # already clean: the export applied the rule
+        "literal_rule": LITERAL_RULE,
         "cross_encoder_cited": None,
     }
     return task, s["target"][order].astype(np.float32)
