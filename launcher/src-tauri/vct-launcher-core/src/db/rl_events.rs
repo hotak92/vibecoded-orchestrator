@@ -355,16 +355,16 @@ pub enum PruneScope {
 
 impl PruneScope {
     /// The scope of a prune request. `scope` names it and `project_id` goes
-    /// with `"project"`; an absent `scope` keeps its meaning of a request
-    /// that carries only a `project_id` (that project) or nothing (all). An
-    /// unknown value, or a `project_id` beside another scope, is an error —
-    /// never read as "all".
+    /// with `"project"`. An absent `scope` is that project, or `Unowned`
+    /// when there is none: a chat that was open across an update still runs
+    /// the client that sends no scope. An unknown value, or a `project_id`
+    /// beside another scope, is an error. Only the word "all" means all.
     pub fn from_request(scope: Option<&str>, project_id: Option<&str>) -> Result<Self, String> {
         let project_id = project_id.filter(|p| !p.is_empty());
         match (scope, project_id) {
             (None | Some("project"), Some(p)) => Ok(Self::Project(p.to_string())),
-            (None | Some("all"), None) => Ok(Self::All),
-            (Some("unowned"), None) => Ok(Self::Unowned),
+            (None | Some("unowned"), None) => Ok(Self::Unowned),
+            (Some("all"), None) => Ok(Self::All),
             (Some(s), p) => Err(format!("scope {s:?} does not go with project_id {p:?}")),
         }
     }
@@ -398,8 +398,7 @@ fn archive_stem(scope: &PruneScope, rows: &[RlEvent]) -> String {
                 .collect();
             safe
         }
-        PruneScope::Unowned => "unowned".to_string(),
-        PruneScope::All => "all".to_string(),
+        other => other.label().to_string(),
     };
     let lo = rows.iter().map(|r| r.id).min().unwrap_or(0);
     let hi = rows.iter().map(|r| r.id).max().unwrap_or(0);
@@ -1615,7 +1614,7 @@ mod tests {
             ),
             (Some("unowned"), None, Some(PruneScope::Unowned)),
             (Some("all"), None, Some(PruneScope::All)),
-            (None, None, Some(PruneScope::All)),
+            (None, None, Some(PruneScope::Unowned)),
             (Some("unowned"), Some("proj-a"), None),
             (Some("all"), Some("proj-a"), None),
             (Some("project"), None, None),

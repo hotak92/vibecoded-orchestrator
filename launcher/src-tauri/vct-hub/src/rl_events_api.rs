@@ -389,7 +389,7 @@ async fn count_events(
 ///   * `scope` — whose rows: `"project"` (with `project_id`), `"unowned"`
 ///     (rows with no project or an unregistered one: what a session whose
 ///     project is unknown may prune) or `"all"` (a person's explicit request).
-///     Absent: the `project_id`'s rows, or all projects when there is none.
+///     Absent: the `project_id`'s rows, or the unowned ones when there is none.
 ///   * `project_id` — the project of the `"project"` scope.
 ///
 /// An empty body `{}` (all None) is a valid no-op: the DB method deletes
