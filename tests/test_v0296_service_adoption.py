@@ -1276,6 +1276,32 @@ class RebuildCommandOwningNameTests(unittest.TestCase):
         self.assertTrue(cmd.endswith("--force-recreate code_embed weaviate"),
                         cmd)
 
+    def test_files_arm_renders_without_a_folder_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "legacy_compose"
+            identity = containers.ComposeIdentity(
+                "foreignproj", str(work), "compose.yaml,compose.override.yaml")
+            cmd = code_embed_image.rebuild_command(
+                Path(tmp) / "root", "docker compose", identity)
+            expected_body = (
+                f"docker compose -f {work / 'compose.yaml'} "
+                f"-f {work / 'compose.override.yaml'} "
+                "-p foreignproj --profile gpu up -d --build --force-recreate code_embed")
+            self.assertEqual(cmd, compose_env.manual_compose_command(expected_body, cwd=None))
+            self.assertNotEqual(cmd, compose_env.manual_compose_command(expected_body, cwd=str(work)))
+
+    def test_no_files_arm_renders_the_working_folder_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "legacy_compose"
+            identity = containers.ComposeIdentity("foreignproj", str(work), "")
+            cmd = code_embed_image.rebuild_command(
+                Path(tmp) / "root", "docker compose", identity)
+            expected_body = (
+                "docker compose -p foreignproj --profile gpu up -d "
+                "--build --force-recreate code_embed")
+            self.assertEqual(cmd, compose_env.manual_compose_command(expected_body, cwd=str(work)))
+            self.assertNotEqual(cmd, compose_env.manual_compose_command(expected_body, cwd=None))
+
 
 class PostAdoptDeferralClearTests(_TempCase):
     """Constraint: the adoption adds NO new clearing wiring — the existing
