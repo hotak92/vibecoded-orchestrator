@@ -24,7 +24,9 @@ This module is the one home for that:
   Re-run at every project startup, cached by a cheap signature: the mtimes of
   the project's directories (adding, removing or renaming a file changes its
   directory's mtime; editing one does not change the language set). A
-  matching signature costs one ``stat`` per directory and no listing.
+  matching signature costs one ``stat`` per directory and no listing. A
+  directory changed around the scan itself gives no signature: a second
+  change within the same tick of the file system's clock would be invisible.
 * **Offers** (:func:`compute_offers`) — a parser is offered when a project
   needs one of its grammars, the grammar does not load, and the user has not
   declined it for that same need. Never offered: a parser whose grammars all
@@ -66,6 +68,7 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,6 +89,11 @@ PACK_PACKAGE = "tree-sitter-language-pack"
 #: A project with more directories than this is still scanned, but its
 #: directory list is not cached (the signature would cost more than it saves).
 MAX_CACHED_DIRS = 20000
+
+#: A directory changed this close to the scan may change again without a new
+#: mtime (FAT ticks every 2 s, Windows' clock every ~16 ms), so the scan is not
+#: cached then; the next check scans again.
+MTIME_MARGIN_NS = 2_000_000_000
 
 #: pip install timeout for the modal path (the pack's bundle download runs in
 #: the verify step and has its own ~60 s per-attempt timeout).
@@ -300,6 +308,13 @@ def dirs_signature(root: Path, entries: Iterable[Tuple[str, int]]) -> str:
     return h.hexdigest()
 
 
+def settled(entries: Iterable[Tuple[str, int]], started_ns: int) -> bool:
+    """May a walk begun at ``started_ns`` and just finished be remembered by its
+    signature? Not when a directory changed around it (:data:`MTIME_MARGIN_NS`)."""
+    first, last = started_ns - MTIME_MARGIN_NS, time.time_ns() + MTIME_MARGIN_NS
+    return not any(first <= mtime <= last for _, mtime in entries)
+
+
 def cached_signature_matches(root: Path, cached: Dict) -> bool:
     dirs = cached.get("dirs")
     if not isinstance(dirs, list) or not dirs or not cached.get("signature"):
@@ -320,10 +335,11 @@ def project_languages(root: Path, state: Dict) -> List[str]:
     cached = state["projects"].get(key)
     if isinstance(cached, dict) and cached_signature_matches(root, cached):
         return sorted(cached.get("languages") or [])
+    started = time.time_ns()
     languages, dirs = scan_project(root)
     entry: Dict = {"languages": sorted(languages),
                    "scanned_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-    if len(dirs) <= MAX_CACHED_DIRS:
+    if len(dirs) <= MAX_CACHED_DIRS and settled(dirs, started):
         entry["dirs"] = [rel for rel, _ in dirs]
         entry["signature"] = dirs_signature(root, dirs)
     state["projects"][key] = entry

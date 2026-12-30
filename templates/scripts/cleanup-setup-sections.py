@@ -109,6 +109,8 @@ def _parse_root(argv: list[str]) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from vco_lib.console_text import harden_stdio
+    harden_stdio()
     root = _parse_root(list(sys.argv[1:] if argv is None else argv))
     claude_md = root / "CLAUDE.md"
     if not claude_md.exists():

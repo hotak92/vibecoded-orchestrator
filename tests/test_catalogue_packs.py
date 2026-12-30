@@ -53,7 +53,7 @@ GATEWAY_AGENTS = {
     "deepseek-implementer", "deepseek-researcher", "glm-flash-researcher",
     "glm-implementer", "glm-planner", "glm-reviewer",
     "qwen-flash-sweeper", "qwen-implementer",
-    "kimi-implementer", "kimi-reviewer",
+    "kimi-implementer", "kimi-reviewer", "kimi-flash-researcher",
 }
 
 # ── Plan §1.3: the 6 kept default skills, plus api-review (v0.2.104,
@@ -316,8 +316,8 @@ class DescriptionBudgetTests(unittest.TestCase):
     """
 
     def test_scan_covers_exactly_the_default_catalogue(self):
-        # Non-vacuity pin: the budget measures exactly the 28 default
-        # definitions — the 11 free agents + 10 gateway agents + 7 skills
+        # Non-vacuity pin: the budget measures exactly the 29 default
+        # definitions — the 11 free agents + 11 gateway agents + 7 skills
         # pinned above — and nothing else (packs excluded by construction).
         rel = {
             p.relative_to(REPO_ROOT / "templates").as_posix()

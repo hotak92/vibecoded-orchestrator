@@ -77,11 +77,34 @@ def test_detection_uses_the_code_graph_ignore_rules(tmp_path) -> None:
     assert langs == {"rust"}
 
 
+def _settle(root) -> None:
+    """Give every directory an old mtime, as in a project nobody is changing."""
+    for current, _dirs, _files in os.walk(root):
+        os.utime(current, ns=(10**18, 10**18))
+
+
+@pytest.mark.parametrize("offset_ns", [0, -1_000_000_000, 1_000_000_000])
+def test_a_directory_changed_around_the_scan_is_not_cached(tmp_path, monkeypatch, offset_ns) -> None:
+    """A file added in the same clock tick as the scan leaves the mtime as it
+    was: the next check must still see it (seen on Windows CI)."""
+    now = 1_800_000_000 * 10**9
+    monkeypatch.setattr(cp.time, "time_ns", lambda: now)
+    proj = tmp_path / "p"
+    proj.mkdir()
+    os.utime(proj, ns=(now + offset_ns,) * 2)
+    state = _empty_state()
+    assert cp.project_languages(proj, state) == []
+    (proj / "deploy.ps1").write_text("function A { }\n")
+    os.utime(proj, ns=(now + offset_ns,) * 2)  # same tick: same mtime
+    assert cp.project_languages(proj, state) == ["powershell"]
+
+
 def test_signature_cache_skips_the_scan_until_a_directory_changes(tmp_path, monkeypatch) -> None:
     proj = tmp_path / "p"
     (proj / "a" / "b").mkdir(parents=True)
     (proj / "a" / "b" / "m.go").write_text("package m\n")
     state = _empty_state()
+    _settle(proj)
     assert cp.project_languages(proj, state) == ["go"]
     real_scan = cp.scan_project
     monkeypatch.setattr(cp, "scan_project", lambda root: pytest.fail("rescanned an unchanged project"))

@@ -46,6 +46,7 @@ from __future__ import annotations
 #: since the owner ruling of 2026-11-10) adds an implementer and a reviewer.
 #: v0.2.110 (owner 2026-12-06): every vendor lane runs at ``medium`` only —
 #: the ``-high`` implementer siblings were retired, leaving ten definitions.
+#: v0.2.114 (owner 2026-12-30): ``kimi-flash-researcher`` on Kimi K3.2 Flash makes eleven.
 #: Every gated definition also passes the per-vendor
 #: key leg (`module_gated_delivery.select_gateway_agents`); the suite's
 #: conftest answers "every key resolves" unless a test says otherwise.
@@ -60,4 +61,5 @@ MODULE_GATEWAY_AGENT_FILES: tuple[str, ...] = (
     "qwen-flash-sweeper.md",
     "kimi-implementer.md",
     "kimi-reviewer.md",
+    "kimi-flash-researcher.md",
 )

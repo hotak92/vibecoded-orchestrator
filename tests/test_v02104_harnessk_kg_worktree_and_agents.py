@@ -169,6 +169,7 @@ def test_read_only_gateway_lanes_never_run_a_mutating_git_command():
         "glm-planner",
         "glm-reviewer",
         "kimi-reviewer",
+        "kimi-flash-researcher",
     ):
         squashed = _squash(
             (GATEWAY_AGENTS / f"{name}.md").read_text(encoding="utf-8"))

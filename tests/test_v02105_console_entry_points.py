@@ -44,7 +44,7 @@ ANALYZER = SCRIPTS / "analyze_code_graph.py"
 #: in them encodes in cp1252, so they cannot raise on a cp1252 stream.
 STDLIB_ONLY = {"detect_workflow_needs.py", "generate_workflow.py"}
 
-_SCRIPT_TARGET = re.compile(r'Join-Path \$ScriptDir "([A-Za-z0-9_]+\.py)"')
+_SCRIPT_TARGET = re.compile(r'Join-Path \$ScriptDir "([A-Za-z0-9_-]+\.py)"')
 _MODULE_TARGET = re.compile(r"-m (vco_lib\.[a-z_]+)")
 
 
@@ -63,7 +63,12 @@ def _wrapper_targets() -> list[tuple[str, str]]:
     return sorted(out)
 
 
-TARGETS = _wrapper_targets()
+#: Entry points VCO starts itself, without a wrapper (v0.2.114: the code-summary
+#: generator died on the arrow of its last line on Windows).
+DIRECT = {"generate-code-summary.py", "generate-kg-summary.py",
+          "cleanup-setup-sections.py", "query_temporal.py"}
+
+TARGETS = sorted({*_wrapper_targets(), *(("(direct)", t) for t in DIRECT)})
 
 
 def test_the_wrapper_scan_finds_the_known_entry_points():

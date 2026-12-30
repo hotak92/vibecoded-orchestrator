@@ -1030,6 +1030,8 @@ def _run_bulk(args: argparse.Namespace) -> int:
 
 def main():
     global _FORCE_API, CLAUDE_PROJECT, KNOWLEDGE_DIR, FORMATS_PATH, LOG_PATH, ORCHESTRATOR_ROOT
+    from vco_lib.console_text import harden_stdio
+    harden_stdio()
     parser = build_parser()
     args = parser.parse_args()
 

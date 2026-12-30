@@ -165,10 +165,11 @@ class ParkOnSwitchOffTests(ApplyBase):
         self.assertEqual(code, 0)
         self.assertTrue(edited.is_file())
         self.assertEqual(edited.read_text(encoding="utf-8"), "my own reviewer\n")
-        self.assertEqual(self.parked_names(self.proj), {"kimi-implementer.md"})
+        self.assertEqual(self.parked_names(self.proj),
+                         {"kimi-implementer.md", "kimi-flash-researcher.md"})
         row = [p for p in payload["agents"]["projects"]
                if p["folder"] == str(self.proj)][0]
-        self.assertEqual(row["parked"], ["kimi-implementer.md"])
+        self.assertEqual(sorted(row["parked"]), ["kimi-flash-researcher.md", "kimi-implementer.md"])
         self.assertEqual(row["kept"], ["kimi-reviewer.md"])
         # Still recognised: the manifest entry stays so a later state still
         # tracks the file.

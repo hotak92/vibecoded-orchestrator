@@ -139,6 +139,8 @@ def matches_filters(metadata: dict, args) -> bool:
 
 
 def main():
+    from vco_lib.console_text import harden_stdio
+    harden_stdio()
     parser = argparse.ArgumentParser(description="Query knowledge graph with temporal filters")
     parser.add_argument("--date", help="Point-in-time query: show nodes valid on this date (YYYY-MM-DD)")
     parser.add_argument("--from", dest="from_date", help="Show nodes created from this date")

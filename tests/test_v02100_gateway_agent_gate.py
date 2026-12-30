@@ -67,7 +67,7 @@ UUID = "0f1e2d3c-4b5a-6978-8976-a5b4c3d2e1f0"
 #: and the four qwen-provider lanes. NO flash reviewer on either provider.
 #: v0.2.102 adds the kimi-vendor implementer + reviewer; v0.2.110 (owner
 #: 2026-12-06) retires the two ``-high`` implementer siblings, so every vendor
-#: lane runs at medium: ten.
+#: lane runs at medium. 2026-12-30: a Kimi K3.2 Flash researcher, eleven in all.
 OWNER_SHIPPED_SET = frozenset({
     "glm-implementer.md",
     "glm-reviewer.md", "glm-planner.md",
@@ -75,7 +75,7 @@ OWNER_SHIPPED_SET = frozenset({
     "qwen-implementer.md",
     "qwen-flash-sweeper.md",
     "deepseek-implementer.md", "deepseek-researcher.md",
-    "kimi-implementer.md", "kimi-reviewer.md",
+    "kimi-implementer.md", "kimi-reviewer.md", "kimi-flash-researcher.md",
 })
 
 
@@ -551,7 +551,8 @@ def _patch_vendors(reachable: set[str]):
 
 class VendorKeyLegTests(_Env):
     def test_the_kimi_definitions_route_to_the_kimi_vendor(self) -> None:
-        self.assertEqual(KIMI_FILES, {"kimi-implementer.md", "kimi-reviewer.md"})
+        self.assertEqual(KIMI_FILES, {
+            "kimi-implementer.md", "kimi-reviewer.md", "kimi-flash-researcher.md"})
         self.assertEqual(
             {mgd.definition_vendor(GATED_SRC / n) for n in ZAI_QWEN_FILES},
             {"zai", "qwen"})
@@ -672,7 +673,7 @@ class ShippedDefinitionContractTests(unittest.TestCase):
         shipped = {p.name for p in GATED_SRC.iterdir() if p.is_file()}
         self.assertEqual(shipped, OWNER_SHIPPED_SET,
                          "templates/agents/module-gateway/ must hold exactly the "
-                         "owner's ten definitions (no flash reviewer, no strays)")
+                         "owner's eleven definitions (no flash reviewer, no strays)")
         self.assertEqual(set(MODULE_GATEWAY_AGENT_FILES), OWNER_SHIPPED_SET)
 
     def test_every_model_id_routes_and_is_known_to_the_registry(self) -> None:

@@ -495,6 +495,13 @@ if not _ALLOW_REAL_STATE:
 if not _ALLOW_REAL_STATE:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
+# Parallel workers start many `pwsh` at once; without this they can damage the
+# start-up profile they share, and every later `pwsh` start then crashes
+# (reason and upstream issue: `tests/common/pwsh.py`).
+from tests.common.pwsh import STARTUP_PROFILE_OFF_ENV as _PWSH_PROFILE_OFF  # noqa: E402
+
+os.environ.update(_PWSH_PROFILE_OFF)
+
 
 # ─── W-CODE-LADDER (v0.2.103 F1, pinned tighter by R41 M3/L1): the ───────────
 # resolver's hardware tail and install-record rung are FIXED, at the

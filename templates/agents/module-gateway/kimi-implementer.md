@@ -72,6 +72,6 @@ main checkout. Never write your report to a path outside the worktree;
 return it as your final message as well, because the coordinator reviews
 and merges the worktree's commits rather than reading files in place. A
 review belongs to kimi-reviewer (review); read-only research or a survey
-belongs to deepseek-researcher (research) or glm-flash-researcher
-(research) — no kimi-vendor researcher ships. They run without isolation,
+belongs to deepseek-researcher (research), glm-flash-researcher
+(research) or kimi-flash-researcher (research). They run without isolation,
 so their report files land in the main tree at the path the brief named.
