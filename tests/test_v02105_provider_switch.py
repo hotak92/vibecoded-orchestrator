@@ -329,9 +329,10 @@ class DeliveryTests(_Bundle):
         delivered = self.delivered()
         self.assertNotIn("kimi-implementer.md", delivered)
         self.assertNotIn("kimi-reviewer.md", delivered)
+        self.assertNotIn("kimi-flash-researcher.md", delivered)
         self.assertIn("glm-implementer.md", delivered)
         self.assertIn("qwen-implementer.md", delivered)
-        self.assertEqual(len(delivered), len(MODULE_GATEWAY_AGENT_FILES) - 2)
+        self.assertEqual(len(delivered), len(MODULE_GATEWAY_AGENT_FILES) - 3)
         # Nothing about a disabled provider is released to a project on a
         # first install either.
         self.assertFalse((self.parked() / "kimi-reviewer.md").exists())

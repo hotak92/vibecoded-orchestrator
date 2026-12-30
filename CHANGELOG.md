@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`kimi-flash-researcher`**, a read-only agent on Kimi K3.2 Flash: research, log reading and counting, images, and
+  bounded code reviews, with one written report. It is delivered like the other Kimi agents, when a Kimi key is present.
+
 ### Fixed
+
+- **A language added while VCO was checking the project is offered its parser.** The check remembers a project by its
+  folders' change times; a file added in the same tick of the clock left the time as it was and stayed unseen until the
+  folder changed again. A folder that changed around the check is now looked at again the next time.
 
 - **The search reranker no longer misses the searches with the most results.** Its server refused any citation larger
   than 1 MiB. A search that returned fifteen notes with their linked notes is about 2 MB, so exactly the projects with a

@@ -16,7 +16,7 @@ per the one-concern-one-home rule.
 
 v0.2.100 (AD-7, U20) — the gate had no reachable opener
 --------------------------------------------------------
-Until v0.2.100 the ten definitions shipped only to a project whose
+Until v0.2.100 the definitions shipped only to a project whose
 launcher.db ``project_modules`` row for ``model_gateway`` was ``enabled=1``.
 The ONLY writer of that row was a Services-page checkbox titled
 "Model-routing guidance in project CLAUDE.md" — off by default, never naming

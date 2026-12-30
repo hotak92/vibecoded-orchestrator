@@ -37,7 +37,7 @@ def _frontmatter(path: Path) -> str | None:
 def test_the_scan_finds_the_shipped_catalogue() -> None:
     """The parametrized tests skip a file with no frontmatter, so they pass
     vacuously when the globs match nothing. Pin the scan against the catalogue
-    it must cover: the 11 default free agents + 10 machine-gated gateway agents
+    it must cover: the 11 default free agents + 11 machine-gated gateway agents
     (12 until v0.2.110 retired the two high-effort implementer siblings, 8
     until v0.2.102 added the kimi pair) + 6 default skills, plus every member
     of the opt-in packs. A moved
@@ -52,9 +52,9 @@ def test_the_scan_finds_the_shipped_catalogue() -> None:
         len(list(REPO.glob("templates/packs/*/agents/*.md")))
         + len(list(REPO.glob("templates/packs/*/skills/*/SKILL.md")))
     )
-    assert default == 28, (
-        f"the default catalogue is {default} definitions, expected 28 "
-        "(11 free agents + 10 gateway agents + 7 skills)"
+    assert default == 29, (
+        f"the default catalogue is {default} definitions, expected 29 "
+        "(11 free agents + 11 gateway agents + 7 skills)"
     )
     assert pack_members >= 45, (
         f"the pack tree carries only {pack_members} members; templates/packs/ "
@@ -103,6 +103,7 @@ ISOLATION_EXEMPT: dict[str, str] = {
     "agents/module-gateway/glm-flash-researcher": "report-only research lane",
     "agents/module-gateway/glm-planner": "planning/report-only lane",
     "agents/module-gateway/glm-reviewer": "review/report-only lane",
+    "agents/module-gateway/kimi-flash-researcher": "report-only research lane",
     "agents/module-gateway/kimi-reviewer": "review/report-only lane",
     # pack members judged by the same rule (review M1, v0.2.102)
     "packs/ai-engineering/agents/ai-agentic-architect": "multi-agent design documents, never execution",

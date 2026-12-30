@@ -9,8 +9,8 @@ of additional files to further specialize agents/skills - can use that)".
 The "additional files" mechanism is ONE home for agents and skills: a doc
 under ``templates/specializations/`` (installed to ``.claude/specializations/``)
 that a definition names, with its trigger, in one line. The first ROLE doc is
-``roles/bounded-review.md``, read by ``deepseek-researcher`` and
-``glm-flash-researcher`` for bounded code reviews and fix-delta verifications.
+``roles/bounded-review.md``, read by ``deepseek-researcher``,
+``glm-flash-researcher`` and ``kimi-flash-researcher`` for bounded code reviews and fix-delta verifications.
 
 Pins:
 * both researcher definitions name the role file and describe the review role
@@ -49,7 +49,7 @@ from vco_lib import project_init  # noqa: E402
 TEMPLATES = REPO_ROOT / "templates"
 ROLE_REL = "roles/bounded-review.md"
 ROLE_DEST = ".claude/specializations/roles/bounded-review.md"
-RESEARCHERS = ("deepseek-researcher", "glm-flash-researcher")
+RESEARCHERS = ("deepseek-researcher", "glm-flash-researcher", "kimi-flash-researcher")
 
 _FRONTMATTER = re.compile(r"^---\n(.*?\n)---\n", re.DOTALL)
 # `.claude/specializations/<path>.md`, with optional `{a,b}` brace groups.

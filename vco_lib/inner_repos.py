@@ -133,10 +133,14 @@ def _repositories(root: Path, budget_s: float) -> "List[Path]":
             return [repo for repo in repos if os.path.lexists(repo / ".git")]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass  # none yet, or damaged: walk
+    started = time.time_ns()
     found, read, finished = _walk(root, time.monotonic() + budget_s)
     entry = {"at": time.time(), "repos": [r.relative_to(root).as_posix() for r in found]}
     if finished and len(read) <= parsers.MAX_CACHED_DIRS:
-        entry.update(dirs=[rel for rel, _ in read], signature=parsers.dirs_signature(root, read))
+        if parsers.settled(read, started):
+            entry.update(dirs=[rel for rel, _ in read], signature=parsers.dirs_signature(root, read))
+        else:
+            entry["at"] = 0.0  # a folder changed just now: walk again next time
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(cache, entry, indent=None, fsync=False)

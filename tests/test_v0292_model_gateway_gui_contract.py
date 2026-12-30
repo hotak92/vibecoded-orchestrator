@@ -650,6 +650,7 @@ def test_shipped_gateway_agents_pin_to_the_router_namespace():
         "qwen-flash-sweeper.md": ("qwen", "qwen3.8-flash"),
         "kimi-implementer.md": ("kimi", "k3.1-pro"),
         "kimi-reviewer.md": ("kimi", "k3.1-pro"),
+        "kimi-flash-researcher.md": ("kimi", "k3.2-flash"),
     }
 
     # The z.ai rows ride the shared namespace every panel rule keys on; the

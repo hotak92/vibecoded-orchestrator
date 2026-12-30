@@ -30,6 +30,15 @@ USAGE — every test that spawns pwsh builds its argv through
 
     subprocess.run([exe, *PWSH_BASE_FLAGS, "-NonInteractive", "-File", str(ps1)], ...)
 
+PARALLEL STARTS (v0.2.114): .NET keeps a start-up profile per user
+(``~/.cache/powershell/StartupProfileData-NonInteractive``) that every exiting
+``pwsh`` rewrites without a lock. Parallel test workers can damage it, and from
+then on EVERY ``pwsh`` of that machine dies at start with ``FileLoadException:
+The given assembly name was invalid`` (PowerShell/PowerShell#26528; seen on CI
+2026-12-26, one whole shard red). ``STARTUP_PROFILE_OFF_ENV`` turns the profile
+off; ``tests/conftest.py`` puts it into the suite's own environment, which the
+spawned processes inherit.
+
 One concern, one home: do not hand-write ``"-SettingsFile"`` at call
 sites; this module is the only place that knows the settings-file path
 and the win32 escape. ``PWSH_BASE_FLAGS`` is computed for the binary the
@@ -45,6 +54,9 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+
+#: .NET reads a profile only on a machine with at least this many CPUs (hex).
+STARTUP_PROFILE_OFF_ENV: dict[str, str] = {"DOTNET_MultiCoreJitMinNumCpus": "FFFF"}
 
 _SETTINGS_DIR = Path(tempfile.gettempdir()) / "vco-test-pwsh-settings"
 _SETTINGS_FILE = _SETTINGS_DIR / "powershell.config.json"
