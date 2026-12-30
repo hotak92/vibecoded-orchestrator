@@ -268,6 +268,14 @@ def test_the_answer_is_kept_until_a_folder_changes(project: Path, monkeypatch: p
     api = project / "code" / "api"
     (project / ".claude" / "state").mkdir(parents=True, exist_ok=True)
     walks = _count_walks(monkeypatch)
+    # Folders changed a moment ago are looked at again (v0.2.114): a repository
+    # made in the same clock tick as the walk would otherwise stay unseen.
+    assert inner_repos.find_inner_repos(project) == [api]
+    assert inner_repos.find_inner_repos(project) == [api]
+    assert len(walks) == 2
+    for current, _dirs, _files in os.walk(project):
+        os.utime(current, ns=(10**18, 10**18))
+    walks.clear()
     for _ in range(3):
         assert inner_repos.find_inner_repos(project) == [api]
     assert len(walks) == 1

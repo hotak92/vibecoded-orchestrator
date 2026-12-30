@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A language added while VCO was checking the project is offered its parser.** The check remembers a project by its
   folders' change times; a file added in the same tick of the clock left the time as it was and stayed unseen until the
   folder changed again. A folder that changed around the check is now looked at again the next time.
+- **Windows: the code-summary run no longer ends in an error after its work is done.** Its last line holds an arrow that a
+  Windows output pipe could not write, so the run was reported as failed. This and three other scripts now print text any
+  Windows reader can show, like the rest of VCO.
 - **The search reranker no longer misses the searches with the most results.** Its server refused any citation larger
   than 1 MiB. A search that returned fifteen notes with their linked notes is about 2 MB, so exactly the projects with a
   rich knowledge graph taught their model little, and after two refusals the rest of that turn was not sent either.

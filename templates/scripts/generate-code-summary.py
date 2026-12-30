@@ -614,16 +614,21 @@ def build_entry(row: dict, collection: str, *, one_liner: str, summary: str,
 # ──────────────────────────────────────────────────────────────────────
 # Weaviate access (lazy imports — module import stays dependency-light)
 # ──────────────────────────────────────────────────────────────────────
+def _vco_lib_on_path() -> None:
+    """The ladder every ``vco_lib`` import of this script relies on."""
+    env_root = os.getenv("VCT_ORCHESTRATOR_ROOT", "").strip()
+    for root in (env_root, str(_DEFAULT_ROOT)):
+        if root and (Path(root) / "vco_lib").is_dir() and root not in sys.path:
+            sys.path.insert(0, root)
+
+
 def _collection_prefix(project_name: str) -> "str | None":
     """Project name → Weaviate class prefix via the ENDORSED SSOT wrapper
     (``codegraph_naming.sanitize_collection_prefix`` →
     ``canonical_class_prefix``). No new sanitizer copy —
     mirrors ``vco_lib.codegraph_resync._collection_prefix``. ``None`` when
     unresolvable (the caller then does NOTHING — never guess a prefix)."""
-    env_root = os.getenv("VCT_ORCHESTRATOR_ROOT", "").strip()
-    for root in (env_root, str(_DEFAULT_ROOT)):
-        if root and (Path(root) / "vco_lib").is_dir() and root not in sys.path:
-            sys.path.insert(0, root)
+    _vco_lib_on_path()
     try:
         from vco_lib.codegraph_naming import (  # type: ignore
             sanitize_collection_prefix as _sanitize,
@@ -1021,6 +1026,9 @@ def run(project: str, *, project_root: Path, max_per_run: int,
 
 def main() -> int:
     global _FORCE_API
+    _vco_lib_on_path()
+    from vco_lib.console_text import harden_stdio
+    harden_stdio()
     parser = argparse.ArgumentParser(
         description="Generate LLM summaries for code entities (.code_formats.json)"
     )

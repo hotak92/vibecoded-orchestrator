@@ -370,7 +370,8 @@ class DeliveryTests(_Bundle):
         manifest = self.manifest()
         self.assertEqual(
             manifest["provider_parked_agents"],
-            {".claude/agents/kimi-implementer.md": "kimi",
+            {".claude/agents/kimi-flash-researcher.md": "kimi",
+             ".claude/agents/kimi-implementer.md": "kimi",
              ".claude/agents/kimi-reviewer.md": "kimi"})
         # The parked definition is no longer a manifest FILE entry (it is not
         # at the enabled path) but it is still recorded as this switch's.
@@ -435,7 +436,8 @@ class DeliveryTests(_Bundle):
         self.assertTrue((self.parked() / "kimi-reviewer.md").is_file())
         self.assertFalse((self.agents() / "kimi-reviewer.md").exists())
         self.assertEqual(self.manifest()["provider_parked_agents"],
-                         {".claude/agents/kimi-implementer.md": "kimi",
+                         {".claude/agents/kimi-flash-researcher.md": "kimi",
+                          ".claude/agents/kimi-implementer.md": "kimi",
                           ".claude/agents/kimi-reviewer.md": "kimi"})
 
     def test_a_user_toggled_agent_is_never_restored_by_a_provider_switch(self) -> None:
@@ -452,7 +454,8 @@ class DeliveryTests(_Bundle):
             self.install(update=True)
         # The switch moved only kimi-implementer; the user's copy is not ours.
         self.assertEqual(self.manifest()["provider_parked_agents"],
-                         {".claude/agents/kimi-implementer.md": "kimi"})
+                         {".claude/agents/kimi-flash-researcher.md": "kimi",
+                          ".claude/agents/kimi-implementer.md": "kimi"})
         self.db(folder=self.proj)  # the provider is back on
         with _patch_signal(True):
             self.install(update=True)
@@ -468,7 +471,7 @@ class DeliveryTests(_Bundle):
         self.db(disabled=["kimi"], folder=self.proj)
         with _patch_signal(True):
             self.install(update=True)
-        self.assertEqual(len(self.manifest()["provider_parked_agents"]), 2)
+        self.assertEqual(len(self.manifest()["provider_parked_agents"]), 3)
 
     def test_the_marker_survives_a_re_enable_run_that_skips_agents(self) -> None:
         self._park_kimi()
@@ -478,7 +481,8 @@ class DeliveryTests(_Bundle):
                 self.proj, orchestrator_root=self.orch, update_mode=True,
                 skip_kinds=frozenset({"agents"}))
         self.assertEqual(self.manifest()["provider_parked_agents"],
-                         {".claude/agents/kimi-implementer.md": "kimi",
+                         {".claude/agents/kimi-flash-researcher.md": "kimi",
+                          ".claude/agents/kimi-implementer.md": "kimi",
                           ".claude/agents/kimi-reviewer.md": "kimi"})
         # ...so the next ordinary run still restores them.
         with _patch_signal(True):
@@ -491,7 +495,8 @@ class DeliveryTests(_Bundle):
         with _patch_signal(None):  # "could not ask"
             self.install(update=True)
         self.assertEqual(self.manifest()["provider_parked_agents"],
-                         {".claude/agents/kimi-implementer.md": "kimi",
+                         {".claude/agents/kimi-flash-researcher.md": "kimi",
+                          ".claude/agents/kimi-implementer.md": "kimi",
                           ".claude/agents/kimi-reviewer.md": "kimi"})
 
     def test_a_marker_whose_parked_copy_is_gone_is_dropped(self) -> None:
@@ -500,7 +505,8 @@ class DeliveryTests(_Bundle):
         with _patch_signal(True):
             self.install(update=True)
         self.assertEqual(self.manifest()["provider_parked_agents"],
-                         {".claude/agents/kimi-implementer.md": "kimi"})
+                         {".claude/agents/kimi-flash-researcher.md": "kimi",
+                          ".claude/agents/kimi-implementer.md": "kimi"})
 
     def test_dry_run_moves_nothing_and_promises_the_park(self) -> None:
         with _patch_signal(True):
