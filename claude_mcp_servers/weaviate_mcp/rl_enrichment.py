@@ -56,6 +56,7 @@ import asyncio
 import concurrent.futures
 import functools
 import os
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -352,57 +353,37 @@ async def _rl_find_all_transcripts() -> "list[Path]":
     return server._rl_find_all_transcripts_in_dir(slug_dir)
 
 def _rl_is_literal_cited(node: dict, answer_text_lower: str) -> bool:
-    """v0.2.47 RL-7: True iff any identity-form of `node` appears in the answer.
+    """True iff the answer names `node` (``rl_training_targets.LITERAL_RULE`` 2).
 
-    The forms checked (in order):
-      1. ``[[Title]]`` exact-match wikilink (Obsidian style).
-      2. ``[[Title]]`` lower-cased exact-match (case-insensitive markdown).
-      3. ``\\bTitle\\b`` word-boundary regex against the lower-cased answer.
-      4. Same three forms for the file_path slug (the stem, e.g.
-         ``foo`` from ``knowledge/concepts/foo.md``).
-      5. Same for the full file_path (with and without the ``.md`` suffix).
+    Counts, case-insensitively:
+      1. ``[[Title]]`` or ``[[slug]]``, whatever the name;
+      2. the file path, with or without ``.md``, as whole words;
+      3. the bare title or slug as whole words, only when it is distinctive
+         (three words or more): "Install" or "Troubleshooting" in a sentence
+         is not a citation of the note with that title (v0.2.114).
 
     Caller passes a pre-lowered ``answer_text_lower`` — the helper is called
     in a tight per-node loop and re-lowering each time would waste cycles.
-
-    Skips titles shorter than ``_RL_LITERAL_CITED_MIN_TITLE_LEN`` (default 3)
-    to avoid the "RL" / "AI" / "url" / "curl" false-positive class. Same
-    rule as ``claude_mcp_servers/rl_reranker/retrieval_rl.py``.
+    Names shorter than ``_RL_LITERAL_CITED_MIN_TITLE_LEN`` (default 3) are skipped.
     """
     if not isinstance(node, dict):
         return False
+    from vco_lib.rl_training_targets import is_distinctive_name  # noqa: PLC0415
 
-    forms: list[str] = []
     title = (node.get("title") or "").strip()
-    if title and len(title) >= server._RL_LITERAL_CITED_MIN_TITLE_LEN:
-        forms.append(title)
     file_path = (node.get("file_path") or "").strip()
-    if file_path:
-        from pathlib import Path as _Path
-        slug = _Path(file_path).stem
-        if slug and len(slug) >= server._RL_LITERAL_CITED_MIN_TITLE_LEN:
-            forms.append(slug)
-        forms.append(file_path)
-        if file_path.endswith(".md"):
-            forms.append(file_path[:-3])
-
-    if not forms:
-        return False
-
-    import re as _re
-    for form in forms:
-        form_lower = form.lower()
-        # WikiLink form: `[[Title]]` exact match (case-insensitive).
-        if f"[[{form_lower}]]" in answer_text_lower:
-            return True
-        # Word-boundary match for the bare form.
-        try:
-            if _re.search(r'\b' + _re.escape(form_lower) + r'\b', answer_text_lower):
-                return True
-        except _re.error:
-            # Malformed regex — defensively skip; never crash the monitor.
-            continue
-    return False
+    names = [n for n in (title, Path(file_path).stem if file_path else "")
+             if len(n) >= server._RL_LITERAL_CITED_MIN_TITLE_LEN]
+    if any(f"[[{n.lower()}]]" in answer_text_lower for n in names):
+        return True
+    words = [n for n in names if is_distinctive_name(n)]
+    # A path without a folder ("install.md") is no more than its slug.
+    if "/" in file_path.replace("\\", "/"):
+        words += [file_path, file_path.removesuffix(".md")]
+    elif file_path.endswith(".md"):
+        words.append(file_path)
+    return any(re.search(r"(?<!\w)" + re.escape(w.lower()) + r"(?!\w)", answer_text_lower)
+               for w in words)
 
 async def _rl_compute_and_write_citations(
     task_id: str,

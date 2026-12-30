@@ -30,6 +30,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, List, Optional
 
+from vco_lib.rl_training_targets import LITERAL_RULE
+
 try:
     import httpx
 except ImportError:  # pragma: no cover (httpx is a hard dep)
@@ -730,6 +732,7 @@ class RLClient:
             "query_emb": list(query_emb),
             "cosine_sims": dict(cosine_sims),
             "literal_cited": dict(literal_cited),
+            "literal_rule": LITERAL_RULE,
             "cross_encoder_cited": dict(cross_encoder_cited) if cross_encoder_cited else None,
         }
         payload: dict = {

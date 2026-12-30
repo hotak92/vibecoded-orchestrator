@@ -164,7 +164,9 @@ async def send_citation(
             return "already_sent"
         resp = await client.rl_update_v3(
             task_id=task_id,
-            nodes_packed=ctx["nodes"],
+            # the path served the citation check here; the container has no use for it
+            nodes_packed=[{k: v for k, v in n.items() if k != "file_path"}
+                          if isinstance(n, dict) else n for n in ctx["nodes"]],
             query_emb=ctx["query_emb"],
             cosine_sims=citation["cosine_sims"],
             literal_cited=citation.get("literal_cited") or {},

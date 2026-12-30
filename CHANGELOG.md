@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The reranker no longer takes ordinary words for citations.** A note counted as used whenever its title appeared in
+  the answer, so notes titled "Install" or "Troubleshooting" were "cited" by any sentence with that word: 29 such notes
+  made up a third of all citations on a large installation. A title or file name of one or two words now counts only when
+  the answer links the note or names its path. Naming the path never counted for a note before, because the check did
+  not receive it; now it does. Searches logged earlier are cleaned of common titles when they are used for training, and
+  each project's record starts again.
 - **The search reranker no longer misses the searches with the most results.** Its server refused any citation larger
   than 1 MiB. A search that returned fifteen notes with their linked notes is about 2 MB, so exactly the projects with a
   rich knowledge graph taught their model little, and after two refusals the rest of that turn was not sent either.

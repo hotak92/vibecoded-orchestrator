@@ -130,7 +130,7 @@ A `(count, dim)` float16 array. Identical vectors are stored once.
 | `node_type` | int8 | type code of the node |
 | `target` | float32 | training target in [0, 1], computed from how closely the answer used the node |
 | `cos_citation` | float32 | the raw answer-to-node cosine the target is computed from (NaN if absent) |
-| `literal_cited` | int8 | 1 when the node's title appeared literally in the answer |
+| `literal_cited` | int8 | 1 when the answer named the node: a link to it, its file path, or a title of three words or more (`rl_training_targets.LITERAL_RULE` 2) |
 | `cited` | int8 | the logged cited flag: 1, 0, or -1 when absent |
 | `cos_qn` | float32 | the query-to-node cosine logged at search time (NaN if absent) |
 | `score` | float32 | the search engine's score for the node (NaN if absent) |

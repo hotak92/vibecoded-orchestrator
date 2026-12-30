@@ -141,8 +141,17 @@ def test_a_citation_the_drain_scored_reaches_the_projects_model(container, tmp_p
     assert body["task_ids"] == ["t1"] and body["task_type"] == "pre_edit_kg_search"
     task = body["tasks"]["t1"]
     assert task["cosine_sims"] == {"A": 0.8, "B": 0.1}
-    assert task["literal_cited"] == {"A": True, "B": False}
+    assert task["literal_cited"] == {"A": True, "B": False} and task["literal_rule"] == 2
     assert [n.get("shown_rank") for n in task["nodes_packed"]] == [0, None]
+
+
+def test_the_path_that_served_the_citation_check_is_not_sent(container, tmp_path):
+    ctx = _ctx()
+    ctx["nodes"][0]["file_path"] = "knowledge/a.md"
+    _stage(tmp_path, "t1", ctx=ctx)
+    assert _drain(tmp_path)["sent_to_reranker"] == 1
+    nodes = container.updates[0][1]["tasks"]["t1"]["nodes_packed"]
+    assert [n["title"] for n in nodes] == ["A", "B"] and "knowledge/a.md" not in json.dumps(nodes)
 
 
 def test_files_of_an_ended_session_and_abandoned_ones_are_sent_too(container, tmp_path):
