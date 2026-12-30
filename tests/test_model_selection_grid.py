@@ -47,24 +47,25 @@ from vco_lib import materialize, model_selection
 EXPECTED_SCORES = {
     # v0.2.112: `*` = the cells carried from Opus 5.5 (Review, Plan, Bulk,
     # Instr, LongCtx, Docs).
-    "opus": ["10", "10", "9*", "9*", "5*", "10", "8*", "10*", "9*", "10", "4"],
+    "opus": ["10", "10", "9", "9*", "5*", "10", "8*", "10*", "9*", "10", "4"],
     "fable": ["10", "10", "10", "10", "3", "10", "6", "10", "10", "10", "2"],
     # v0.2.110: the GLM lanes' new pin; no benchmark yet, so every cell is
     # GLM-5.3's as an assumption, Vision 7* (vendor-stated image input).
-    "glm-5.4": ["7", "7", "8", "6", "5", "6", "6", "7", "6", "7*", "6"],
+    "glm-5.4": ["7", "7", "8", "6", "5", "6", "6", "7", "6", "7", "6"],
     "glm-5.3": ["7", "5", "8", "6", "6", "6", "7*", "7", "7", "—", "8"],
     # v0.2.106 (owner 2026-11-10): K3.1 Pro replaces K3, re-scored from
     # cited benchmark evidence (Code 7 -> 8, Tools 7 -> 8) — see the comment
     # above the row in model_selection.toml.
-    "kimi-k3.1-pro": ["8", "8", "9", "7*", "4", "8", "8", "8", "8", "8", "4"],
-    # v0.2.113 (owner 2026-12-23): beside K3.1 Pro; all public results at max.
-    "kimi-k3.2-flash": ["8", "6*", "6*", "6*", "7*", "8", "6*", "7*", "7*", "8", "8"],
+    "kimi-k3.1-pro": ["8", "9", "9", "7*", "4", "8", "9", "8", "8", "8", "4"],
+    # v0.2.113 (owner 2026-12-23): beside K3.1 Pro; v0.2.114: every effort
+    # level is measured, Instr 6* -> 7* from own lanes.
+    "kimi-k3.2-flash": ["8", "6*", "6*", "6*", "7*", "8", "7*", "7*", "7*", "8", "8"],
     # 2026-12-19: 1214 replaces 1017; scores are the research lane's proposal
     # from DEEPSEEK-NEW-MODEL-RESEARCH-2026-12-19.md, all public results max.
-    "deepseek-v4.1-flash": ["8", "6", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "10"],
+    "deepseek-v4.1-flash": ["8", "6", "7*", "6*", "8", "8", "7*", "8", "7*", "7*", "9"],
     # v0.2.112: `*` = carried from Sonnet 5.5 (Review, Instr, LongCtx) or
     # raised by inference (Debug, Plan, Bulk, Docs).
-    "sonnet": ["8", "7*", "5*", "6*", "7*", "7", "6*", "7*", "8*", "9", "7"],
+    "sonnet": ["8", "7*", "7", "6*", "7*", "7", "6*", "7*", "8*", "9", "7"],
     # v0.2.110: the production Qwen4-Max id (the preview id is retired);
     # the 2026-11-17 re-score with Cost 5 -> 6 (independent speed
     # re-measure) — see the comment above the row in model_selection.toml.
@@ -77,10 +78,10 @@ EXPECTED_SCORES = {
 #: Rows carrying the `†` marker (only xhigh/max benchmark results).
 #: GLM-5.3 lost its dagger 2026-10-16 (owner): ~110 own medium-effort lanes.
 #: Kimi K3.1 Pro lost it in v0.2.110: a high-effort Terminal-Bench figure and
-#: a low-effort agent test now exist. GLM-5.4 has none: no results at all.
+#: a low-effort agent test now exist. DeepSeek V4.1 Flash 1214 and Kimi K3.2 Flash lost it in
+#: v0.2.114: the independent index measures it at high and low effort too.
 EXPECTED_DAGGERS = {
-    "deepseek-v4.1-flash", "qwen4-max", "glm-5.3-flash", "qwen3.8-flash",
-    "kimi-k3.2-flash",
+    "qwen4-max", "glm-5.3-flash", "qwen3.8-flash",
 }
 
 EXPECTED_COLUMNS = ["Code", "Debug", "Review", "Plan", "Bulk", "Tools",
@@ -94,13 +95,15 @@ EXPECTED_COLUMNS = ["Code", "Debug", "Review", "Plan", "Bulk", "Tools",
 #: does (v0.2.103 final review L-3).
 EXPECTED_NOTES = [
     ('opus',
-     "**Opus 5.6** — at medium the strongest model on the board "
-     "(independent index 59 at ≈$1.62 and ≈4.6 min per task; ≈$11.56 per "
-     "task at max) and far more concise than Opus 5.5. Two regressions to "
-     "watch: long context (in a vendor test it ran out of context on 52% of "
-     "one long coding benchmark's tasks, but scored 95.4% when shown how "
-     "many tokens it had left) and document-style deliverables. Its first-pass "
-     "lanes still need an independent review."),
+     '**Opus 5.6** — at medium the strongest model on the board (independent '
+     'index 59 at ≈$1.62 and ≈4.6 min per task; ≈$11.56 per task at max) and '
+     'far more concise than Opus 5.5. Two regressions to watch: long context '
+     '(in a vendor test it ran out of context on 52% of one long coding '
+     "benchmark's tasks, but scored 95.4% when shown how many tokens it had "
+     'left) and document-style deliverables. As a reviewer it finds the most '
+     "of seven models in CodeRabbit's evaluation (73.8% of known issues at "
+     'medium), with more comments to sift than Opus 5.5 (about 38% precision).'
+     ' Its first-pass lanes still need an independent review.'),
     (('opus', 'fable'),
      "At medium, **Opus 5.6** outscores **Fable 5.2** on the independent "
      "index (59 vs 54 on its v5.1 rescale — a vendor chart, not re-read on "
@@ -114,13 +117,16 @@ EXPECTED_NOTES = [
      " each fix wave has kept finding issues that every per-lane review "
      "missed."),
     ('sonnet',
-     "**Sonnet 5.6** — at medium it codes close to where the previous "
-     "Opus did at medium (independent index 49, against 45 for that Opus on "
-     "a vendor chart; CursorBench 51.1% vs 50.0%) at ≈$0.74 and ≈3.5 min per task: the first Sonnet that can "
-     "carry a default implementer lane. Its default effort dropped to "
-     "medium (5.5 defaulted to high), so numbers quoted against 5.5 are "
-     "effort-mismatched unless the effort is set. One regression: terminal "
-     "work, a hair below 5.5."),
+     '**Sonnet 5.6** — at medium it codes close to where the previous Opus did'
+     ' at medium (independent index 49, against 45 for that Opus on a vendor '
+     'chart; CursorBench 51.1% vs 50.0%) at ≈$0.74 and ≈3.5 min per task: the '
+     'first Sonnet that can carry a default implementer lane. Its default '
+     'effort dropped to medium (5.5 defaulted to high), so numbers quoted '
+     'against 5.5 are effort-mismatched unless the effort is set. It is also a'
+     " good everyday reviewer: 70.3% of known issues at medium in CodeRabbit's"
+     ' evaluation, close to Opus, but only about four comments in ten match a '
+     'known issue, so check its findings before acting. One regression: '
+     'terminal work, a hair below 5.5.'),
     ('haiku',
      "**Haiku 5.5** — the fastest and cheapest Claude (≈165 tok/s, "
      "≈$0.05 per task at medium) with a 1M window: good for bulk, "
@@ -131,35 +137,30 @@ EXPECTED_NOTES = [
      "At medium, **Haiku 5.5** sits below the flash-tier vendor lanes on"
      " code."),
     ('deepseek-v4.1-flash',
-     "**DeepSeek V4.1 Flash 1214** — the cheapest lane per task and "
-     "the default for research, surveys, bulk and bounded "
-     "implementation. At max effort (the only published "
-     "measurements) it runs at ≈233 tok/s for ≈$0.43 per task on "
-     "Artificial Analysis's coding-agent index, and its index score "
-     "rose from 31 (1017) to 41 — though independent testing "
-     "confirmed only about half of the vendor's claimed gain, and it "
-     "writes about 50% more output tokens per task than 1017 at that "
-     "effort. Keep tasks bounded: users reported fragile tool calls "
-     "and loops on long runs with 1017, and third-party reports say "
-     "Alibaba's Anthropic-compatible path can hang for DeepSeek "
-     "models. On VCO's own lanes (measured on 1017) it was accurate "
-     "as a read-only verifier of bounded fix deltas, so "
-     "`deepseek-researcher` still takes fix-delta verifications and "
-     "bounded code reviews."),
+     '**DeepSeek V4.1 Flash 1214** — the fastest vendor lane and the default '
+     'for research, surveys, bulk and bounded implementation. It runs at ≈220 '
+     'tok/s; the independent index has it at 40 at max effort ($1.17 and 22 '
+     'minutes per task, very verbose), 37 at high and 35 at low, so little is '
+     'lost below max. Its price per token is twice that of the 1017 version. '
+     'Keep tasks bounded: users reported fragile tool calls and loops on long '
+     "runs with 1017, and third-party reports say Alibaba's "
+     "Anthropic-compatible path can hang for DeepSeek models. On VCO's own "
+     'lanes (measured on 1017) it was accurate as a read-only verifier of '
+     'bounded fix deltas, so `deepseek-researcher` still takes fix-delta '
+     'verifications and bounded code reviews.'),
     ('glm-5.4',
-     "**GLM-5.4** — Z.ai's first Loop Transformer flagship (image input,"
-     " 1M context, about a third fewer plan credits than GLM-5.3) and "
-     "the model the GLM lanes pin. In sustained use it is a strong "
-     "verifier (it reproduces what it reports, with its own simulations)"
-     " and competent on bounded implementation, a step below Opus "
-     "(measured against 5.5), "
-     "but verbose: it says and reasons more than the task needs, which "
-     "costs tokens and reading time — ask for terse output in the brief."
-     " Name the project's hard rules (no network, no private names in "
-     "tests) in every brief: it has slipped on both. It still has no "
-     "published benchmarks or per-token API price; Vision stays an "
-     "assumption (vendor-stated image input). GLM-5.3 stays routable by "
-     "name as the measured reference."),
+     "**GLM-5.4** — Z.ai's first Loop Transformer flagship (image input, 1M "
+     'context, about a third fewer plan credits than GLM-5.3) and the model '
+     'the GLM lanes pin. In sustained use it is a strong verifier (it '
+     'reproduces what it reports, with its own simulations) and competent on '
+     'bounded implementation, a step below Opus (measured against 5.5), but '
+     'verbose: it says and reasons more than the task needs, which costs '
+     'tokens and reading time — ask for terse output in the brief. Name the '
+     "project's hard rules (no network, no private names in tests) in every "
+     'brief: it has slipped on both. The independent index now lists it: 37 at'
+     ' max effort and 27 at low, the most expensive model of its class there '
+     '($9.25 per task at max; the Z.ai plan bills by quota instead). GLM-5.3 '
+     'stays routable by name as the measured reference.'),
     ('glm-5.3',
      "**GLM-5.3** — the measured reference row for the GLM family: no "
      "shipped agent pins it since v0.2.110 (the GLM lanes moved to the "
@@ -176,20 +177,36 @@ EXPECTED_NOTES = [
      "move a fix that two rounds closed only partly to another model "
      "family."),
     ('kimi-k3.1-pro',
-     "**Kimi K3.1 Pro** — in sustained use the strongest non-Claude "
-     "model in this set: close to Opus (measured against 5.5) on review "
-     "(its findings are "
-     "real and come with a mechanism), coding and debugging, and it "
-     "follows detailed briefs well. Two practical limits: it is slow per"
-     " token (about a third of Opus's output speed), so a long lane "
-     "takes long in wall time, and when an attempt fails it can keep "
-     "retrying the same thing until prompted. Give it bounded lanes or "
-     "audits and put \"after two identical failures, stop and report\" in "
-     "the brief. Its efforts are low / high / max (`medium` maps to "
-     "high, thinking cannot be switched off), and the 1M window needs a "
-     "higher Kimi Code plan (the Plus plan caps it at 256K)."),
+     '**Kimi K3.1 Pro** — in sustained use the strongest non-Claude model in '
+     'this set: close to Opus (measured against 5.5) on review (its findings '
+     'are real and come with a mechanism), coding and debugging, and the '
+     'strictest at following a detailed brief: it checks every rule and keeps '
+     'at a bug until the cause is found. Ask it to name every problem it saw: '
+     'outside tests found final reports that left out something it had '
+     'noticed. Two practical limits: it is slow per token (about a third of '
+     "Opus's output speed), so a long lane takes long in wall time, and when "
+     'an attempt fails it can keep retrying the same thing until prompted. '
+     'Give it bounded lanes or audits and put "after two identical failures, '
+     'stop and report" in the brief. Its efforts are low / high / max '
+     '(`medium` maps to high, thinking cannot be switched off), and the 1M '
+     'window needs a higher Kimi Code plan (the Plus plan caps it at 256K).'),
     ('kimi-k3.2-flash',
-     '**Kimi K3.2 Flash** — a small, cheap Kimi (1M context, image input; released 2026-12-21) for bounded coding, surveys and reading images; K3.1 Pro stays the Kimi for hard work and reviews. At max effort, the only level with published results, version 5.1 of the independent index puts it above DeepSeek V4.1 Flash 1214 (43 vs 38; DeepSeek\'s 41 was on the version before; Terminal-Bench 57.1% vs 53.0%) at a higher cost per task ($1.54 vs $0.97); its speed is not measured yet. The vendor names three weaknesses: it over-explains, overthinks at max, and may look at files outside the task — ask for a short answer and name the folders it may touch. Run it at `medium` like every other lane: Kimi serves that as high, its own recommendation for everyday tasks. Thinking cannot be switched off. `kimi-flash-researcher` pins it for read-only work; for anything else pick `claude-gw/kimi/k3.2-flash[1m]` by name.'),
+     '**Kimi K3.2 Flash** — a small, cheap Kimi (1M context, image input; '
+     'released 2026-12-21) for bounded coding, surveys and reading images; '
+     'K3.1 Pro stays the Kimi for hard work and reviews. The independent index'
+     ' has it at 44 at max effort ($1.64 and 35 minutes per task) and 39 at '
+     'high ($0.80, 15 minutes), against 40 and 37 for DeepSeek V4.1 Flash '
+     '1214; it writes ≈150 tok/s, and at max more text than any other model of'
+     " its class. In VCO's own first lanes it kept to the brief, found what "
+     'two other models missed in a code survey, and wrote tests that held up '
+     'to deliberate breakage; its survey report was three times as long as the'
+     " others'. The vendor names three weaknesses: it over-explains, "
+     'overthinks at max, and may look at files outside the task — ask for a '
+     'short answer and name the folders it may touch. Run it at `medium` like '
+     'every other lane: Kimi serves that as high, its own recommendation for '
+     'everyday tasks. Thinking cannot be switched off. `kimi-flash-researcher`'
+     ' pins it for read-only work; for anything else pick '
+     '`claude-gw/kimi/k3.2-flash[1m]` by name.'),
     ('glm-5.3-flash',
      "**GLM-5.3-Flash** suits bulk / first-pass work behind a verifier —"
      " tests, a diff review or a stronger second pass; retries help it, "
@@ -218,8 +235,9 @@ EXPECTED_NOTES = [
 #: The model-INDEPENDENT caveats — rendered for every grid, whatever the
 #: reachable providers.
 EXPECTED_GENERAL_NOTES = [
-    "No benchmark measures code review for these versions; that column leans "
-    "on user comparison reports.",
+    'Code review has a published benchmark only for Opus 5.6 and Sonnet 5.6; '
+    "for the other rows that column leans on VCO's own lanes and user "
+    'comparison reports.',
     "Re-check a row when that model's minor version changes — scores are tied "
     "to the exact versions above.",
     "Index figures in the notes come from different versions of the independent "
@@ -273,7 +291,7 @@ class TestProviderFilter:
         per-vendor-block."""
         md = model_selection.render_grid(providers=frozenset({"anthropic", "qwen"}))
         assert _rows_rendered(md) == set(CLAUDE_ROWS) | {
-            "GLM-5.3", "DeepSeek V4.1 Flash 1214 †", "Qwen4-Max †",
+            "GLM-5.3", "DeepSeek V4.1 Flash 1214", "Qwen4-Max †",
             "Qwen3.8-Flash †",
         }
         assert "GLM-5.3-Flash" not in md
@@ -283,7 +301,7 @@ class TestProviderFilter:
 
     def test_kimi_key_adds_the_kimi_rows_only(self):
         md = model_selection.render_grid(providers=frozenset({"anthropic", "kimi"}))
-        assert _rows_rendered(md) == set(CLAUDE_ROWS) | {"Kimi K3.1 Pro", "Kimi K3.2 Flash †"}
+        assert _rows_rendered(md) == set(CLAUDE_ROWS) | {"Kimi K3.1 Pro", "Kimi K3.2 Flash"}
         assert "thinking cannot be switched off" in md
         assert "GLM-5.3" not in md.split("Columns:")[0].split("|---|")[1]
         assert "fragile tool calls" not in md
@@ -456,16 +474,15 @@ class TestGridData:
                     f"reach-via names unshipped agent {agent!r}"
                 )
 
-    def test_glm_5_4_cells_are_measured_except_vision(self):
+    def test_glm_5_4_cells_are_all_measured(self):
         """v0.2.111 (owner 2026-12-15): GLM-5.4 is re-scored from own lanes,
-        so the row's comment and note promise measured cells — every cell
-        but Vision carries no ``*``, Vision stays assumed (vendor-stated image
-        input, no image lane), and neither text still claims the cells are
-        GLM-5.3's carried over."""
+        so the row's comment and note promise measured cells. Vision was the
+        last assumed one until a benchmark covered it (v0.2.114). Neither
+        text still claims the cells are GLM-5.3's carried over."""
         grid = model_selection.load_grid()
         row = next(r for r in grid.rows if r.id == "glm-5.4")
         assumed = [c for c, v in zip(grid.columns, row.scores) if v.endswith("*")]
-        assert assumed == ["Vision"], assumed
+        assert assumed == [], assumed
         note = next(n.text for n in grid.notes if n.models == ("glm-5.4",)
                     or list(n.models) == ["glm-5.4"])
         assert "carried over" not in note
