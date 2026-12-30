@@ -908,7 +908,7 @@ def migrate_managed_service(
             provider=_cp.detect(runtime, argv=compose_argv, run=run),
             run=run, compose_run=run, log=say)
         result.entries.extend(_cr.deferral_entries(
-            up_res, manual_cmd=_compose_env.manual_compose_command(up)))
+            up_res, manual_cmd=_compose_env.manual_compose_command(up, cwd=infra)))
         if up_res.timed_out:
             problem = "compose up could not run: timed out"
         elif not up_res.ok:

@@ -1698,8 +1698,9 @@ def _up_under_installer(compose_argv: list[str], files: Sequence[Path],
             run=logged, compose_run=logged, log=lambda _msg: None)
     except OSError as exc:
         return False, f"compose could not run: {exc}"
+    folder = Path(files[0]).parent if files else None
     result.entries.extend(_compose_recovery.deferral_entries(
-        up, manual_cmd=_compose_env.manual_compose_command(argv)))
+        up, manual_cmd=_compose_env.manual_compose_command(argv, cwd=folder)))
     if up.timed_out:
         return False, "compose up timed out"
     if up.ok:

@@ -307,7 +307,10 @@ def test_path_with_space_is_quoted(tmp_path: Path) -> None:
 @pytest.mark.parametrize("value, posix, windows", [
     ("/a/b-1", "/a/b-1", "/a/b-1"), ("C:/x/w", "C:/x/w", "C:/x/w"), ("C:\\x\\w", "'C:\\x\\w'", "C:\\x\\w"),
     ("/a b", "'/a b'", "'/a b'"), ("/l/$old", "'/l/$old'", "'/l/$old'"), ("/l/`x`", "'/l/`x`'", "'/l/`x`'"),
-    ("/it's", """'/it'"'"'s'""", "'/it''s'"),
+    ("/it's", """'/it'"'"'s'""", '"/it\'s"'),
+    ("/it\u2019s", "'/it\u2019s'", '"/it\u2019s"'),
+    # Something in it would expand in double quotes: PowerShell form only.
+    ("/it's $x", """'/it'"'"'s $x'""", "'/it''s $x'"),
 ])
 def test_a_path_is_one_literal_argument_in_both_shells(value, posix, windows) -> None:
     assert mw._shell_word(value, windows=False) == posix

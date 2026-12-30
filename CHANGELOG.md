@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   paired tags and names such as `<ui.Widget />`, while HTML tags and fragments stay out. Existing projects refresh these
   call edges on the ordinary update without embedding unchanged code again, and an empty hook result says `none found`
   instead of implying that nobody calls the component.
+- **Two more commands VCO asks you to run by hand now begin with the folder they belong in**, for a container that another
+  compose tool created. Run from elsewhere, they could miss the settings file beside the compose file.
 - **A language added while VCO was checking the project is offered its parser.** The check remembers a project by its
   folders' change times; a file added in the same tick of the clock left the time as it was and stayed unseen until the
   folder changed again. A folder that changed around the check is now looked at again the next time.
