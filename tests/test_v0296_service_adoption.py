@@ -1276,6 +1276,29 @@ class RebuildCommandOwningNameTests(unittest.TestCase):
         self.assertTrue(cmd.endswith("--force-recreate code_embed weaviate"),
                         cmd)
 
+    def test_the_ledger_command_of_a_failed_up_names_the_compose_folder(self):
+        from vco_lib import compose_recovery as cr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            infra = Path(tmp) / "infrastructure"
+            ups: list[list[str]] = []
+
+            def failing_up(argv, **_kw):
+                ups.append(list(argv))
+                return cr.UpResult(1, failure=cr.ComposeFailure(
+                    cr.PROVIDER_MISMATCH, "made elsewhere", "", False))
+
+            result = service_adoption.AdoptionResult()
+            with mock.patch.object(cr, "compose_up_with_recovery", failing_up):
+                ok, _err = service_adoption._up_under_installer(
+                    ["podman", "compose"], [infra / "docker-compose.yml"], "infrastructure",
+                    "code_embed", "podman",
+                    lambda a, **_kw: subprocess.CompletedProcess(a, 0, "", ""), result)
+            self.assertFalse(ok)
+            [entry] = result.entries
+            expected = compose_env.manual_compose_command(ups[0], cwd=infra)
+            self.assertEqual(entry.command_to_apply.splitlines()[-1], expected)
+
     def test_files_arm_renders_without_a_folder_change(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / "legacy_compose"

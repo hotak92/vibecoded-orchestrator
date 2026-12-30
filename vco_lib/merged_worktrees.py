@@ -254,12 +254,17 @@ def parse_worktree_list(out: str) -> list[Worktree]:
 def _shell_word(value: str, *, windows: Optional[bool] = None) -> str:
     """One literal argument for the shell the reader has: nothing in a path may
     be expanded, or the command could name another worktree. PowerShell on
-    Windows (single quotes, an inner one doubled), POSIX elsewhere."""
+    Windows (single quotes, an inner one doubled), POSIX elsewhere. A Windows
+    path with an apostrophe goes in double quotes when nothing in it could
+    expand there: that form also names the same path in Git Bash."""
     if not (os.name == "nt" if windows is None else windows):
         return shlex.quote(value)
     if re.fullmatch(r"[A-Za-z0-9_./:\\+=~-]+", value):
         return value
-    return "'" + value.replace("'", "''") + "'"
+    # PowerShell takes the typographic quotes for plain ones.
+    if re.search(r"['\u2018-\u201b]", value) and not re.search(r'[$`"\u201c-\u201e]', value):
+        return f'"{value}"'
+    return "'" + re.sub(r"(['\u2018-\u201b])", r"\1\1", value) + "'"
 
 
 def _entry_text(c: Candidate) -> str:

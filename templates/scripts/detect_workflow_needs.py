@@ -159,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not recs:
-        print("no workflow recommendations — either the stock recipes don't match "
+        print("no workflow recommendations: either the stock recipes don't match "
               "this project's signals, or the workflows already exist in .claude/workflows/")
         return 0
     print(f"recommended workflows for {root}:")

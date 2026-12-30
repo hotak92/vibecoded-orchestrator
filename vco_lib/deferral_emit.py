@@ -134,7 +134,8 @@ def locked_report(folder: Path, *, lock_timeout_s: Optional[float] = None,
 
     The report's :meth:`DeferralReport.write` decides file presence: entries
     present ⇒ ``UPDATE_DEFERRED.{md,json}`` written + CLAUDE.md reminder
-    injected; no entries ⇒ both files deleted + reminder stripped.
+    injected when at least one entry is actionable (an existing reminder is
+    stripped when none is); no entries ⇒ both files deleted + reminder stripped.
 
     NOT re-entrant: never call :func:`locked_report` (or any function here
     that uses it — :func:`emit`, :func:`emit_entries`,

@@ -27,9 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Install and update now set `"autoCompactWindow": 1000000` once in your Claude Code user settings, for every project on
   the machine. Long chats use more tokens. A value you already have is kept, a size you save with `/autocompact` wins, and
   if you remove the key VCO does not put it back.
+- **The "Pending VCO action" block in `CLAUDE.md` now appears only when something needs doing.** When a deferral ledger
+  holds only records or notes about the machine, `UPDATE_DEFERRED.md` is still written with every entry, but no block
+  is added to `CLAUDE.md`: a block already there is removed, and a file without one is left unchanged.
 
 ### Fixed
 
+- **The code graph counts React components used in JSX as callers.** JavaScript and TypeScript now record `<Widget />`,
+  paired tags and names such as `<ui.Widget />`, while HTML tags and fragments stay out. Existing projects refresh these
+  call edges on the ordinary update without embedding unchanged code again, and an empty hook result says `none found`
+  instead of implying that nobody calls the component.
+- **Two more commands VCO asks you to run by hand now begin with the folder they belong in**, for a container that another
+  compose tool created. Run from elsewhere, they could miss the settings file beside the compose file.
 - **A language added while VCO was checking the project is offered its parser.** The check remembers a project by its
   folders' change times; a file added in the same tick of the clock left the time as it was and stayed unseen until the
   folder changed again. A folder that changed around the check is now looked at again the next time.

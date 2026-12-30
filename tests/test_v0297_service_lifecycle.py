@@ -614,6 +614,23 @@ class MigrateCodeEmbedTests(unittest.TestCase):
         self.assertEqual(up[0][up[0].index("-p") + 1], INSTALLER)
         self.assertEqual(w.mount, {"kind": "bind", "source": str(self.cache)})
 
+    def test_the_ledger_command_of_a_failed_up_names_the_infra_folder(self):
+        from vco_lib import compose_recovery as cr
+
+        w = self.world()
+        ups: list[list[str]] = []
+
+        def failing_up(argv, **_kw):
+            ups.append(list(argv))
+            return cr.UpResult(1, failure=cr.ComposeFailure(
+                    cr.PROVIDER_MISMATCH, "made elsewhere", "", False))
+
+        with mock.patch.object(cr, "compose_up_with_recovery", failing_up):
+            result = self.migrate(w)
+        [entry] = [e for e in result.entries if e.condition_id == cr.CID_PROVIDER_MISMATCH]
+        expected = compose_env.manual_compose_command(ups[0], cwd=w.infra)
+        self.assertEqual(entry.command_to_apply.splitlines()[-1], expected)
+
     def test_without_the_knob_on_disk_it_refuses_before_stopping_anything(self):
         """The knob write suppressed: the effective config would mount the
         EMPTY default volume, so nothing may be stopped."""

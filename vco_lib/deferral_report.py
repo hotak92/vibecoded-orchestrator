@@ -128,10 +128,12 @@ SEVERITY_ORDER = ("critical", "warning", "info")
 # ---------------------------------------------------------------------------
 # CLAUDE.md reminder block (item 2 / Gap 10, 2026-05-13)
 #
-# When a deferral is written, project_init.DeferralReport.write() also
-# injects a wrapped reminder block into the project's CLAUDE.md so future
-# Claude sessions opening the project see "go read UPDATE_DEFERRED.md"
-# at session start. Block is removed when the deferral is unlinked.
+# When a deferral is written, DeferralReport.write() also injects a wrapped
+# reminder block into the project's CLAUDE.md so future Claude sessions
+# opening the project see "go read UPDATE_DEFERRED.md" at session start —
+# but only while at least one entry is actionable. A ledger of records only
+# removes an existing block and leaves CLAUDE.md untouched otherwise.
+# Block is removed when the deferral is unlinked.
 #
 # Marker pattern mirrors install.py's `<!-- vct-merge-pending -->` block
 # (install.py:1035) — wrapped HTML comments are idempotent-rewrite-friendly
@@ -151,7 +153,8 @@ _REMINDER_END = "<!-- vco-deferral-reminder-end -->"
 # `vco_lib.project_init` re-exports the managed-region pair under its
 # historical names so existing importers are unaffected.
 #
-#   1. reminder pair   — spliced in by this module when a ledger exists.
+#   1. reminder pair   — spliced in by this module when a ledger has actionable
+#                        work (removed again once only records remain).
 #   2. AUTO pair       — install.py's `_materialize_orchestrator_self_claude_md`
 #                        wraps the ORCHESTRATOR render so a re-render replaces
 #                        only the block.  The BEGIN marker carries a
@@ -728,6 +731,11 @@ def _ensure_claude_md_reminder(
 ) -> None:
     """Inject (or refresh) the reminder block in ``<folder>/CLAUDE.md``.
 
+    When ``entries`` is given and its :func:`partition_entries` partition has
+    no actionable entries, any existing block is removed instead (and a file
+    without one is left untouched). ``entries=None`` means the entries are
+    unknown: the block is written or refreshed as before.
+
     No-op if CLAUDE.md is missing — the project-bootstrapper skill owns CLAUDE.md
     creation, not the deferral writer. Best-effort: never raises into the
     caller (an install run shouldn't fail just because the user holds an
@@ -738,7 +746,10 @@ def _ensure_claude_md_reminder(
         if not target.exists():
             return
         existing = target.read_text(encoding="utf-8")
-        updated = _splice_reminder_into_claude_md(existing, entries)
+        if entries is not None and not partition_entries(entries)[0]:
+            updated = _strip_reminder_from_claude_md(existing)
+        else:
+            updated = _splice_reminder_into_claude_md(existing, entries)
         if updated != existing:
             _atomic_write_text(target, updated)
     except OSError:
@@ -1474,10 +1485,12 @@ class DeferralReport:
         """Atomic-write the deferral report to ``<folder>/.claude/context/UPDATE_DEFERRED.md``.
 
         Side effect (item 2 / Gap 10, 2026-05-13): when writing a
-        non-empty deferral, also injects a wrapped reminder block into
-        ``<folder>/CLAUDE.md`` so future Claude sessions see "go read
-        UPDATE_DEFERRED.md" at session start. When deleting the deferral
-        (empty entries), strips the block from CLAUDE.md too.
+        non-empty deferral, also injects (or refreshes) a wrapped reminder
+        block into ``<folder>/CLAUDE.md`` so future Claude sessions see
+        "go read UPDATE_DEFERRED.md" at session start — provided at least
+        one entry is actionable. A ledger with only records, like an empty
+        one, leaves ``UPDATE_DEFERRED.md`` written (when non-empty) but
+        strips the block from CLAUDE.md.
 
         Both CLAUDE.md helpers are best-effort: a missing or unwritable
         CLAUDE.md does NOT cause this method to fail or raise.
@@ -1532,7 +1545,7 @@ class DeferralReport:
         # human render + the surface Rust ``restart.rs`` edits.
         atomic_write_text(target, content)
 
-        # Inject/refresh the wrapped reminder block in CLAUDE.md.
+        # Inject/refresh (or, with nothing actionable, strip) the reminder block.
         _ensure_claude_md_reminder(folder, self._entries)
 
         return True

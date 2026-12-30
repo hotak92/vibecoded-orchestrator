@@ -2246,8 +2246,8 @@ def _rootless_embedding_root_never_resolves_the_checkout():
     ``EmbeddingService.for_project()`` ends by reconciling the deferral ledger
     of the root it resolved — ``_clear_failure_deferral`` on success,
     ``_write_failure_deferral`` on failure — and reconciling a ledger REWRITES
-    ``<root>/CLAUDE.md`` (entries ⇒ the ``vco-deferral-reminder`` block is
-    spliced in; none ⇒ it is stripped). ``_detect_project_root`` falls back to
+    ``<root>/CLAUDE.md`` (an actionable entry ⇒ the ``vco-deferral-reminder`` block
+    is spliced in; none ⇒ it is stripped). ``_detect_project_root`` falls back to
     the nearest MARKED project at or above the cwd (``.claude/settings.json``
     or ``.claude/env``; before v0.2.102 any cwd holding a ``.claude/``), and
     pytest's cwd is a checkout — whose ``CLAUDE.md`` is TRACKED, and which is

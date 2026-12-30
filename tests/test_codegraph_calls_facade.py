@@ -134,6 +134,62 @@ def test_grammar_empty_body_is_positive_empty() -> None:
     assert cc.extract_call_names("rust", "") == []
 
 
+@pytest.mark.parametrize(
+    "element",
+    ["<Widget answer={42}></Widget>", "<Widget />", "<ns.Widget />"],
+)
+def test_javascript_jsx_component_is_a_call(element: str) -> None:
+    if not _grammar_installed("tree_sitter_javascript"):
+        pytest.skip("codegraph-ts extra not installed (tree_sitter_javascript absent)")
+    body = f"function Page() {{ return {element}; }}"
+    assert cc.extract_call_names("javascript", body) == ["Widget"]
+
+
+def test_javascript_jsx_html_and_fragments_are_not_calls() -> None:
+    if not _grammar_installed("tree_sitter_javascript"):
+        pytest.skip("codegraph-ts extra not installed (tree_sitter_javascript absent)")
+    body = "function Page() { return <><div><span /></div></>; }"
+    assert cc.extract_call_names("javascript", body) == []
+
+
+def test_tsx_function_component_uses_tsx_grammar() -> None:
+    if not _grammar_installed("tree_sitter_typescript"):
+        pytest.skip("codegraph-ts extra not installed (tree_sitter_typescript absent)")
+    body = (
+        "function Page() { const value = helper(); "
+        "return <Widget value={value} />; }"
+    )
+    assert cc.extract_call_names(
+        "typescript", body, file_path="src/Page.tsx"
+    ) == ["helper", "Widget"]
+
+
+def test_tsx_arrow_component_uses_tsx_grammar() -> None:
+    if not _grammar_installed("tree_sitter_typescript"):
+        pytest.skip("codegraph-ts extra not installed (tree_sitter_typescript absent)")
+    body = "const Page = () => <ns.Widget />;"
+    assert cc.extract_call_names(
+        "typescript", body, file_path="src/Page.tsx"
+    ) == ["Widget"]
+
+
+def test_plain_typescript_angle_cast_keeps_typescript_grammar() -> None:
+    if not _grammar_installed("tree_sitter_typescript"):
+        pytest.skip("codegraph-ts extra not installed (tree_sitter_typescript absent)")
+    body = "function cast() { const value = <T>input; return helper(value); }"
+    assert cc.extract_call_names(
+        "typescript", body, file_path="src/cast.ts"
+    ) == ["helper"]
+
+
+def test_tsx_without_grammar_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(cc._COMPILED, "tsx", None)
+    body = "const Page = () => <Widget />;"
+    assert cc.extract_call_names(
+        "typescript", body, file_path="src/Page.tsx"
+    ) is None
+
+
 # ---------------------------------------------------------------------------
 # ImportError fallback — act + leave-alone.
 # ---------------------------------------------------------------------------

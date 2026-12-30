@@ -65,7 +65,7 @@ gets reconciled. ``EmbeddingService.for_project()`` reconciles that ledger on
 BOTH its paths (``_clear_failure_deferral`` on success,
 ``_write_failure_deferral`` on failure), and a reconcile REWRITES
 ``<root>/CLAUDE.md``: the ``vco-deferral-reminder`` block is spliced in when
-entries exist and stripped when none do. So every child that touched an
+an entry is actionable and stripped when none is. So every child that touched an
 embedding backend was editing this checkout's TRACKED ``CLAUDE.md`` — measured
 at four such children per full-suite run, which is where the stray
 ``M CLAUDE.md`` in a mid-run ``git status`` came from.

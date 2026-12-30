@@ -48,7 +48,7 @@ def main():
     symbol = args[2]
     for _ in range(9):
         urllib.request.urlopen(os.environ["WEAVIATE_URL"] + "/v1/graphql", timeout=1).read()
-    print("CODE: sample.%s | function | def sample.py:1 | callers: (none) | src=sample.py" % symbol)
+    print("CODE: sample.%s | function | def sample.py:1 | callers: none found | src=sample.py" % symbol)
 '''
 
 
@@ -420,7 +420,7 @@ def test_read_replay_returns_before_legs_only_when_everything_is_seen(tmp_path: 
     # Leave-alone: a cache miss always runs the producer.
     assert router._read_replay_is_fully_seen(plan, "s1", root, "t1") is False
     kg_block = "KG: Node | concept | score=0.90 | TITLES | src=knowledge/node.md\n"
-    cg_block = "CODE: mod.alpha | function | def a.py:1 | callers: (none) | src=a.py\n"
+    cg_block = "CODE: mod.alpha | function | def a.py:1 | callers: none found | src=a.py\n"
     router.cache_put(root, kg_key, kg_block)
     router.cache_put(root, cg_key, cg_block)
     inject = router.seen_store_path("inject", "s1", root)

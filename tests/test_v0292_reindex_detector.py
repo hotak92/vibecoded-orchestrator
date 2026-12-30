@@ -332,3 +332,18 @@ def test_the_0292_bump_is_declared():
     """The v0.2.92 Python-CodeAPI + C#-route fixes are what this ladder is for.
     Dropping the entry would silently stop repairing every existing graph."""
     assert "0.2.92" in ceg.EXTRACTOR_GENERATION_BUMPS
+
+
+def test_jsx_call_extraction_rides_the_ordinary_update(tmp_path: Path):
+    verdict = ceg.decide(
+        prev_version="0.2.113",
+        running_version="0.2.114",
+        stamp_generation="0.2.113",
+        graph_exists=True,
+    )
+    assert verdict.needs_reindex is True
+    assert verdict.reason == ceg.REASON_CROSSES_BUMP
+    assert verdict.bumps == ("0.2.114",)
+    assert "JSX" in ceg.EXTRACTOR_GENERATION_RUNG_REASONS["0.2.114"]
+    assert ceg.write_stamp(tmp_path, "0.2.113")
+    assert ceg.selective_rewalk(tmp_path) is True

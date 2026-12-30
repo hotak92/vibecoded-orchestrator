@@ -227,17 +227,27 @@ logger = logging.getLogger(__name__)
 #:          requested — 3 640 new rows (578 of them or of the 51 replaced ones
 #:          are twins under their new name) — and 0 on a second walk. Chunking,
 #:          embed text and ``CODEGRAPH_EMBED_REVISION`` are unchanged.
+#: 0.2.114 — JavaScript and TypeScript CALL extraction counts uppercase JSX
+#:          opening and self-closing elements, with the row's ``file_path``
+#:          selecting the TSX grammar for ``.tsx`` bodies. This changes stored
+#:          ``call_names`` and references, not entity text, chunks or vectors:
+#:          the forced whole-repo cross-reference pass refreshes those edges,
+#:          while the content-hash gate re-embeds no unchanged entity.
+#:          ``CODEGRAPH_EMBED_REVISION`` is unchanged.
 EXTRACTOR_GENERATION_BUMPS: tuple[str, ...] = (
     "0.2.92", "0.2.93", "0.2.94", "0.2.102", "0.2.105", "0.2.106", "0.2.113",
+    "0.2.114",
 )
 
-#: Rungs whose change :func:`extraction_gains` can see in ONE file's
-#: extraction. A graph that owes only such rungs gets a SELECTIVE forced walk:
-#: a file with a current module row is extracted but written only when it gains
+#: Rungs a SELECTIVE forced walk can deliver. For a symbol-producing rung,
+#: :func:`extraction_gains` sees the change in ONE file's extraction: a file
+#: with a current module row is extracted but written only when it gains
 #: something (a full forced walk point-reads every stored row of the project —
 #: hours on a large one). A rung that changes how existing rows are chunked,
-#: hashed or embedded must NOT be listed.
-SELECTIVE_REWALK_BUMPS: "frozenset[str]" = frozenset({"0.2.113"})
+#: hashed or embedded must NOT be listed. The JSX rung is selective although it
+#: produces no rows because the whole-repo cross-reference pass reparses every
+#: stored body independently of whether that file's extraction gained a row.
+SELECTIVE_REWALK_BUMPS: "frozenset[str]" = frozenset({"0.2.113", "0.2.114"})
 
 #: How the stamp's note starts after a forced walk that planned every row
 #: again, and after a selective one, which did not.
@@ -512,6 +522,10 @@ EXTRACTOR_GENERATION_RUNG_REASONS: dict[str, str] = {
         "gave same-named symbols of one file their own names and indexed "
         "Python functions nested in other functions and service calls by "
         "literal URL (only the files that contain one are written again)"
+    ),
+    "0.2.114": (
+        "counted React components used in JSX as callers and selected the "
+        "TSX grammar from each stored row's source path"
     ),
 }
 
