@@ -146,3 +146,17 @@ import install  # noqa: F401  (the import runs the sentinel)
 print("step 7 — pull → ok")
 """)
     assert out.strip() == b"step 7 - pull -> ok", out
+
+
+def test_a_hardened_stream_can_be_read_back(monkeypatch):
+    """A captured output file is one stream for writing and reading. A child
+    that prints UTF-8 into it must not make reading it fail."""
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="utf-8", write_through=True)
+    monkeypatch.setattr(sys, "stdout", stream)
+    ct.harden_stdio(["stdout"], platform="win32", environ={})
+    stream.write("a → b")
+    raw.write("—!".encode("utf-8"))
+    stream.seek(0)
+    text = stream.read()
+    assert text.startswith("a -> b") and text.endswith("!")
