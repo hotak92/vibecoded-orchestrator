@@ -196,7 +196,7 @@ def _export_event(tmp_path: Path, event: dict) -> Path:
     citation = {"event": "citation", "schema_version": 4, "task_id": event["task_id"],
                 "citations": {t: True for t in titles},
                 "cosine_sims": {t: 0.5 for t in titles},
-                "literal_cited": {t: False for t in titles}, "window_tokens": 3000}
+                "literal_rule": 2, "literal_cited": {t: False for t in titles}, "window_tokens": 3000}
     ts = ex.V0_2_101_RELEASE_MS + 86_400_000
     for etype, payload, t in (("retrieval", event, ts), ("citation", citation, ts + 1)):
         conn.execute(
@@ -291,7 +291,7 @@ def trained_model(tmp_path_factory) -> RLModel:
             ],
             # the usage label trains on literal citations of shown nodes
             "query_emb": q, "cosine_sims": {"rel": 0.95, "unrel": 0.05},
-            "literal_cited": {"rel": True},
+            "literal_rule": 2, "literal_cited": {"rel": True},
         }, ts_ms=i)
         if learner.round_due():
             learner.run_round_now(m, now_ms=i)

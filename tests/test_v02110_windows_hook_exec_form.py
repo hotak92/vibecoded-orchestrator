@@ -388,10 +388,10 @@ class TestExecFormConsumers:
                 doc, entry["event"], entry["matcher"], entry["command"]
             )
             hooks_settings.write_settings(doc)
-            # Disabling one startup hook must leave the other 11 in place.
+            # Disabling one startup hook must leave the other 12 in place.
             if entry["event"] == "SessionStart" and entry["matcher"] == "startup":
                 remaining = doc.data["hooks"]["SessionStart"][0]["hooks"]
-                assert len(remaining) == 11, entry["command"]
+                assert len(remaining) == 12, entry["command"]
 
             doc2 = hooks_settings.load_settings(path)
             changed = hooks_settings.restore_hook_unit(

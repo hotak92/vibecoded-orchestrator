@@ -78,7 +78,7 @@ def _payload_v3(task_id: str, *, titles: list[str], cosine_sims: dict[str, float
                                   "linked_embs": [], "linked_type_names": []} for t in titles],
                 "query_emb": [0.2] * D,
                 "cosine_sims": cosine_sims,
-                "literal_cited": literal_cited,
+                "literal_rule": 2, "literal_cited": literal_cited,
                 "cross_encoder_cited": None,
             }
         },

@@ -63,6 +63,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from vco_lib.rl_event_types import CITATION, RETRIEVAL
+from vco_lib.rl_training_targets import LITERAL_RULE
 from vco_lib.rl_vector_codec import encode_event_vectors
 
 from .hub_writer import post_rl_event
@@ -742,6 +743,7 @@ class RLTelemetryWriter:
             payload["cosine_sims"] = {t: float(v) for t, v in cosine_sims.items()}
         if literal_cited:
             payload["literal_cited"] = {t: bool(v) for t, v in literal_cited.items()}
+            payload["literal_rule"] = LITERAL_RULE
         if cross_encoder_cited:
             payload["cross_encoder_cited"] = {
                 t: bool(v) for t, v in cross_encoder_cited.items()
@@ -917,6 +919,7 @@ class RLTelemetryWriter:
             }
         if literal_cited:
             event["literal_cited"] = {t: bool(v) for t, v in literal_cited.items()}
+            event["literal_rule"] = LITERAL_RULE
         if cross_encoder_cited:
             event["cross_encoder_cited"] = {
                 t: bool(v) for t, v in cross_encoder_cited.items()

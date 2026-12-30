@@ -171,7 +171,9 @@ logger = logging.getLogger(__name__)
 #: per observation (``exposure`` module) and the exposure table counts only
 #: the plain order, per (shown count, cosine rank); a format-4 state is
 #: discarded (its weights came from the averaged served shown-rate).
-STATE_FORMAT_VERSION = 5
+#: 6 (2026-12-26, v0.2.114): citations follow ``rl_training_targets.LITERAL_RULE``
+#: 2; a format-5 state is discarded (its record counted common words as citations).
+STATE_FORMAT_VERSION = 6
 
 
 @dataclass(frozen=True)
@@ -418,9 +420,11 @@ def labelled_query(task: dict, store: VectorStore, *, profile: str, ts_ms: int,
     ``/rl_update`` path never does — the server recomputes the targets from
     the raw inputs, whatever a client sent.
     """
-    from vco_lib.rl_training_targets import compute_unified_targets
+    from vco_lib.rl_training_targets import compute_unified_targets, literal_citations
 
-    literal_cited = task.get("literal_cited") or {}
+    # An MCP from before the update may still be running: its flags name no rule.
+    raw = task.get("literal_cited")
+    literal_cited = literal_citations(task) if isinstance(raw, dict) else {}
     if targets is None:
         cosine_sims = task.get("cosine_sims") or {}
         if not isinstance(cosine_sims, dict) or not cosine_sims:
@@ -428,7 +432,7 @@ def labelled_query(task: dict, store: VectorStore, *, profile: str, ts_ms: int,
         cross = task.get("cross_encoder_cited")
         targets, _cited = compute_unified_targets(
             {str(k): float(v) for k, v in cosine_sims.items() if isinstance(v, (int, float))},
-            literal_cited=literal_cited if isinstance(literal_cited, dict) else {},
+            literal_cited=literal_cited,
             cross_encoder_cited=cross if isinstance(cross, dict) else None,
         )
     q_emb = task.get("query_emb")
@@ -478,7 +482,7 @@ def labelled_query(task: dict, store: VectorStore, *, profile: str, ts_ms: int,
         l_types.append(stypes)
         n_types.append(type_code(node.get("node_type") or "", empty=0))
         tgt.append(float(target))
-        lit.append(bool((literal_cited or {}).get(title)))
+        lit.append(bool(literal_cited.get(title)))
         pos_l.append(int(pos))
         shown_l.append(seen_flags[pos])
     if not rows:

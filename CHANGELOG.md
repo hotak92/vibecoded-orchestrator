@@ -11,19 +11,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`kimi-flash-researcher`**, a read-only agent on Kimi K3.2 Flash: research, log reading and counting, images, and
   bounded code reviews, with one written report. It is delivered like the other Kimi agents, when a Kimi key is present.
+- **A session-start reminder about git worktrees whose work is already merged.** When a worktree of the project (or of an enabled
+  code folder) sits on a merged branch, is clean and is not in use, VCO lists it at the start of the session with the exact
+  commands to remove it. It never removes anything itself, never uses the network, and leaves out locked, in-use and
+  VCO-managed worktrees. A worktree holding ignored files that are not build output (for example `.env`) is named without a
+  removal command, because git deletes ignored files without warning: check those with the user first.
+
+### Changed
+
+- **Chats use the model's whole context window before they are compacted.** Claude Code compacts a chat on a 1M model
+  near 400k tokens by default, and a size saved with `/autocompact` stops applying when a new model version comes out.
+  Install and update now set `"autoCompactWindow": 1000000` once in your Claude Code user settings, for every project on
+  the machine. Long chats use more tokens. A value you already have is kept, a size you save with `/autocompact` wins, and
+  if you remove the key VCO does not put it back.
 
 ### Fixed
 
 - **A language added while VCO was checking the project is offered its parser.** The check remembers a project by its
   folders' change times; a file added in the same tick of the clock left the time as it was and stayed unseen until the
   folder changed again. A folder that changed around the check is now looked at again the next time.
-
 - **The search reranker no longer misses the searches with the most results.** Its server refused any citation larger
   than 1 MiB. A search that returned fifteen notes with their linked notes is about 2 MB, so exactly the projects with a
   rich knowledge graph taught their model little, and after two refusals the rest of that turn was not sent either.
 - **Updated machines run the current search reranker.** Its container image is rebuilt only when the module's version
   changes, and the versions 0.2.111 to 0.2.113 changed the program without changing that number, so an existing install
   went on with the November one. The module is now 0.3.3, and a test refuses a changed image under an old version.
+- **The reranker no longer takes ordinary words for citations.** A note counted as used whenever its title appeared in
+  the answer, so notes titled "Install" or "Troubleshooting" were "cited" by any sentence with that word: 29 such notes
+  made up a third of all citations on a large installation. A title or file name of one or two words now counts only when
+  the answer links the note or names its path. Naming the path never counted for a note before, because the check did
+  not receive it; now it does. Searches logged earlier are cleaned of common titles when they are used for training, and
+  each project's record starts again.
 
 ## [0.2.113] - 2026-12-24
 

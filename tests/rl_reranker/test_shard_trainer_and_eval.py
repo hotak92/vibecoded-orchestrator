@@ -286,7 +286,7 @@ def _task(nodes, cited):
         packed.append(nd)
     return {"nodes_packed": packed, "query_emb": rng.normal(size=DIM).tolist(),
             "cosine_sims": {t: 0.5 for t, _ in nodes},
-            "literal_cited": {t: True for t in cited}}
+            "literal_rule": 2, "literal_cited": {t: True for t in cited}}
 
 
 def _usage_spy(monkeypatch, cfg):

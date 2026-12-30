@@ -69,7 +69,7 @@ def _build_citation_event(title: str, cosine: float) -> dict:
         "task_id": "t-g2",
         "task_type": "pre_edit_kg_search",
         "cosine_sims": {title: cosine},
-        "literal_cited": {title: True},
+        "literal_rule": 2, "literal_cited": {title: True},
         "citations": {title: True},
     }
 
