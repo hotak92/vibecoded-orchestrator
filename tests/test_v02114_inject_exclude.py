@@ -192,3 +192,13 @@ def test_cache_key_contains_the_effective_exclude_list(monkeypatch):
     prompt_default = router._kg_cache_key(plan, "p")
     monkeypatch.setenv("VCO_INJECT_EXCLUDE", "none")
     assert router._kg_cache_key(plan, "p") == prompt_default
+
+
+@pytest.mark.parametrize("path, left_out", [
+    ("docs/a.md", True), ("./docs/a.md", True), ("packages/x/docs/a.md", False),
+    ("/home/u/proj/docs/a.md", True), ("C:\\proj\\docs\\a.md", True),
+])
+def test_a_relative_path_matches_from_the_project_folder(path, left_out):
+    from vco_lib.inject_intent import inject_path_excluded
+
+    assert inject_path_excluded(path, ("docs",), windows=False) is left_out

@@ -1366,8 +1366,9 @@ def inject_path_excluded(file_path: str, folders: Sequence[str], *,
                          windows: Optional[bool] = None) -> bool:
     """Match complete, consecutive path segments, with either separator.
 
-    An absolute stored path needs no project-root argument: the configured
-    project-relative folder matches wherever its segment sequence occurs.
+    A relative stored path matches from its first segment (``docs`` is not
+    ``packages/x/docs``). An absolute one matches wherever the folder's
+    segments occur: its project root is not known here.
     Case folds on Windows only.
     """
     fold_case = os.name == "nt" if windows is None else windows
@@ -1380,11 +1381,12 @@ def inject_path_excluded(file_path: str, folders: Sequence[str], *,
         return tuple(part.casefold() for part in items) if fold_case else items
 
     candidate = parts(file_path)
+    absolute = re.match(r"[/\\]|[A-Za-z]:", (file_path or "").strip()) is not None
     for folder in folders:
         excluded = parts(folder)
         width = len(excluded)
-        if width and any(candidate[start:start + width] == excluded
-                         for start in range(len(candidate) - width + 1)):
+        starts = range(len(candidate) - width + 1) if absolute else range(1)
+        if width and any(candidate[start:start + width] == excluded for start in starts):
             return True
     return False
 
