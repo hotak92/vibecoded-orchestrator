@@ -214,6 +214,19 @@
               "${CLAUDE_PROJECT_DIR}/.claude/hooks/compact-context-reinject.ps1"
             ],
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "powershell.exe",
+            "args": [
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/merged-worktree-reminder.ps1"
+            ],
+            "timeout": 600
           }
         ]
       },
