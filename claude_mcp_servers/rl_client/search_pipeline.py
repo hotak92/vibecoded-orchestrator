@@ -1023,7 +1023,7 @@ def _populate_citation_cache(
     # client returned a re-ordered subset — by storing the full
     # over-fetched list we let the citation computation see candidates
     # the user-facing response truncated.
-    cache_nodes = _build_log_nodes(candidates, limit)
+    cache_nodes = _build_log_nodes(candidates, limit, with_path=True)
     if ranked is not None:
         _stamp_shown_ranks(cache_nodes, ranked)
     ctx_dict: Optional[dict] = None
@@ -1063,7 +1063,7 @@ def _populate_citation_cache(
         # the other-model cosine without re-fetching; suppressed when no node has
         # the other slot (the second citation event is then skipped downstream).
         if dual_log:
-            other_nodes = _build_other_slot_log_nodes(candidates, limit, ranked)
+            other_nodes = _build_other_slot_log_nodes(candidates, limit, ranked, with_path=True)
             if other_nodes:
                 ctx_dict["dual_log"] = True
                 ctx_dict["other_embedding_source"] = other_embedding_source
@@ -1240,9 +1240,14 @@ def _apply_emb_truncation(rec: "dict[str, Any]", state: Any) -> None:
 
 
 def _build_log_nodes(
-    candidates: list[dict[str, Any]], limit: int
+    candidates: list[dict[str, Any]], limit: int, *, with_path: bool = False,
 ) -> list[dict[str, Any]]:
     """Reduce per-node fields to what telemetry actually needs.
+
+    ``with_path``: keep ``file_path`` too, for the staged citation context only.
+    An answer names a note mostly by its path; without it the citation check saw
+    nothing but titles (until v0.2.114). No event and no container request
+    carries it.
 
     Mirrors the pre-v0.2.52 reducer at ``server.py:4719``. Drops any
     Weaviate-internal cruft; preserves enrichment fields that the v3
@@ -1263,6 +1268,8 @@ def _build_log_nodes(
             "score": _clamp_unit_score(n.get("score", 0.0)),
             "tier": "top_k" if idx < limit else "extra_reference",
         }
+        if with_path and n.get("file_path"):
+            rec["file_path"] = str(n["file_path"])
         if n.get("emb"):
             rec["emb"] = n["emb"]
         if n.get("n_emb"):
@@ -1354,6 +1361,8 @@ def _build_other_slot_log_nodes(
     candidates: list[dict[str, Any]],
     limit: int,
     ranked: Optional[list[Any]] = None,
+    *,
+    with_path: bool = False,
 ) -> list[dict[str, Any]]:
     """Reduce candidates to telemetry log-nodes using the OTHER slot's vectors.
 
@@ -1379,7 +1388,7 @@ def _build_other_slot_log_nodes(
     genuinely exists — never fabricates); ``tier`` keeps the candidate's
     ORIGINAL index, as before.
     """
-    base = _build_log_nodes(candidates, limit)
+    base = _build_log_nodes(candidates, limit, with_path=with_path)
     if ranked is not None:
         _stamp_shown_ranks(base, ranked)
     # _build_log_nodes skips non-dict candidates, so re-pair by filtering the

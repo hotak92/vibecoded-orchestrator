@@ -15,6 +15,7 @@ Async convention: ``_run_async(_body())`` (no pytest-asyncio dependency).
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -77,7 +78,7 @@ def _payload_v3(task_id: str, *, titles: list[str], cosine_sims: dict[str, float
                                   "linked_embs": [], "linked_type_names": []} for t in titles],
                 "query_emb": [0.2] * D,
                 "cosine_sims": cosine_sims,
-                "literal_cited": literal_cited,
+                "literal_rule": 2, "literal_cited": literal_cited,
                 "cross_encoder_cited": None,
             }
         },
@@ -90,6 +91,26 @@ def _learner(srv: RLServer):
 
 
 class TestRlUpdateE2E:
+    def test_a_citation_event_larger_than_one_mebibyte_is_learned_from(self, tmp_path, monkeypatch):
+        """aiohttp refuses bodies above 1 MiB unless told otherwise; a real
+        event (15 notes, 5 linked vectors each, 1024 numbers) is about 2 MB."""
+        srv = _build_server(tmp_path, monkeypatch)
+        titles = [f"Node{i}" for i in range(15)]
+        payload = _payload_v3("t-large", titles=titles, cosine_sims={t: 0.4 for t in titles},
+                              literal_cited={titles[0]: True})
+        # The size is what matters: JSON whitespace keeps the vectors at D numbers.
+        raw = json.dumps(payload) + " " * (2 * 1024 * 1024)
+
+        async def _body(client: TestClient) -> dict:
+            resp = await client.post("/rl_update", data=raw,
+                                     headers={**HDR, "Content-Type": "application/json"})
+            assert resp.status == 200
+            return await resp.json()
+
+        body = _run_async(_with_client(srv, _body))
+        assert body["ok"] is True and body["scheduled"] == 1
+        assert _learner(srv).counters["events_seen"] == 1
+
     def test_post_reaches_the_project_learner_with_the_literal_bonus(self, tmp_path, monkeypatch):
         srv = _build_server(tmp_path, monkeypatch)
 

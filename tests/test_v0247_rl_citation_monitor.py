@@ -22,8 +22,11 @@ logic without standing up real Ollama / Weaviate / launcher-hub stacks.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+import pytest
 
 from claude_mcp_servers.weaviate_mcp.server import (
     _RL_LITERAL_CITED_MIN_TITLE_LEN,
@@ -40,9 +43,24 @@ from claude_mcp_servers.weaviate_mcp.server import (
 
 
 class TestLiteralCitedRegex:
-    def test_title_word_boundary_match(self) -> None:
-        node = {"title": "RetrievalRL", "file_path": "knowledge/concepts/retrieval-rl.md"}
-        assert _rl_is_literal_cited(node, "we use the retrievalrl module here")
+    def test_distinctive_title_as_words_matches(self) -> None:
+        node = {"title": "Weaviate chunk size rules", "file_path": "knowledge/concepts/chunks.md"}
+        assert _rl_is_literal_cited(node, "as weaviate chunk size rules says")
+        assert not _rl_is_literal_cited(node, "as weaviate chunk size rulesets say")
+
+    @pytest.mark.parametrize("title, path", [
+        ("Install", "knowledge/install.md"), ("Troubleshooting", "docs/TROUBLESHOOTING.md"),
+        ("RetrievalRL", "knowledge/concepts/retrieval-rl.md"), ("Model Gateway", ""),
+    ])
+    def test_a_short_name_counts_only_as_link_or_path(self, title, path) -> None:
+        """v0.2.114: "install it" is no citation of the note titled Install."""
+        node = {"title": title, "file_path": path}
+        assert not _rl_is_literal_cited(node, f"now {title.lower()} it, then see the findings")
+        assert _rl_is_literal_cited(node, f"see [[{title.lower()}]]")
+        if path:
+            assert _rl_is_literal_cited(node, f"see {path.lower()}.")
+            assert _rl_is_literal_cited(node, f"see `{path.lower()[:-3]}`")
+            assert _rl_is_literal_cited(node, f"see [[{Path(path).stem.lower()}]]")
 
     def test_no_match_returns_false(self) -> None:
         node = {"title": "SomeNode", "file_path": "knowledge/foo.md"}
@@ -61,11 +79,10 @@ class TestLiteralCitedRegex:
         node = {"title": "AI", "file_path": ""}
         assert not _rl_is_literal_cited(node, "we used AI for this")
 
-    def test_long_title_three_chars_just_passes(self) -> None:
-        # 3 chars is the minimum — at the boundary, it MUST match.
+    def test_three_chars_is_the_shortest_name_a_link_counts_for(self) -> None:
         assert _RL_LITERAL_CITED_MIN_TITLE_LEN == 3
-        node = {"title": "API", "file_path": ""}
-        assert _rl_is_literal_cited(node, "we hit the api endpoint")
+        assert _rl_is_literal_cited({"title": "API", "file_path": ""}, "we hit [[api]]")
+        assert not _rl_is_literal_cited({"title": "AI", "file_path": ""}, "we hit [[ai]]")
 
     def test_wikilink_double_bracket_form_matches(self) -> None:
         node = {"title": "Compute Unified Targets", "file_path": ""}
@@ -73,8 +90,8 @@ class TestLiteralCitedRegex:
 
     def test_file_path_slug_matches(self) -> None:
         # The .md stem (slug) is used as a secondary identity form.
-        node = {"title": "Some Long Title", "file_path": "knowledge/concepts/foo.md"}
-        assert _rl_is_literal_cited(node, "described in the foo concept node")
+        node = {"title": "Other", "file_path": "knowledge/concepts/foo-bar-baz.md"}
+        assert _rl_is_literal_cited(node, "described in the foo-bar-baz concept node")
 
     def test_file_path_with_md_extension_matches(self) -> None:
         node = {

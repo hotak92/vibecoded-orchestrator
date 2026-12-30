@@ -88,7 +88,7 @@ def _corpus(emb_dim: int, project_id: str) -> list[dict[str, Any]]:
         events.append({
             "event": "citation", "schema_version": 3, "task_id": tid,
             "cosine_sims": {"A": 0.9, "B": 0.2},
-            "literal_cited": {"A": True, "B": False},
+            "literal_rule": 2, "literal_cited": {"A": True, "B": False},
         })
     return events
 

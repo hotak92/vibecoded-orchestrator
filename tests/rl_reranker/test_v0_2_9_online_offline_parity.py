@@ -38,7 +38,7 @@ class TestOnlineOfflineTargetParity:
             "schema_version": 3,
             "task_id": "t-parity",
             "cosine_sims": {"NodeA": 0.30, "NodeB": 0.70},
-            "literal_cited": {"NodeA": True, "NodeB": False},
+            "literal_rule": 2, "literal_cited": {"NodeA": True, "NodeB": False},
         }
 
         cosine_sims = cit_ev["cosine_sims"]

@@ -73,6 +73,8 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vco_lib.rl_training_targets import LITERAL_RULE
 from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
@@ -791,6 +793,7 @@ class RLDataLogger:
             record["literal_cited"] = {
                 t: bool(v) for t, v in literal_cited.items()
             }
+            record["literal_rule"] = LITERAL_RULE
         if cross_encoder_cited:
             record["cross_encoder_cited"] = {
                 t: bool(v) for t, v in cross_encoder_cited.items()

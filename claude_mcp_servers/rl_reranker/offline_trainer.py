@@ -73,6 +73,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from vco_lib.rl_training_targets import LITERAL_RULE, literal_citations
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -335,9 +337,7 @@ def citation_targets(
         k: float(v) for k, v in (cit_ev.get("cosine_sims") or {}).items()
     }
     if cosine_sims:
-        literal_cited = {
-            k: bool(v) for k, v in (cit_ev.get("literal_cited") or {}).items()
-        }
+        literal_cited = literal_citations(cit_ev)
         cross_encoder_cited_raw = cit_ev.get("cross_encoder_cited") or {}
         cross_encoder_cited = {
             k: bool(v) for k, v in cross_encoder_cited_raw.items()
@@ -1005,8 +1005,7 @@ def compact_citation(cit_ev: "dict[str, Any]") -> "CompactCitation | None":
         return None
     targets, weight = decided
     titles = tuple(sys.intern(str(t)) for t in targets)
-    literal = frozenset(sys.intern(str(t)) for t, v in (cit_ev.get("literal_cited") or {}).items()
-                        if v)
+    literal = frozenset(sys.intern(t) for t, v in literal_citations(cit_ev).items() if v)
     return CompactCitation(titles, np.asarray([targets[t] for t in targets], dtype=np.float32),
                            weight, literal)
 
@@ -1071,7 +1070,7 @@ def retrieval_task(ret_ev: "dict[str, Any]", literal_cited: "dict[str, Any]") ->
                 rec[key] = n[key]
         nodes.append(rec)
     return {"nodes_packed": nodes, "query_emb": ret_ev.get("query_emb"),
-            "literal_cited": literal_cited}
+            "literal_cited": literal_cited, "literal_rule": LITERAL_RULE}
 
 
 # ---------------------------------------------------------------------------

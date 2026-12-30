@@ -73,6 +73,7 @@ from claude_mcp_servers.rl_reranker.training.export import (  # noqa: E402
 )
 from vco_lib.paths import launcher_db_path, vct_root_dir  # noqa: E402
 from vco_lib.rl_event_types import CITATION, RETRIEVAL  # noqa: E402
+from vco_lib.rl_training_targets import is_distinctive_name  # noqa: E402
 from vco_lib.rl_trainability_thresholds import (  # noqa: E402
     TRAINABILITY_THRESHOLDS,
 )
@@ -114,12 +115,15 @@ def _db_cohorts(conn: sqlite3.Connection) -> tuple[float, list[Cohort]]:
     from the columns the hub stores (``Db::insert_rl_event``): ``project_id``,
     or ``project_name`` for a row the launcher never registered.
     """
+    conn.create_function("distinctive_name", 1, is_distinctive_name, deterministic=True)
     cites: dict[str, bool] = {}
     for tid, citing in conn.execute(
         """
         SELECT task_id,
                json_valid(payload_json) AND EXISTS (
-                 SELECT 1 FROM json_each(payload_json, '$.literal_cited') WHERE value = 1)
+                 SELECT 1 FROM json_each(payload_json, '$.literal_cited')
+                 WHERE value = 1 AND (json_extract(payload_json, '$.literal_rule') >= 2
+                                      OR distinctive_name(key)))
         FROM rl_events WHERE event_type = ? ORDER BY id
         """, (CITATION,)):
         cites[tid] = bool(citing)  # the last row of a task wins, as in the export

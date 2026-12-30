@@ -174,6 +174,7 @@ class RlUpdateV3CallShapeTest(unittest.TestCase):
         self.assertEqual(task_block["query_emb"], ctx["query_emb"])
         self.assertEqual(task_block["cosine_sims"], citation["cosine_sims"])
         self.assertEqual(task_block["literal_cited"], citation["literal_cited"])
+        self.assertEqual(task_block["literal_rule"], 2)
         # task_type forwarded at the top level (server-side logging tag).
         self.assertEqual(payload.get("task_type"), "mcp_interactive")
 

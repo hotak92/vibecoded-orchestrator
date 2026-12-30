@@ -37,7 +37,7 @@ def _task(cos, literal=None, cross=None):
                           "n_emb": rng.normal(size=D).tolist()} for t in cos],
         "query_emb": rng.normal(size=D).tolist(),
         "cosine_sims": cos,
-        "literal_cited": literal or {},
+        "literal_rule": 2, "literal_cited": literal or {},
         "cross_encoder_cited": cross,
     }
 

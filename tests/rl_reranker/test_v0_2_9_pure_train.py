@@ -58,7 +58,7 @@ def _task(**over):
         ],
         "query_emb": _vec(0),
         "cosine_sims": {"A": 0.6, "B": 0.4, "C": 0.5},
-        "literal_cited": {"A": True},
+        "literal_rule": 2, "literal_cited": {"A": True},
         "cross_encoder_cited": None,
     }
     task.update(over)
