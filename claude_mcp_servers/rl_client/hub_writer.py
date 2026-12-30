@@ -590,6 +590,7 @@ def post_rl_prune(
     cutoff_ms: Optional[int] = None,
     max_rows: Optional[int] = None,
     project_id: Optional[str] = None,
+    scope: Optional[str] = None,
     timeout: float = _DEFAULT_TIMEOUT_S,
 ) -> Optional[dict[str, Any]]:
     """RL-5 (v0.2.73): drive the hub-side ``rl_events`` prune route.
@@ -613,7 +614,12 @@ def post_rl_prune(
     Args:
         cutoff_ms: Delete events with ``ts_ms < cutoff_ms``. None → no age bound.
         max_rows: Keep at most this many most-recent rows. None → no row bound.
-        project_id: Scope the prune to one project. None → all projects.
+        project_id: The project whose rows are pruned, with ``scope="project"``.
+        scope: Whose rows: ``"project"`` (with ``project_id``), ``"unowned"``
+            (rows with no project or an unregistered one) or ``"all"`` (a
+            person's explicit request). None: ``"project"`` when ``project_id``
+            is given, else ``"unowned"`` — a caller that cannot name its
+            project never prunes the rows of a registered one.
         timeout: Per-request timeout (s).
     """
     # WP-R: hermeticity chokepoint (same as post_rl_event). The retention driver
@@ -638,6 +644,7 @@ def post_rl_prune(
         body_obj["cutoff_ms"] = int(cutoff_ms)
     if max_rows is not None:
         body_obj["max_rows"] = int(max_rows)
+    body_obj["scope"] = scope or ("project" if project_id else "unowned")
     if project_id:
         body_obj["project_id"] = str(project_id)
 

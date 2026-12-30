@@ -43,7 +43,9 @@ the explicit trigger for opted-out users (whose search path only drives the
 throttled opportunistic prune) and for operators who just tightened
 ``RL_EVENTS_RETENTION_MAX_AGE_DAYS``. Deletion bounds and the
 in-flight-citation floor are identical to the automatic path
-(``rl_retention.maybe_run_retention`` — one home).
+(``rl_retention.maybe_run_retention`` — one home). Unlike that path, the
+pass covers EVERY row on this machine, whatever project wrote it: it is a
+person's explicit request.
 
 USAGE
 -----
@@ -757,7 +759,8 @@ def main(argv: Optional[list] = None) -> int:
             "run ONE rl_events retention pass now (bypasses the hourly "
             "throttle). The only mutating flag on this otherwise read-only "
             "tool — explicit trigger for opted-out users / freshly-tightened "
-            "retention bounds (v0.2.75 NEW-2)."
+            "retention bounds (v0.2.75 NEW-2). Covers the rows of EVERY "
+            "project on this machine, whatever their own retention settings."
         ),
     )
     args = parser.parse_args(argv)
@@ -787,13 +790,15 @@ def _run_prune_now() -> Dict[str, Any]:
     """NEW-2 (v0.2.75): one forced retention pass. Same single home as the
     automatic drivers (``rl_retention.maybe_run_retention``) — the
     in-flight-citation floor and the no-bounds no-op guard apply identically.
+    The whole machine, every project's rows: a person's explicit request, where
+    an automatic pass without a known project takes the unowned rows only.
     Soft-fails to a status dict; never raises."""
     try:
         from claude_mcp_servers.rl_client.rl_retention import maybe_run_retention
     except Exception as exc:  # noqa: BLE001
         return {"ran": False, "skipped": "import_failed", "deleted": None, "reason": str(exc)}
     try:
-        return maybe_run_retention(force=True)
+        return maybe_run_retention(force=True, scope="all")
     except Exception as exc:  # noqa: BLE001
         return {"ran": False, "skipped": "prune_error", "deleted": None, "reason": str(exc)}
 

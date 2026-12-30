@@ -223,6 +223,7 @@ def maybe_run_retention(
     force: bool = False,
     now_ms: Optional[int] = None,
     prune_fn=None,
+    scope: Optional[str] = None,
 ) -> dict:
     """Run one retention pass if due. Soft-fail. Returns a small status dict.
 
@@ -232,8 +233,12 @@ def maybe_run_retention(
     corpus is being bounded.
 
     Args:
-        project_id: Optional scope; when set the hub prunes only that project's
-            rows. None → global prune (all projects on this install).
+        project_id: The session's project; when set the hub prunes only that
+            project's rows. None (the project is unknown) → only the rows
+            nobody can answer for are pruned: no project, or one no longer
+            registered. Every registered project keeps its own settings.
+        scope: Overrides the scope the request names (``"all"`` for the manual
+            ``rl_doctor.py --prune``: the whole machine).
         force: Bypass the cadence throttle (rl-doctor / manual invocation).
         now_ms: Injectable clock for tests.
         prune_fn: Override the hub prune callable (tests). Defaults to
@@ -270,6 +275,7 @@ def maybe_run_retention(
             cutoff_ms=plan.cutoff_ms,
             max_rows=plan.max_rows,
             project_id=project_id,
+            scope=scope or ("project" if project_id else "unowned"),
         )
     except Exception as exc:  # noqa: BLE001 — retention never breaks the caller
         logger.debug("maybe_run_retention: prune call raised (%s)", exc)

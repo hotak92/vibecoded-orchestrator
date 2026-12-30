@@ -386,11 +386,16 @@ async fn count_events(
 ///
 ///   * `cutoff_ms` — delete events with `ts < cutoff_ms` (age bound).
 ///   * `max_rows`  — keep only the newest `max_rows` rows (row-cap bound).
-///   * `project_id` — scope the prune to one project; absent → all projects.
+///   * `scope` — whose rows: `"project"` (with `project_id`), `"unowned"`
+///     (rows with no project or an unregistered one: what a session whose
+///     project is unknown may prune) or `"all"` (a person's explicit request).
+///     Absent: the `project_id`'s rows, or all projects when there is none.
+///   * `project_id` — the project of the `"project"` scope.
 ///
 /// An empty body `{}` (all None) is a valid no-op: the DB method deletes
 /// nothing and returns 0. This matches the writer's soft-fail contract and
-/// guards against ever wiping the corpus on a misfired prune.
+/// guards against ever wiping the corpus on a misfired prune. A scope the hub
+/// does not know is a 400, never "all".
 #[derive(Debug, Deserialize)]
 pub struct PruneEventsBody {
     #[serde(default)]
@@ -399,6 +404,8 @@ pub struct PruneEventsBody {
     pub max_rows: Option<i64>,
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -438,6 +445,24 @@ async fn prune_events(
     // authed localhost route, and the deletion authority must not depend on a
     // caller remembering to name an archive. A failed archive makes
     // `prune_rl_events` return Err → this handler 500s and NOTHING is deleted.
+    let scope = match vct_launcher_core::db::rl_events::PruneScope::from_request(
+        body.scope.as_deref(),
+        body.project_id.as_deref(),
+    ) {
+        Ok(scope) => scope,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": {
+                        "code": "invalid_prune_scope",
+                        "message": message,
+                    }
+                })),
+            )
+                .into_response()
+        }
+    };
     let archive_dir = vct_launcher_core::db::rl_events::rl_archive_dir();
     // A-014 (v0.2.107): one request runs a whole retention PASS — batch after
     // batch, each archive-verified before its delete — on the blocking pool,
@@ -448,7 +473,7 @@ async fn prune_events(
         db.prune_rl_events_pass(
             body.cutoff_ms,
             body.max_rows,
-            body.project_id.as_deref(),
+            &scope,
             &archive_dir,
             vct_launcher_core::db::rl_events::prune_max_batches_per_pass(),
         )
@@ -716,6 +741,102 @@ mod tests {
                 .unwrap(),
             2
         );
+    }
+
+    /// Through the real route: a session with no known project (`unowned`)
+    /// prunes the rows nobody can answer for and leaves a registered project's
+    /// rows alone whatever bounds another session chose; `all` is the explicit
+    /// request that reaches them; a scope the hub cannot honour is a 400 and
+    /// prunes nothing.
+    #[tokio::test]
+    async fn prune_route_honours_the_scope_and_refuses_a_bad_one() {
+        let archive = ArchiveDirGuard::new();
+        let db = Db::open_in_memory().expect("in-memory db");
+        db.insert_project(
+            "proj-a",
+            "proj-a",
+            "/tmp/proj-a",
+            vct_launcher_core::db::models::ProjectHost::Base,
+            "proj-a",
+        )
+        .unwrap();
+        db.lock()
+            .execute(
+                "INSERT INTO rl_events (event_type, ts, project_id, task_id, payload_json)
+                 VALUES ('retrieval', 1_000, 'proj-a', 'a-old', '{}'),
+                        ('retrieval', 1_000, 'gone',   'g-old', '{}'),
+                        ('retrieval', 1_000, NULL,     'n-old', '{}')",
+                [],
+            )
+            .unwrap();
+        let handle = LauncherDbHandle(Arc::new(db));
+        let app: Router = Router::new().nest("/api/v1", router().with_state(handle.clone()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::new();
+        let prune = |body: serde_json::Value| {
+            let client = client.clone();
+            async move {
+                client
+                    .post(format!("http://{addr}/api/v1/rl/events/prune"))
+                    .json(&body)
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        };
+        let tags = || {
+            let mut tags: Vec<String> = archive
+                .published()
+                .iter()
+                .map(|p| {
+                    let name = p.file_name().unwrap().to_string_lossy().to_string();
+                    name.split('-').nth(2).unwrap().to_string()
+                })
+                .collect();
+            tags.sort();
+            tags
+        };
+
+        // A project beside another scope, a scope without its project, and
+        // an unknown scope: never read as "all".
+        for body in [
+            serde_json::json!({"cutoff_ms": 9_999, "scope": "unowned", "project_id": "proj-a"}),
+            serde_json::json!({"cutoff_ms": 9_999, "scope": "all", "project_id": "proj-a"}),
+            serde_json::json!({"cutoff_ms": 9_999, "scope": "project"}),
+            serde_json::json!({"cutoff_ms": 9_999, "scope": "everything"}),
+        ] {
+            let resp = prune(body.clone()).await;
+            assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST, "{body}");
+            let json: serde_json::Value = resp.json().await.unwrap();
+            assert_eq!(json["error"]["code"], "invalid_prune_scope", "{body}");
+        }
+        assert_eq!(handle.0.count_rl_events(None, None, None, None).unwrap(), 3);
+        assert!(archive.published().is_empty());
+
+        // Unowned: the registered project's row stays.
+        let resp = prune(serde_json::json!({"cutoff_ms": 2_000, "scope": "unowned"})).await;
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let left: Vec<String> = handle
+            .0
+            .list_rl_events(None, None, None, None, 100, false)
+            .unwrap()
+            .iter()
+            .map(|e| e.task_id.clone())
+            .collect();
+        assert_eq!(left, ["a-old"]);
+        assert_eq!(tags(), ["unowned"]);
+
+        // All: the explicit request reaches every row.
+        let resp = prune(serde_json::json!({"cutoff_ms": 2_000, "scope": "all"})).await;
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(handle.0.count_rl_events(None, None, None, None).unwrap(), 0);
+        assert_eq!(tags(), ["all", "unowned"]);
     }
 
     #[tokio::test]

@@ -22,7 +22,7 @@ use std::collections::HashSet;
 
 use rusqlite::{params, Connection, OptionalExtension, Row, ToSql};
 
-use super::rl_events::RlEvent;
+use super::rl_events::{PruneScope, RlEvent};
 
 /// `NULL` (events written before their project was registered) is a scope.
 type Scope = Option<String>;
@@ -42,6 +42,17 @@ const FIRST_PROJECT_SQL: &str = "SELECT project_id FROM rl_events
       WHERE project_id IS NOT NULL ORDER BY project_id LIMIT 1";
 const NEXT_PROJECT_SQL: &str = "SELECT project_id FROM rl_events
       WHERE project_id > ?1 ORDER BY project_id LIMIT 1";
+
+/// Whether `project` is a row of `projects` (its primary key).
+const REGISTERED_SQL: &str = "SELECT 1 FROM projects WHERE id = ?1";
+
+fn is_registered(conn: &Connection, project: &str) -> Result<bool, String> {
+    Ok(conn
+        .query_row(REGISTERED_SQL, params![project], |_| Ok(()))
+        .optional()
+        .map_err(|e| format!("rl_events projects: {}", e))?
+        .is_some())
+}
 
 /// One scope's rows, oldest first. `IS` also matches the NULL scope, and
 /// SQLite uses the index for it like for `=`.
@@ -203,9 +214,9 @@ pub(super) fn count(
 }
 
 /// Choose a prune batch and read it: the up to `max_tasks` task groups with
-/// the oldest rows outside the bounds, every row of each (inside the project
-/// scope). The bounds are those of `Db::prune_rl_events`; a non-positive
-/// `max_rows` is "no row cap", never "keep nothing".
+/// the oldest rows outside the bounds, every row of each inside `scope`. The
+/// bounds are those of `Db::prune_rl_events`; a non-positive `max_rows` is
+/// "no row cap", never "keep nothing".
 ///
 /// Both bounds cover a PREFIX of the rows in `(ts, id)` order — `ts <
 /// cutoff_ms`, and all but the newest `max_rows` — so one walk from the oldest
@@ -217,17 +228,14 @@ pub(super) fn select_victims(
     conn: &Connection,
     cutoff_ms: Option<i64>,
     max_rows: Option<i64>,
-    project_id: Option<&str>,
+    scope: &PruneScope,
     max_tasks: usize,
 ) -> Result<Vec<RlEvent>, String> {
+    let scopes = scopes_of(conn, scope)?;
     // Rows outside the newest `keep`, counted from the oldest.
     let excess = match max_rows.filter(|&k| k > 0) {
-        Some(keep) => count(conn, project_id, None, None, false)? - keep,
+        Some(keep) => count_scopes(conn, &scopes)? - keep,
         None => 0,
-    };
-    let scopes = match project_id {
-        Some(pid) => vec![Some(pid.to_string())],
-        None => all_scopes(conn)?,
     };
     let queries: Vec<(String, SqlParams)> = scopes
         .into_iter()
@@ -255,13 +263,56 @@ pub(super) fn select_victims(
     )
     .map_err(|e| format!("prune_rl_events (select): {}", e))?;
 
-    rows_of_tasks(conn, &task_ids, project_id)
+    rows_of_tasks(conn, &task_ids, scope)
 }
 
-fn rows_of_tasks_sql(n: usize, scoped: bool) -> String {
+/// The `(project_id, ts)` index ranges a walk over `scope` reads. `Unowned`
+/// keeps the NULL scope and every project that is no longer registered.
+fn scopes_of(conn: &Connection, scope: &PruneScope) -> Result<Vec<Scope>, String> {
+    Ok(match scope {
+        PruneScope::Project(pid) => vec![Some(pid.clone())],
+        PruneScope::All => all_scopes(conn)?,
+        PruneScope::Unowned => {
+            let mut scopes = Vec::new();
+            for s in all_scopes(conn)? {
+                match &s {
+                    None => scopes.push(s),
+                    Some(p) if !is_registered(conn, p)? => scopes.push(s),
+                    Some(_) => {}
+                }
+            }
+            scopes
+        }
+    })
+}
+
+/// Rows in these scopes.
+fn count_scopes(conn: &Connection, scopes: &[Scope]) -> Result<i64, String> {
+    let mut total = 0i64;
+    for s in scopes {
+        let (sql, p) = count_query(Some(s), None, None, false);
+        let refs: Vec<&dyn ToSql> = p.iter().map(|b| b.as_ref()).collect();
+        total += conn
+            .query_row(&sql, refs.as_slice(), |r| r.get::<_, i64>(0))
+            .map_err(|e| format!("count_rl_events: {}", e))?;
+    }
+    Ok(total)
+}
+
+/// `task_id IN (…)` and the rows it must stay inside: the task is completed
+/// only within `scope`, so a task that spans two projects moves the part the
+/// scope owns and leaves the rest.
+fn rows_of_tasks_sql(n: usize, scope: &PruneScope) -> String {
     // Unary `+` keeps the project filter off the index: SQLite would else
     // walk the whole project rather than look the tasks up.
-    let scope = if scoped { " AND +project_id = ?" } else { "" };
+    let scope = match scope {
+        PruneScope::Project(_) => " AND +project_id = ?",
+        PruneScope::Unowned => {
+            " AND (project_id IS NULL OR NOT EXISTS \
+             (SELECT 1 FROM projects WHERE id = rl_events.project_id))"
+        }
+        PruneScope::All => "",
+    };
     format!(
         "SELECT {} FROM rl_events WHERE task_id IN ({}){} ORDER BY id ASC",
         EVENT_COLUMNS,
@@ -270,21 +321,21 @@ fn rows_of_tasks_sql(n: usize, scoped: bool) -> String {
     )
 }
 
-/// EVERY row of `task_ids` (within the project scope), so the archive carries
-/// whole retrieval↔citation pairs.
+/// EVERY row of `task_ids` inside `scope`, so the archive carries whole
+/// retrieval↔citation pairs.
 fn rows_of_tasks(
     conn: &Connection,
     task_ids: &[String],
-    project_id: Option<&str>,
+    scope: &PruneScope,
 ) -> Result<Vec<RlEvent>, String> {
     let err = |e: rusqlite::Error| format!("prune_rl_events (victim rows): {}", e);
     let mut out: Vec<RlEvent> = Vec::new();
     for chunk in task_ids.chunks(400) {
         let mut stmt = conn
-            .prepare(&rows_of_tasks_sql(chunk.len(), project_id.is_some()))
+            .prepare(&rows_of_tasks_sql(chunk.len(), scope))
             .map_err(err)?;
         let mut p: Vec<&dyn ToSql> = chunk.iter().map(|t| t as &dyn ToSql).collect();
-        if let Some(pid) = &project_id {
+        if let PruneScope::Project(pid) = scope {
             p.push(pid);
         }
         for row in stmt.query_map(p.as_slice(), event_from_row).map_err(err)? {
@@ -419,10 +470,16 @@ mod tests {
             !walk.iter().any(|s| s.contains("TEMP B-TREE")),
             "the index must already deliver the order: {walk:?}"
         );
-        for scoped in [false, true] {
-            let steps = assert_no_scan(&conn, &rows_of_tasks_sql(3, scoped));
+        let scopes = [
+            PruneScope::All,
+            PruneScope::Unowned,
+            PruneScope::Project("pa".to_string()),
+        ];
+        for scope in &scopes {
+            let steps = assert_no_scan(&conn, &rows_of_tasks_sql(3, scope));
             assert!(steps[0].contains("idx_rl_events_task_id"), "{steps:?}");
         }
+        assert_no_scan(&conn, REGISTERED_SQL);
         for (sql, _) in count_queries(&conn, None, None, None, false).unwrap() {
             let steps = assert_no_scan(&conn, &sql);
             assert!(steps[0].contains("COVERING INDEX"), "{steps:?}");
@@ -489,7 +546,12 @@ mod tests {
             (Some(1_050), Some(0)),
         ];
         let mut checked = 0;
-        for project in [None, Some("pa"), Some("pc"), Some("unknown")] {
+        for (project, scope) in [
+            (None, PruneScope::All),
+            (Some("pa"), PruneScope::Project("pa".to_string())),
+            (Some("pc"), PruneScope::Project("pc".to_string())),
+            (Some("unknown"), PruneScope::Project("unknown".to_string())),
+        ] {
             for (cutoff, keep) in bounds {
                 for cap in [1, 7, 60, 500] {
                     let tasks = old_victim_tasks(&conn, cutoff, keep, project, cap);
@@ -508,7 +570,7 @@ mod tests {
                         );
                     }
                     want.sort_unstable();
-                    let mut got: Vec<i64> = select_victims(&conn, cutoff, keep, project, cap)
+                    let mut got: Vec<i64> = select_victims(&conn, cutoff, keep, &scope, cap)
                         .unwrap()
                         .iter()
                         .map(|e| e.id)
@@ -560,7 +622,7 @@ mod tests {
             let arch = tempfile::tempdir().unwrap();
             let before = opened();
             let deleted = db
-                .prune_rl_events(Some(1_050), None, None, arch.path())
+                .prune_rl_events(Some(1_050), None, &PruneScope::All, arch.path())
                 .unwrap();
             assert_eq!(opened(), before + 1, "the selection has its own connection");
             assert_eq!(deleted as usize, victims.len());
@@ -638,6 +700,236 @@ mod tests {
                     assert_eq!(got, want, "{project:?} {et:?} {since:?}");
                 }
             }
+        }
+    }
+
+    /// Four kinds of rows: two registered projects, no project, and a project
+    /// that is no longer registered.
+    fn seed_scopes(db: &Db) {
+        seed_mixed(db);
+        for id in ["pa", "pb"] {
+            db.insert_project(
+                id,
+                id,
+                &format!("/tmp/{id}"),
+                crate::db::models::ProjectHost::Base,
+                id,
+            )
+            .unwrap();
+        }
+    }
+
+    /// The rows left after a prune with these bounds, by scope: NULL, `pa`,
+    /// `pb` (registered) and `pc` (not registered).
+    fn left_by_scope(db: &Db) -> Vec<usize> {
+        [
+            "project_id IS NULL",
+            "project_id = 'pa'",
+            "project_id = 'pb'",
+            "project_id = 'pc'",
+        ]
+        .into_iter()
+        .map(|cond| {
+            db.lock()
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM rl_events WHERE {cond}"),
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap() as usize
+        })
+        .collect()
+    }
+
+    /// Each scope moves only its own rows and leaves every other row alone:
+    /// `Unowned` (what a session with no known project may prune) takes the
+    /// NULL and the unregistered rows and never a registered project's.
+    #[test]
+    fn each_scope_moves_exactly_its_rows() {
+        let db = Db::open_in_memory().unwrap();
+        seed_scopes(&db);
+        let before = left_by_scope(&db);
+        assert!(before.iter().all(|&n| n > 0), "{before:?}");
+        let arch = tempfile::tempdir().unwrap();
+        let bounds = [
+            (Some(1_150), None),
+            (None, Some(120)),
+            (Some(1_150), Some(120)),
+        ];
+
+        // Unowned: NULL and pc shrink, pa and pb are untouched.
+        for (cutoff, keep) in bounds {
+            let db = Db::open_in_memory().unwrap();
+            seed_scopes(&db);
+            let mut deleted = 0;
+            for _ in 0..50 {
+                let n = db
+                    .prune_rl_events(cutoff, keep, &PruneScope::Unowned, arch.path())
+                    .unwrap();
+                deleted += n;
+                if n == 0 {
+                    break;
+                }
+            }
+            let after = left_by_scope(&db);
+            assert_eq!(after[1], before[1], "registered pa lost rows: {after:?}");
+            assert_eq!(after[2], before[2], "registered pb lost rows: {after:?}");
+            assert!(after[0] < before[0] && after[3] < before[3], "{after:?}");
+            assert_eq!(
+                deleted as usize,
+                before[0] + before[3] - after[0] - after[3],
+                "the count is the rows that moved"
+            );
+        }
+
+        // Project pa: only pa shrinks.
+        let db = Db::open_in_memory().unwrap();
+        seed_scopes(&db);
+        let n = db
+            .prune_rl_events(
+                Some(1_150),
+                None,
+                &PruneScope::Project("pa".to_string()),
+                arch.path(),
+            )
+            .unwrap();
+        let after = left_by_scope(&db);
+        assert_eq!(n as usize, before[1] - after[1]);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[2], before[2]);
+        assert_eq!(after[3], before[3]);
+
+        // All: every scope shrinks.
+        let db = Db::open_in_memory().unwrap();
+        seed_scopes(&db);
+        let mut deleted = 0;
+        for _ in 0..50 {
+            let n = db
+                .prune_rl_events(Some(1_150), None, &PruneScope::All, arch.path())
+                .unwrap();
+            deleted += n;
+            if n == 0 {
+                break;
+            }
+        }
+        let after = left_by_scope(&db);
+        assert!(after.iter().zip(&before).all(|(a, b)| a < b), "{after:?}");
+        assert_eq!(
+            deleted as usize,
+            before.iter().sum::<usize>() - after.iter().sum::<usize>()
+        );
+    }
+
+    /// The row cap counts the scope's own rows: `Unowned` with a cap of one
+    /// keeps at most one unowned row, and no registered row moves to satisfy
+    /// it (a cap counted over every project would take them all).
+    #[test]
+    fn unowned_row_cap_leaves_registered_rows_alone() {
+        let db = Db::open_in_memory().unwrap();
+        seed_scopes(&db);
+        let before = left_by_scope(&db);
+        let arch = tempfile::tempdir().unwrap();
+        let mut deleted = 0;
+        for _ in 0..50 {
+            let n = db
+                .prune_rl_events(None, Some(1), &PruneScope::Unowned, arch.path())
+                .unwrap();
+            deleted += n;
+            if n == 0 {
+                break;
+            }
+        }
+        let after = left_by_scope(&db);
+        assert!(after[0] + after[3] <= 1, "{after:?}");
+        assert_eq!(&after[1..3], &before[1..3], "{after:?}");
+        assert_eq!(
+            deleted as usize,
+            before[0] + before[3] - after[0] - after[3]
+        );
+    }
+
+    /// A task that spans an unowned and a registered project moves only its
+    /// unowned rows: the task is completed inside the scope, never outside.
+    #[test]
+    fn unowned_scope_completes_a_task_inside_the_scope() {
+        let db = Db::open_in_memory().unwrap();
+        seed_scopes(&db);
+        db.lock()
+            .execute(
+                "INSERT INTO rl_events (event_type, ts, project_id, task_id, payload_json)
+                 VALUES ('retrieval', 1_050, 'pc', 'span', '{}'),
+                        ('citation',  1_060, NULL,  'span', '{}'),
+                        ('citation',  1_100, 'pa',  'span', '{}')",
+                [],
+            )
+            .unwrap();
+        let ids = |cond: &str| -> Vec<i64> {
+            let guard = db.lock();
+            let mut stmt = guard
+                .prepare(&format!(
+                    "SELECT id FROM rl_events WHERE task_id = 'span' AND {cond}"
+                ))
+                .unwrap();
+            let mut v: Vec<i64> = stmt
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        let registered = ids("project_id = 'pa'");
+        let unowned = ids("(project_id IS NULL OR project_id = 'pc')");
+        assert_eq!((registered.len(), unowned.len()), (1, 2));
+
+        let arch = tempfile::tempdir().unwrap();
+        let deleted = db
+            .prune_rl_events(Some(1_150), None, &PruneScope::Unowned, arch.path())
+            .unwrap();
+        assert!(deleted > 0);
+        assert_eq!(
+            ids("project_id = 'pa'"),
+            registered,
+            "the registered row stayed"
+        );
+        assert!(ids("(project_id IS NULL OR project_id = 'pc')").is_empty());
+
+        let mut archived: Vec<i64> = Vec::new();
+        for file in std::fs::read_dir(arch.path()).unwrap() {
+            let gz =
+                flate2::read::GzDecoder::new(std::fs::File::open(file.unwrap().path()).unwrap());
+            for line in std::io::BufRead::lines(std::io::BufReader::new(gz)) {
+                let row: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+                if row["task_id"] == "span" {
+                    archived.push(row["id"].as_i64().unwrap());
+                }
+            }
+        }
+        archived.sort_unstable();
+        assert_eq!(archived, unowned, "the whole unowned part moved");
+    }
+
+    /// The archive name says which scope it holds.
+    #[test]
+    fn archive_name_names_the_scope() {
+        for (scope, tag) in [
+            (PruneScope::Unowned, "unowned"),
+            (PruneScope::All, "all"),
+            (PruneScope::Project("pa".to_string()), "pa"),
+        ] {
+            let db = Db::open_in_memory().unwrap();
+            seed_scopes(&db);
+            let arch = tempfile::tempdir().unwrap();
+            let n = db
+                .prune_rl_events(Some(1_150), None, &scope, arch.path())
+                .unwrap();
+            assert!(n > 0, "{tag}");
+            let names: Vec<String> = std::fs::read_dir(arch.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+                .collect();
+            assert_eq!(names.len(), 1, "{tag}: {names:?}");
+            assert!(names[0].contains(&format!("-{tag}-")), "{names:?}");
         }
     }
 }

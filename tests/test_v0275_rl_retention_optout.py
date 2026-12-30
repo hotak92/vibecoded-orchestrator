@@ -161,7 +161,7 @@ def _clamp_capture(monkeypatch) -> list:
     monkeypatch.setattr(rl_retention, "_INFLIGHT_PROTECT_SECONDS", 100 * 86400.0)
     captured: list = []
 
-    def _fake_prune(*, cutoff_ms, max_rows, project_id):
+    def _fake_prune(*, cutoff_ms, max_rows, project_id, scope=None):
         captured.append({"cutoff_ms": cutoff_ms, "max_rows": max_rows})
         return {"deleted": 0}
 
@@ -215,7 +215,7 @@ def test_opted_out_preexisting_rows_age_out(monkeypatch):
         {"task_id": "recent", "ts": now_ms - 3_600_000},          # 1h old
     ]
 
-    def _fake_prune(*, cutoff_ms, max_rows, project_id):
+    def _fake_prune(*, cutoff_ms, max_rows, project_id, scope=None):
         before = len(store)
         if cutoff_ms is not None:
             store[:] = [r for r in store if r["ts"] >= cutoff_ms]

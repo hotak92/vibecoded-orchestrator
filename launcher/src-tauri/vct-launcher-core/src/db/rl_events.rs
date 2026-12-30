@@ -337,12 +337,55 @@ fn published_path_for_pending(pending: &Path) -> Result<PathBuf, String> {
     Ok(dir.join(format!("{}{}", stem, RL_ARCHIVE_SUFFIX)))
 }
 
-/// Archive-file stem: sortable UTC timestamp + row count + a project tag.
+/// Which rows a retention pass may touch.
+///
+/// An automatic pass runs from every session, so a session whose project could
+/// not be resolved must not apply ITS retention settings to the rows of
+/// projects that did not choose them (one may have opted out, or set a longer
+/// age): it gets only the rows nobody can answer for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PruneScope {
+    /// One project's rows only.
+    Project(String),
+    /// Rows with no project, or with a project that is no longer registered.
+    Unowned,
+    /// Every row: a person's explicit request (`rl_doctor.py --prune`).
+    All,
+}
+
+impl PruneScope {
+    /// The scope of a prune request. `scope` names it and `project_id` goes
+    /// with `"project"`; an absent `scope` keeps its meaning of a request
+    /// that carries only a `project_id` (that project) or nothing (all). An
+    /// unknown value, or a `project_id` beside another scope, is an error —
+    /// never read as "all".
+    pub fn from_request(scope: Option<&str>, project_id: Option<&str>) -> Result<Self, String> {
+        let project_id = project_id.filter(|p| !p.is_empty());
+        match (scope, project_id) {
+            (None | Some("project"), Some(p)) => Ok(Self::Project(p.to_string())),
+            (None | Some("all"), None) => Ok(Self::All),
+            (Some("unowned"), None) => Ok(Self::Unowned),
+            (Some(s), p) => Err(format!("scope {s:?} does not go with project_id {p:?}")),
+        }
+    }
+
+    /// What the request body and the archive file name call this scope.
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Project(_) => "project",
+            Self::Unowned => "unowned",
+            Self::All => "all",
+        }
+    }
+}
+
+/// Archive-file stem: sortable UTC timestamp + the scope + row count. The
+/// scope says whose rows the file holds: a project id, `unowned` or `all`.
 /// Collision-safe within a second via the row-id range suffix.
-fn archive_stem(project_id: Option<&str>, rows: &[RlEvent]) -> String {
+fn archive_stem(scope: &PruneScope, rows: &[RlEvent]) -> String {
     let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-    let scope = match project_id {
-        Some(p) if !p.is_empty() => {
+    let scope = match scope {
+        PruneScope::Project(p) => {
             let safe: String = p
                 .chars()
                 .map(|c| {
@@ -355,7 +398,8 @@ fn archive_stem(project_id: Option<&str>, rows: &[RlEvent]) -> String {
                 .collect();
             safe
         }
-        _ => "all".to_string(),
+        PruneScope::Unowned => "unowned".to_string(),
+        PruneScope::All => "all".to_string(),
     };
     let lo = rows.iter().map(|r| r.id).min().unwrap_or(0);
     let hi = rows.iter().map(|r| r.id).max().unwrap_or(0);
@@ -618,10 +662,11 @@ impl Db {
     ///   * `cutoff_ms` (Some): delete rows with `ts < cutoff_ms` (age bound).
     ///   * `max_rows`  (Some): keep only the newest `max_rows` rows (by
     ///     `ts DESC, id DESC`), delete the rest (row-cap bound).
-    ///   * `project_id` (Some): scope BOTH bounds to that project. A
-    ///     `project_id = ?` predicate naturally excludes `project_id IS NULL`
-    ///     (free-tier) rows — desired. `None` spans ALL projects (global),
-    ///     which is the documented contract for an unscoped retention run.
+    ///   * `scope`: which rows BOTH bounds apply to ([`PruneScope`]). A
+    ///     project scope naturally excludes `project_id IS NULL` rows and
+    ///     every other project. `Unowned` is the rows with no project or with
+    ///     one no longer registered; `All` spans every project and is for an
+    ///     explicit request only.
     ///
     /// SAFETY (hard requirement): if BOTH bounds are `None` this is a no-op —
     /// it deletes nothing and returns `Ok(0)`. A prune with no age bound and
@@ -669,7 +714,7 @@ impl Db {
         &self,
         cutoff_ms: Option<i64>,
         max_rows: Option<i64>,
-        project_id: Option<&str>,
+        scope: &PruneScope,
         archive_dir: &Path,
     ) -> Result<u64, String> {
         // Empty/degenerate-bounds no-op guard: never delete-all. A row-cap of
@@ -697,17 +742,12 @@ impl Db {
         // ── 1. SELECT the victim set (both bounds) in one snapshot ─────────
         //
         // Both bounds resolve to a set of `task_id`s; the row set is then every
-        // row of those tasks (pair-integrity — see the doc comment). Selecting
-        // the ROWS (not just ids) here is what makes the archive possible: the
-        // full payload_json is captured before anything is deleted.
+        // row of those tasks inside the scope (pair-integrity — see the doc
+        // comment). Selecting the ROWS (not just ids) here is what makes the
+        // archive possible: the full payload_json is captured before anything
+        // is deleted.
         let victims = self.with_read_conn(|conn| {
-            select::select_victims(
-                conn,
-                cutoff_ms,
-                max_rows,
-                project_id,
-                prune_max_tasks_per_pass(),
-            )
+            select::select_victims(conn, cutoff_ms, max_rows, scope, prune_max_tasks_per_pass())
         })?;
 
         if victims.is_empty() {
@@ -720,7 +760,7 @@ impl Db {
         // must not block the launcher's other DB users for its whole duration.
         // Correctness is unaffected because step 3 deletes by explicit row id —
         // a row inserted meanwhile is neither archived nor deleted.
-        let stem = archive_stem(project_id, &victims);
+        let stem = archive_stem(scope, &victims);
         let pending = write_pending_archive(archive_dir, &stem, &victims)?;
 
         // ── 3. DELETE exactly the archived ids ─────────────────────────────
@@ -796,13 +836,13 @@ impl Db {
         &self,
         cutoff_ms: Option<i64>,
         max_rows: Option<i64>,
-        project_id: Option<&str>,
+        scope: &PruneScope,
         archive_dir: &Path,
         max_batches: usize,
     ) -> Result<u64, String> {
         let mut total: u64 = 0;
         for _ in 0..max_batches.max(1) {
-            let n = self.prune_rl_events(cutoff_ms, max_rows, project_id, archive_dir)?;
+            let n = self.prune_rl_events(cutoff_ms, max_rows, scope, archive_dir)?;
             if n == 0 {
                 break;
             }
@@ -1284,6 +1324,7 @@ fn payload_has_out_of_range_score(payload_json: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::Db;
+    use super::PruneScope;
     use super::{QUARANTINE_BACKFILL_STATE_KEY, QUARANTINE_REASON_SCORE_OUT_OF_RANGE};
 
     fn fresh_db() -> Db {
@@ -1556,6 +1597,39 @@ mod tests {
         assert_eq!(count, 2);
     }
 
+    /// The request's scope: named or carried by a `project_id` alone; an
+    /// unknown name, or a `project_id` beside another scope, is refused.
+    #[test]
+    fn prune_scope_is_read_from_the_request_or_refused() {
+        use super::PruneScope;
+        for (scope, project, want) in [
+            (
+                None,
+                Some("proj-a"),
+                Some(PruneScope::Project("proj-a".to_string())),
+            ),
+            (
+                Some("project"),
+                Some("proj-a"),
+                Some(PruneScope::Project("proj-a".to_string())),
+            ),
+            (Some("unowned"), None, Some(PruneScope::Unowned)),
+            (Some("all"), None, Some(PruneScope::All)),
+            (None, None, Some(PruneScope::All)),
+            (Some("unowned"), Some("proj-a"), None),
+            (Some("all"), Some("proj-a"), None),
+            (Some("project"), None, None),
+            (Some("everything"), None, None),
+            (Some(""), None, None),
+        ] {
+            assert_eq!(
+                PruneScope::from_request(scope, project).ok(),
+                want,
+                "scope={scope:?} project={project:?}"
+            );
+        }
+    }
+
     /// Helper: insert one event with explicit ts + optional project_id.
     fn insert_at(db: &Db, ts: i64, project_id: Option<&str>, task: &str) -> i64 {
         db.insert_rl_event(
@@ -1633,7 +1707,7 @@ mod tests {
         // Cutoff 200 → delete ts < 200 (the two ts=100,150 rows).
         let arch = tmp_archive();
         let deleted = db
-            .prune_rl_events(Some(200), None, None, arch.path())
+            .prune_rl_events(Some(200), None, &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(deleted, 2);
         let rows = db
@@ -1653,7 +1727,7 @@ mod tests {
         // Keep the newest 2 rows → delete the other 3.
         let arch = tmp_archive();
         let deleted = db
-            .prune_rl_events(None, Some(2), None, arch.path())
+            .prune_rl_events(None, Some(2), &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(deleted, 3);
         let rows = db
@@ -1677,7 +1751,12 @@ mod tests {
         // Prune proj-a older-than-200 only.
         let arch = tmp_archive();
         let deleted = db
-            .prune_rl_events(Some(200), None, Some("proj-a"), arch.path())
+            .prune_rl_events(
+                Some(200),
+                None,
+                &PruneScope::Project("proj-a".to_string()),
+                arch.path(),
+            )
             .unwrap();
         assert_eq!(deleted, 1);
         // proj-a lost its old row; proj-b fully intact.
@@ -1701,7 +1780,12 @@ mod tests {
         // Scoped prune of proj-a must NOT touch the NULL-project row.
         let arch = tmp_archive();
         let deleted = db
-            .prune_rl_events(Some(200), None, Some("proj-a"), arch.path())
+            .prune_rl_events(
+                Some(200),
+                None,
+                &PruneScope::Project("proj-a".to_string()),
+                arch.path(),
+            )
             .unwrap();
         assert_eq!(deleted, 1);
         let rows = db
@@ -1725,7 +1809,7 @@ mod tests {
         // of the surviving 5 → deletes 2 more. Total 4.
         let arch = tmp_archive();
         let deleted = db
-            .prune_rl_events(Some(200), Some(3), None, arch.path())
+            .prune_rl_events(Some(200), Some(3), &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(deleted, 4);
         let rows = db
@@ -1744,7 +1828,9 @@ mod tests {
             insert_at(&db, 1_000 + i, None, &format!("t-{}", i));
         }
         let arch = tmp_archive();
-        let deleted = db.prune_rl_events(None, None, None, arch.path()).unwrap();
+        let deleted = db
+            .prune_rl_events(None, None, &PruneScope::All, arch.path())
+            .unwrap();
         assert_eq!(deleted, 0);
         let rows = db
             .list_rl_events(None, None, None, None, 100, false)
@@ -1764,7 +1850,7 @@ mod tests {
         }
         let arch = tmp_archive();
         let deleted = db
-            .prune_rl_events(None, Some(0), None, arch.path())
+            .prune_rl_events(None, Some(0), &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(
             deleted, 0,
@@ -1789,7 +1875,7 @@ mod tests {
         }
         let arch = tmp_archive();
         let deleted = db
-            .prune_rl_events(None, Some(-1), None, arch.path())
+            .prune_rl_events(None, Some(-1), &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(deleted, 0);
         let rows = db
@@ -1807,7 +1893,7 @@ mod tests {
         // Keep 100 but only 3 exist → nothing to delete.
         let arch = tmp_archive();
         let deleted = db
-            .prune_rl_events(None, Some(100), None, arch.path())
+            .prune_rl_events(None, Some(100), &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(deleted, 0);
         let rows = db
@@ -1846,7 +1932,7 @@ mod tests {
         insert_at(&db, 500, None, "fresh-task");
 
         let deleted = db
-            .prune_rl_events(Some(200), None, None, arch.path())
+            .prune_rl_events(Some(200), None, &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(deleted, 1);
 
@@ -1894,7 +1980,7 @@ mod tests {
         let blocked = holder.path().join("not-a-dir");
         std::fs::write(&blocked, b"i am a file, not a directory").unwrap();
 
-        let res = db.prune_rl_events(Some(1_000), None, None, &blocked);
+        let res = db.prune_rl_events(Some(1_000), None, &PruneScope::All, &blocked);
         assert!(
             res.is_err(),
             "a failed archive must abort the prune: {:?}",
@@ -1981,7 +2067,7 @@ mod tests {
             )
             .expect("install the mid-sequence failure trigger");
 
-        let res = db.prune_rl_events(Some(1_000_000), None, None, arch.path());
+        let res = db.prune_rl_events(Some(1_000_000), None, &PruneScope::All, arch.path());
         assert!(
             res.is_err(),
             "a failing chunk must fail the prune: {:?}",
@@ -2013,7 +2099,7 @@ mod tests {
         let total = seed_two_chunks(&db);
 
         let deleted = db
-            .prune_rl_events(Some(1_000_000), None, None, arch.path())
+            .prune_rl_events(Some(1_000_000), None, &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(deleted as i64, total, "both chunks must delete");
         assert_eq!(
@@ -2052,7 +2138,7 @@ mod tests {
             .expect("install the lost-race trigger");
 
         let deleted = db
-            .prune_rl_events(Some(1_000), None, None, arch.path())
+            .prune_rl_events(Some(1_000), None, &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(deleted, 0, "the loser deletes nothing");
         assert!(
@@ -2069,7 +2155,7 @@ mod tests {
             .execute_batch("DROP TRIGGER rl_events_race")
             .expect("drop the trigger");
         let deleted = db
-            .prune_rl_events(Some(1_000), None, None, arch.path())
+            .prune_rl_events(Some(1_000), None, &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(deleted, 4);
         assert_eq!(published_files(arch.path()).len(), 1);
@@ -2093,7 +2179,7 @@ mod tests {
         // Produce a REAL archive of rows that no longer exist, then rename it
         // back to `.pending` — byte-for-byte the state the crash window leaves.
         assert_eq!(
-            db.prune_rl_events(Some(1_000), None, None, arch.path())
+            db.prune_rl_events(Some(1_000), None, &PruneScope::All, arch.path())
                 .unwrap(),
             3
         );
@@ -2115,7 +2201,7 @@ mod tests {
         // Any later prune reconciles first — even one that selects no victims.
         insert_at(&db, 9_000, None, "fresh");
         assert_eq!(
-            db.prune_rl_events(Some(200), None, None, arch.path())
+            db.prune_rl_events(Some(200), None, &PruneScope::All, arch.path())
                 .unwrap(),
             0
         );
@@ -2150,7 +2236,7 @@ mod tests {
         assert!(pending.exists());
 
         assert_eq!(
-            db.prune_rl_events(Some(50), None, None, arch.path())
+            db.prune_rl_events(Some(50), None, &PruneScope::All, arch.path())
                 .unwrap(),
             0
         );
@@ -2194,7 +2280,7 @@ mod tests {
             .unwrap();
 
         let msg = db
-            .prune_rl_events(Some(1_000), None, None, arch.path())
+            .prune_rl_events(Some(1_000), None, &PruneScope::All, arch.path())
             .expect_err("a mixed pending must abort the prune");
         assert!(
             msg.contains("MIXED"),
@@ -2234,7 +2320,7 @@ mod tests {
         }
 
         let deleted = db
-            .prune_rl_events(Some(1_000), None, None, arch.path())
+            .prune_rl_events(Some(1_000), None, &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(deleted, 2, "one corrupt sidecar must not stop retention");
         assert!(
@@ -2276,7 +2362,7 @@ mod tests {
         insert_at(&db, 950, None, "recent-task");
 
         let deleted = db
-            .prune_rl_events(Some(500), None, None, arch.path())
+            .prune_rl_events(Some(500), None, &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(
             deleted, 2,
@@ -2307,11 +2393,12 @@ mod tests {
         }
         let arch = tmp_archive();
         assert_eq!(
-            db.prune_rl_events(None, None, None, arch.path()).unwrap(),
+            db.prune_rl_events(None, None, &PruneScope::All, arch.path())
+                .unwrap(),
             0
         );
         assert_eq!(
-            db.prune_rl_events(None, Some(0), None, arch.path())
+            db.prune_rl_events(None, Some(0), &PruneScope::All, arch.path())
                 .unwrap(),
             0
         );
@@ -2341,7 +2428,7 @@ mod tests {
         // Prune the two oldest, then re-read: list/count reflect ONLY the
         // deletion — the archive is not a second source the readers can see.
         let deleted = db
-            .prune_rl_events(Some(102), None, None, arch.path())
+            .prune_rl_events(Some(102), None, &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(deleted, 2);
         assert_eq!(db.count_rl_events(None, None, None, None).unwrap(), 3);
@@ -2372,7 +2459,7 @@ mod tests {
         }
         // Cutoff past every row: without the cap this would take all 5 at once.
         let first = db
-            .prune_rl_events(Some(1_000), None, None, arch.path())
+            .prune_rl_events(Some(1_000), None, &PruneScope::All, arch.path())
             .unwrap();
         assert_eq!(first, 2, "one pass must move at most the capped task count");
         let left = db
@@ -2388,7 +2475,7 @@ mod tests {
         let mut total = first;
         for _ in 0..4 {
             total += db
-                .prune_rl_events(Some(1_000), None, None, arch.path())
+                .prune_rl_events(Some(1_000), None, &PruneScope::All, arch.path())
                 .unwrap();
         }
         assert_eq!(total, 5);
@@ -2681,16 +2768,34 @@ mod tests {
         assert_eq!(max_batches, 20);
 
         let first = db
-            .prune_rl_events_pass(Some(cutoff), None, None, arch.path(), max_batches)
+            .prune_rl_events_pass(
+                Some(cutoff),
+                None,
+                &PruneScope::All,
+                arch.path(),
+                max_batches,
+            )
             .unwrap();
         assert_eq!(first, 20_000, "one pass moves 20 batches of 500 task pairs");
         let second = db
-            .prune_rl_events_pass(Some(cutoff), None, None, arch.path(), max_batches)
+            .prune_rl_events_pass(
+                Some(cutoff),
+                None,
+                &PruneScope::All,
+                arch.path(),
+                max_batches,
+            )
             .unwrap();
         assert_eq!(first + second, 30_000, "two passes drain a whole day");
         assert_eq!(
-            db.prune_rl_events_pass(Some(cutoff), None, None, arch.path(), max_batches)
-                .unwrap(),
+            db.prune_rl_events_pass(
+                Some(cutoff),
+                None,
+                &PruneScope::All,
+                arch.path(),
+                max_batches
+            )
+            .unwrap(),
             0
         );
         let left = db
@@ -2727,12 +2832,12 @@ mod tests {
             insert_at(&db, 100 + i, None, &format!("task-{i}"));
         }
         assert_eq!(
-            db.prune_rl_events_pass(None, None, None, arch.path(), 3)
+            db.prune_rl_events_pass(None, None, &PruneScope::All, arch.path(), 3)
                 .unwrap(),
             0
         );
         assert_eq!(
-            db.prune_rl_events_pass(Some(1_000), None, None, arch.path(), 3)
+            db.prune_rl_events_pass(Some(1_000), None, &PruneScope::All, arch.path(), 3)
                 .unwrap(),
             6
         );
@@ -2775,7 +2880,7 @@ mod tests {
             let before = std::fs::metadata(&path).unwrap().len();
             let arch = tmp_archive();
             let deleted = db
-                .prune_rl_events_pass(Some(10_000), None, None, arch.path(), 20)
+                .prune_rl_events_pass(Some(10_000), None, &PruneScope::All, arch.path(), 20)
                 .unwrap();
             assert_eq!(deleted, 400);
             checkpoint(&db);

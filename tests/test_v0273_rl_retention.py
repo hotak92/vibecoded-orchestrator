@@ -238,3 +238,108 @@ def test_writer_retention_soft_fails(_clean_env):
         writer.log_retrieval(
             task_id="t2", task_type="mcp_interactive", query="q", nodes=[]
         )
+
+
+# --------------------------------------------------------------------------
+# Prune scope: a session with no known project must not prune the rows of
+# projects that did not choose its retention settings.
+# --------------------------------------------------------------------------
+
+
+def _capture_prune(calls: list):
+    def _prune(**kw):
+        calls.append(kw)
+        return {"ok": True, "deleted": 0}
+
+    return _prune
+
+
+def test_known_project_prunes_only_that_project(_clean_env):
+    calls: list = []
+    res = rl_retention.maybe_run_retention(
+        project_id="proj-a", force=True, now_ms=_NOW_MS, prune_fn=_capture_prune(calls)
+    )
+    assert res["ran"] is True
+    assert calls[0]["project_id"] == "proj-a"
+    assert calls[0]["scope"] == "project"
+
+
+def test_unknown_project_takes_only_the_unowned_rows(_clean_env):
+    """The session cannot say which project it is: its pass is limited to the
+    rows nobody can answer for, so a registered project that opted out, or set
+    a longer age, keeps its rows."""
+    calls: list = []
+    res = rl_retention.maybe_run_retention(
+        project_id=None, force=True, now_ms=_NOW_MS, prune_fn=_capture_prune(calls)
+    )
+    assert res["ran"] is True
+    assert calls[0]["project_id"] is None
+    assert calls[0]["scope"] == "unowned"
+
+
+def test_manual_prune_covers_every_project(_clean_env, monkeypatch):
+    """``rl_doctor.py --prune`` is a person's explicit wish for the machine."""
+    from claude_mcp_servers.scripts import rl_doctor
+
+    seen: list = []
+
+    def _fake(force=False, **kw):
+        seen.append({"force": force, **kw})
+        return {"ran": True, "skipped": None, "deleted": 5, "reason": "test"}
+
+    monkeypatch.setattr(
+        "claude_mcp_servers.rl_client.rl_retention.maybe_run_retention", _fake
+    )
+    assert rl_doctor._run_prune_now()["deleted"] == 5
+    assert seen == [{"force": True, "scope": "all"}]
+
+
+def _prune_body_sent(monkeypatch, **kw) -> dict:
+    """The JSON body ``post_rl_prune`` really sends to a hub."""
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from claude_mcp_servers.rl_client import hub_writer
+
+    received: list = []
+
+    class _Hub(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802 — required name
+            received.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"ok":true,"deleted":0}')
+
+        def log_message(self, *a):  # silence
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Hub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("VCT_HUB_ALLOW_TEST_POST", "1")
+        monkeypatch.setattr(hub_writer, "_read_hub_token", lambda: "token")
+        monkeypatch.setattr(hub_writer, "_read_hub_port", lambda: server.server_address[1])
+        assert hub_writer.post_rl_prune(cutoff_ms=10, **kw) is not None
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(received) == 1
+    return received[0]
+
+
+def test_unknown_project_request_names_the_unowned_scope(monkeypatch):
+    body = _prune_body_sent(monkeypatch, project_id=None)
+    assert body == {"cutoff_ms": 10, "scope": "unowned"}
+
+
+def test_known_project_request_names_the_project(monkeypatch):
+    body = _prune_body_sent(monkeypatch, project_id="proj-a")
+    assert body == {"cutoff_ms": 10, "scope": "project", "project_id": "proj-a"}
+
+
+def test_manual_request_names_every_row(monkeypatch):
+    body = _prune_body_sent(monkeypatch, scope="all")
+    assert body == {"cutoff_ms": 10, "scope": "all"}
+

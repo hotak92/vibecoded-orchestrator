@@ -457,6 +457,8 @@ License resolution priority (first match wins; see `VCThelpers/license/validator
 
 The `rl_events` table in `launcher.db` is written on every ranked retrieval whether or not the reranking runs, so its retention knobs apply to every install. The prune driver is `claude_mcp_servers/rl_client/rl_retention.py`; the delete and the archive are executed hub-side, by the process that owns `launcher.db`.
 
+**Whose rows a pass prunes.** The retention settings are read by the sessions of one project, and an automatic pass applies them to that project's rows only: a project that sets `RL_EVENTS_RETENTION_DISABLED` or a longer `RL_EVENTS_RETENTION_MAX_AGE_DAYS` keeps its rows whatever another project's sessions do. A session whose project is not known (no project could be resolved for it) still runs a pass, but only over the rows nobody can answer for: rows with no project, and rows of a project that is no longer registered. Those take the shipped defaults (90 days) unless the session that prunes them read other values. The one pass that covers every project's rows is the manual `python claude_mcp_servers/scripts/rl_doctor.py --prune`, a person's explicit request for the whole machine. The archive file name says which of the three it holds: the project id, `unowned` or `all`.
+
 | Var | Default | What it does |
 |---|---|---|
 | `RL_EVENTS_RETENTION_MAX_AGE_DAYS` | `90` | Delete events older than N days. `0`/negative disables the age bound. Read fresh on every pass. Never closer than `RL_CITATION_ABANDONED_DAYS` + 1 day (8 days by default): a retrieval that recent may still have a pending citation (see RL citation scoring below). |
