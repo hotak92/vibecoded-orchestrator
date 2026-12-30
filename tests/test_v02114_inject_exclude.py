@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 VibeCoded Tools
+"""Folder exclusions apply to automatic KG injection, not explicit searches."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.common.rl_kg_search_harness import import_rl_kg_search, install_fakes, run_main
+
+
+FILTERED_PROFILES = (
+    "bash_read", "bash_edit", "read_code", "read_docs",
+    "edit", "write", "agent_brief",
+)
+HANDOFF = ".claude/context/handoffs/old-plan.md"
+USEFUL = "knowledge/concepts/useful.md"
+
+
+@pytest.fixture(autouse=True)
+def _service_free(monkeypatch):
+    monkeypatch.delenv("VCO_INJECT_EXCLUDE", raising=False)
+    monkeypatch.setenv("WEAVIATE_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("RL_HUB_POST_DISABLED", "1")
+
+
+def _search(monkeypatch, capsys, tmp_path: Path, profile: str | None = "edit",
+            *, paths: dict[str, str] | None = None,
+            distances: dict[str, float] | None = None,
+            oversized: bool = False, capture_pipeline: bool = False):
+    from claude_mcp_servers.rl_client import query_chunking, search_pipeline
+    from weaviate_mcp import server
+
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    state: dict = {}
+    install_fakes(
+        server, search_pipeline, state=state, patch=monkeypatch.setattr,
+        cfg={"collections": ["Example_KnowledgeGraph"], "no_pending_staging": True},
+    )
+    paths = paths or {}
+    distances = distances or {}
+
+    def format_obj(obj, collection, distance):
+        title = obj.properties["title"]
+        return {
+            "title": title,
+            "file_path": paths.get(title, obj.properties["file_path"]),
+            "collection": collection,
+            "distance": distances.get(title, distance),
+            "node_type": "concept",
+            "chunk_number": 1,
+            "total_chunks": 3,
+            "content": f"body of {title}",
+        }
+
+    monkeypatch.setattr(server, "_format_obj", format_obj)
+    if profile is None:
+        monkeypatch.setattr(server, "_get_result_verbosity_by_score", lambda _score: "titles")
+    if oversized:
+        monkeypatch.setattr(query_chunking, "is_oversized", lambda *_args: True)
+        monkeypatch.setattr(query_chunking, "chunk_query", lambda *_args: ["part one", "part two"])
+    if capture_pipeline:
+        real_rerank = search_pipeline.rerank_and_emit
+
+        async def capture(request):
+            state["pipeline_titles"] = [row["title"] for row in request.candidates]
+            return await real_rerank(request)
+
+        monkeypatch.setattr(search_pipeline, "rerank_and_emit", capture)
+    monkeypatch.delitem(sys.modules, "rl_kg_search", raising=False)
+    run_main(import_rl_kg_search(), limit=1, injection_profile=profile)
+    return capsys.readouterr().out, state
+
+
+def _paths() -> dict[str, str]:
+    return {
+        "Example_KnowledgeGraph-node-a": HANDOFF,
+        "Example_KnowledgeGraph-node-b": USEFUL,
+    }
+
+
+@pytest.mark.parametrize("profile", FILTERED_PROFILES)
+def test_automatic_profiles_skip_handoffs_and_fill_the_freed_place(
+        monkeypatch, capsys, tmp_path, profile):
+    out, state = _search(monkeypatch, capsys, tmp_path, profile, paths=_paths())
+    assert "node-b" in out
+    assert "node-a" not in out
+    emitted_titles = [node["title"] for event in state["emitted"] for node in event["nodes"]]
+    assert "Example_KnowledgeGraph-node-a" not in emitted_titles
+
+
+@pytest.mark.parametrize("profile", ["prompt", None])
+def test_prompt_and_explicit_search_keep_handoffs(monkeypatch, capsys, tmp_path, profile):
+    out, _state = _search(monkeypatch, capsys, tmp_path, profile, paths=_paths())
+    assert "node-a" in out
+    assert "node-b" not in out
+
+
+def test_none_disables_exclusion(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("VCO_INJECT_EXCLUDE", "none")
+    out, _state = _search(monkeypatch, capsys, tmp_path, paths=_paths())
+    assert "node-a" in out
+
+
+def test_all_excluded_candidates_stay_silent(monkeypatch, capsys, tmp_path):
+    paths = _paths()
+    paths["Example_KnowledgeGraph-node-b"] = ".claude/context/handoffs/older.md"
+    out, _state = _search(monkeypatch, capsys, tmp_path, paths=paths)
+    assert out == ""
+
+
+def test_custom_list_excludes_its_own_folder(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("VCO_INJECT_EXCLUDE", "docs/old")
+    paths = _paths()
+    paths["Example_KnowledgeGraph-node-a"] = "docs/old/obsolete.md"
+    out, _state = _search(monkeypatch, capsys, tmp_path, paths=paths)
+    assert "node-b" in out
+    assert "node-a" not in out
+
+
+def test_custom_list_replaces_the_default(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("VCO_INJECT_EXCLUDE", "docs/old")
+    paths = _paths()
+    paths["Example_KnowledgeGraph-node-b"] = "docs/old/obsolete.md"
+    out, _state = _search(monkeypatch, capsys, tmp_path, paths=paths)
+    assert "node-a" in out
+    assert "node-b" not in out
+
+
+def test_filter_precedes_chunk_combining_and_the_reranker(monkeypatch, capsys, tmp_path):
+    out, state = _search(
+        monkeypatch, capsys, tmp_path, paths=_paths(), oversized=True,
+        capture_pipeline=True,
+    )
+    assert "node-b" in out and "node-a" not in out
+    assert state["pipeline_titles"] == ["Example_KnowledgeGraph-node-b"]
+
+
+def test_multi_chunk_render_receives_only_the_allowed_candidate(monkeypatch, capsys, tmp_path):
+    out, _state = _search(
+        monkeypatch, capsys, tmp_path, "agent_brief", paths=_paths(),
+        distances={
+            "Example_KnowledgeGraph-node-a": 0.01,
+            "Example_KnowledgeGraph-node-b": 0.05,
+        },
+    )
+    assert "node-b" in out and "3 CHUNKS" in out
+    assert "node-a" not in out
+
+
+def test_segment_separator_absolute_and_platform_case_matching():
+    from vco_lib.inject_intent import inject_path_excluded
+
+    assert inject_path_excluded("docs/old/x.md", ["docs/old"])
+    assert not inject_path_excluded("docs/older/x.md", ["docs/old"])
+    assert inject_path_excluded("docs\\old\\x.md", ["docs\\old"])
+    assert inject_path_excluded("/work/project/docs/old/x.md", ["docs/old"])
+    assert not inject_path_excluded("Docs/Old/x.md", ["docs/old"], windows=False)
+    assert inject_path_excluded("C:\\Work\\Docs\\Old\\x.md", ["docs/old"], windows=True)
+
+
+def test_unset_default_none_and_custom_environment_values():
+    from vco_lib.inject_intent import inject_exclude_folders
+
+    assert inject_exclude_folders({}) == (".claude/context/handoffs",)
+    assert inject_exclude_folders({"VCO_INJECT_EXCLUDE": "none"}) == ()
+    assert inject_exclude_folders({"VCO_INJECT_EXCLUDE": "docs/old, .claude/context/reviews"}) == (
+        "docs/old", ".claude/context/reviews",
+    )
+    assert inject_exclude_folders({"VCO_INJECT_EXCLUDE": ""}) == ()
+
+
+def test_cache_key_contains_the_effective_exclude_list(monkeypatch):
+    import hook_context_router as router
+
+    plan = router._Plan()
+    plan.kg_profile = "edit"
+    plan.kg_query = "q"
+    plan.kg_limit = 3
+    monkeypatch.delenv("VCO_INJECT_EXCLUDE", raising=False)
+    default = router._kg_cache_key(plan, "p")
+    monkeypatch.setenv("VCO_INJECT_EXCLUDE", "none")
+    disabled = router._kg_cache_key(plan, "p")
+    monkeypatch.setenv("VCO_INJECT_EXCLUDE", "docs/old")
+    custom = router._kg_cache_key(plan, "p")
+    assert len({default, disabled, custom}) == 3
+
+    plan.kg_profile = "prompt"
+    monkeypatch.delenv("VCO_INJECT_EXCLUDE", raising=False)
+    prompt_default = router._kg_cache_key(plan, "p")
+    monkeypatch.setenv("VCO_INJECT_EXCLUDE", "none")
+    assert router._kg_cache_key(plan, "p") == prompt_default

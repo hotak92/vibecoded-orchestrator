@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Automatic context notes leave out old handoffs.** Notes under `.claude/context/handoffs` no longer displace more useful
+  knowledge on shell, read, edit, write and agent-brief injections. Set `VCO_INJECT_EXCLUDE` to choose other folders, or to
+  `none` to include everything; prompt injection and searches you run yourself are unchanged.
 - **A chat that cannot tell which project it is in no longer deletes other projects' search history.** The automatic
   search-history cleanup used to cover every project's rows when the chat's project was unknown, so a project that had
   turned the cleanup off, or set a longer age, still lost its rows. Such a chat now cleans up only rows that belong to no

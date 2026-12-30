@@ -143,6 +143,7 @@ from vco_lib.inject_intent import (  # noqa: E402
     clean_identifier,
     edit_enclosing_symbols,
     file_pub_symbols,
+    inject_exclude_folders,
     kg_gate,
     kg_query_for_targets,
     language_for_path,
@@ -1070,9 +1071,16 @@ def _kg_cache_key(plan: _Plan, prompt_id: str) -> str:
     ``prompt_id`` is part of the key, so a KG result lives for one turn: a
     later turn re-queries (the result follows that turn's conversation text
     and the current KG). The code-graph leg is keyed per symbol WITHOUT it.
+    Excluding profiles also carry their effective folder list, so a result
+    cached under one list cannot be served under another. Warmers inherit the
+    same environment and receive this already-resolved key.
     """
+    extra: List[str] = []
+    gate = kg_gate(plan.kg_profile)
+    if gate is not None and gate.exclude_folders:
+        extra.append(",".join(inject_exclude_folders()))
     return cache_key("kgi", plan.kg_profile, plan.kg_query,
-                     str(plan.kg_limit), prompt_id)
+                     str(plan.kg_limit), prompt_id, *extra)
 
 
 def _run_legs(plan: _Plan, sid: str, prompt_id: str, project_root: str,

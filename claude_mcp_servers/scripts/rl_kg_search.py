@@ -326,9 +326,17 @@ async def main():
     task_type = resolve_task_type(args.task_type)
     header_prefix = "KG: " if args.hook_format else ""
 
-    from vco_lib.inject_intent import kg_gate
+    from vco_lib.inject_intent import (
+        inject_exclude_folders,
+        inject_path_excluded,
+        kg_gate,
+    )
 
     gate = kg_gate(args.injection_profile) if args.injection_profile else None
+    excluded_folders = (
+        inject_exclude_folders()
+        if gate is not None and gate.exclude_folders else ()
+    )
     if args.injection_profile and gate is None:
         # A profile with NO KG leg (§2.1: bash_search / grep) must never
         # reach this script from the router; if it does, stay silent rather
@@ -524,6 +532,19 @@ async def main():
                     _format_obj(obj, coll_name, obj.metadata.distance)
                     for obj in primary_objects
                 ]
+                # Injection-only folder exclusion: do it on the over-fetched
+                # candidates before chunk enrichment, query-chunk combining,
+                # ranking, telemetry and the final top-N cut. The next eligible
+                # candidate therefore fills a freed place. Explicit searches
+                # (gate=None) and the prompt profile never enter this branch.
+                if excluded_folders:
+                    coll_formatted = [
+                        row for row in coll_formatted
+                        if not inject_path_excluded(
+                            row.get("file_path", "") or "", excluded_folders)
+                    ]
+                    if not coll_formatted:
+                        continue
                 # F-G: attach the matched node's active-slot vector (mirrors the
                 # MCP emb-enrichment block). Soft-fail per result.
                 if q_vector is not None:
