@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The model table follows new results.** Sonnet 5.6 is rated a good reviewer (a published code-review test at medium
+  effort), Kimi K3.1 Pro higher in debugging and rule following, DeepSeek V4.1 Flash 1214 a little lower in cost after its
+  price doubled. Kimi K3.2 Flash, DeepSeek and GLM-5.4 now have published results below maximum effort or for image input.
 - **Chats use the model's whole context window before they are compacted.** Claude Code compacts a chat on a 1M model
   near 400k tokens by default, and a size saved with `/autocompact` stops applying when a new model version comes out.
   Install and update now set `"autoCompactWindow": 1000000` once in your Claude Code user settings, for every project on

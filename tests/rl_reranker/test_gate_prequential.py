@@ -632,7 +632,7 @@ def test_with_a_check_made_the_reason_names_its_confidence(tmp_path, monkeypatch
     assert s2.checks > 0 and not s2.serving and "at confidence " in s2.reason
 
 
-@pytest.mark.parametrize("old_format", [1, 2, 3, 4])
+@pytest.mark.parametrize("old_format", list(range(1, ol.STATE_FORMAT_VERSION)))
 def test_an_old_format_state_is_discarded(tmp_path, caplog, old_format):
     """Every pre-current format starts over before its arrays are read.
 
