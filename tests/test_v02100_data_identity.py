@@ -1090,6 +1090,31 @@ def test_an_unreadable_registry_still_creates_a_missing_container(world):
     assert res.cleared == ["local_models"] and res.returncode == 0 and len(box.calls("up")) == 1
 
 
+def test_up_verb_manual_command_names_the_infra_folder(world):
+    """The printed Manual: recipe runs `compose up` from the infra folder."""
+    from vco_lib.compose_env import manual_compose_command
+
+    root, infra, models, db = world
+    se.write_rows([_ollama_row()], db_path=db)
+    box = Box(infra, live=_live_bind(models))
+    up_argvs: list[list[str]] = []
+
+    def failing_up(argv, **kw):
+        argv = [str(a) for a in argv]
+        if "up" in argv:
+            up_argvs.append(argv)
+            return _cp(argv, 1, "", "Error: something else entirely\n")
+        return box.run(argv, **kw)
+
+    lines: list[str] = []
+    res = sl.up_services(["local_models"], recreate=["local_models"], compose_dir=infra,
+                         compose_argv=["podman", "compose"], runtime="podman", db_path=db,
+                         run=failing_up, out=lines.append)
+    assert res.composed is False and up_argvs
+    expected = manual_compose_command(up_argvs[-1], cwd=infra)
+    assert f"  Manual: {expected}" in lines
+
+
 # ─── W2R-10: the printed inspect recipe names the runtime asked ─────────
 
 

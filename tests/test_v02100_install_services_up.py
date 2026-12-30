@@ -345,3 +345,26 @@ def test_w1r10_manual_command_is_the_last_argv_after_a_build_drop(tmp_path, monk
     assert "--build" not in manual and "compose" in manual
     assert formatted[-1][0] == manual
     assert formatted[-1][1].get("cwd") == w.infra
+
+
+def test_manual_rebuild_recipe_names_the_infra_folder(tmp_path):
+    from vco_lib.compose_env import manual_compose_command
+
+    w = World(tmp_path, compose_results=((1, CORPUS["podman_compose_rejects_build"]), (0, "")))
+    outcome, out = w.go()
+    assert outcome == isu.OK and len(w.compose_calls) == 2
+    expected = manual_compose_command(w.compose_calls[0], cwd=w.infra)
+    assert f"    {expected}" in out.splitlines()
+
+
+def test_manual_last_recipe_names_the_infra_folder(tmp_path):
+    from vco_lib.compose_env import manual_compose_command
+
+    w = World(tmp_path, compose_results=((1, CORPUS["cobra_unknown_build_flag"]),
+                                         (1, "Error: something else entirely\n")))
+    outcome, out = w.go()
+    assert outcome == isu.FAIL and "--build" in w.compose_calls[0]
+    assert "--build" not in w.compose_calls[-1]
+    expected = manual_compose_command(w.compose_calls[-1], cwd=w.infra)
+    manual_line = out.split("Try starting manually:")[1].splitlines()[1]
+    assert manual_line == f"    {expected}"
