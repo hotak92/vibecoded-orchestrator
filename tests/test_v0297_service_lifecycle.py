@@ -858,7 +858,11 @@ def _providers() -> list[list[str]]:
     if shutil.which("podman-compose"):
         out.append(["podman-compose"])
     if shutil.which("docker"):
-        probe = subprocess.run(["docker", "compose", "version"], capture_output=True, timeout=30)
+        # Asked while the file is collected: a slow docker must not fail the run.
+        try:
+            probe = subprocess.run(["docker", "compose", "version"], capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            return out
         if probe.returncode == 0:
             out.append(["docker", "compose"])
     return out

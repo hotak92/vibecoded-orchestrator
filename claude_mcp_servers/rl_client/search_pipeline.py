@@ -451,8 +451,9 @@ def _drive_retention_housekeeping() -> None:
     ``maybe_run_retention`` single home: same hourly throttle, same
     in-flight-citation floor, same soft-fail). Project scope resolves the
     same way the writer's does (the hub ProjectConfig); resolution failure
-    degrades to a global prune, matching the writer's project_id=None
-    behaviour. Never raises.
+    leaves ``project_id`` None, and that pass then takes only the rows nobody
+    can answer for (no project, or an unregistered one) — never a registered
+    project's rows, which keep their own retention settings. Never raises.
     """
     project_id: Optional[str] = None
     try:

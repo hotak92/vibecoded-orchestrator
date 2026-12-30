@@ -287,7 +287,7 @@ def test_pre_edit_replay_uses_per_agent_store(tmp_path: Path, flavour: str) -> N
     cache_dir = project / ".claude" / "state" / "edit_cache_sessE"
     cache_dir.mkdir(parents=True)
     blob = "KG: ReplayNode | concept | score=0.95\nREPLAYBODY marker\n"
-    (cache_dir / hashlib.md5(target.encode()).hexdigest()).write_text(blob, encoding="utf-8")
+    (cache_dir / hashlib.md5(f"{target}|default".encode()).hexdigest()).write_text(blob, encoding="utf-8")
     payload = {"session_id": "sessE", "tool_name": "Edit",
                "tool_input": {"file_path": target, "old_string": "x", "new_string": "y"}}
     env = _env(project, VCT_VENV=str(tmp_path / "no-venv"))

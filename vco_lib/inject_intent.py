@@ -55,7 +55,7 @@ import os
 import re
 import shlex
 from dataclasses import asdict, dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 # The EDIT-side parser is ALREADY a vco_lib one-home (the shell lib
 # _lib/bash-write-targets.{sh,ps1} is a thin delegator to it since v0.2.95) —
@@ -1242,6 +1242,8 @@ class KgGate:
     strong_threshold: float = STRONG_SCORE
     max_rows: int = 3
     max_chars: int = 0
+    #: Apply VCO_INJECT_EXCLUDE to this profile's KG candidates.
+    exclude_folders: bool = True
 
 
 @dataclass(frozen=True)
@@ -1285,7 +1287,8 @@ KG_GATES: Dict[str, Optional[KgGate]] = {
     # prompt" promise (README.md:108-113, GETTING_STARTED.md:321-323). The
     # query is the user's free-text prompt, so this is a WEAK-signal surface
     # like the Read rows: 0.725 floor, titles-only below 0.85.
-    "prompt": KgGate(floor=0.725, tier_above="single_chunk", max_rows=3),
+    "prompt": KgGate(floor=0.725, tier_above="single_chunk", max_rows=3,
+                     exclude_folders=False),
 }
 
 #: §2.1 code-graph column.
@@ -1337,6 +1340,60 @@ KG_PROFILES: Tuple[str, ...] = tuple(KG_GATES)
 def kg_gate(profile: str) -> Optional[KgGate]:
     """The KG gate for an injection profile; None = no KG leg (§2.1)."""
     return KG_GATES.get(profile)
+
+
+INJECT_EXCLUDE_ENV = "VCO_INJECT_EXCLUDE"
+DEFAULT_INJECT_EXCLUDE_FOLDERS: Tuple[str, ...] = (".claude/context/handoffs",)
+
+
+def inject_exclude_folders(env: Optional[Mapping[str, str]] = None) -> Tuple[str, ...]:
+    """The effective folder list; an unset variable selects the default.
+
+    A set value replaces that default, including an empty value. The literal
+    ``none`` disables exclusion explicitly.
+    """
+    source = os.environ if env is None else env
+    raw = source.get(INJECT_EXCLUDE_ENV)
+    if raw is None:
+        return DEFAULT_INJECT_EXCLUDE_FOLDERS
+    text = str(raw).strip()
+    if text.lower() == "none":
+        return ()
+    return tuple(part.strip() for part in text.split(",") if part.strip())
+
+
+def inject_path_excluded(file_path: str, folders: Sequence[str], *,
+                         windows: Optional[bool] = None,
+                         project_root: str = "") -> bool:
+    """Match complete, consecutive path segments, with either separator.
+
+    A relative stored path matches from its first segment (``docs`` is not
+    ``packages/x/docs``), and so does an absolute one inside ``project_root``.
+    Any other absolute path matches wherever the folder's segments occur: the
+    project it belongs to is not known here.
+    Case folds on Windows only.
+    """
+    fold_case = os.name == "nt" if windows is None else windows
+
+    def parts(value: str) -> Tuple[str, ...]:
+        items = tuple(
+            part for part in (value or "").replace("\\", "/").split("/")
+            if part and part != "."
+        )
+        return tuple(part.casefold() for part in items) if fold_case else items
+
+    candidate = parts(file_path)
+    absolute = re.match(r"[/\\]|[A-Za-z]:", (file_path or "").strip()) is not None
+    root = parts(project_root)
+    if absolute and root and candidate[:len(root)] == root:
+        candidate, absolute = candidate[len(root):], False
+    for folder in folders:
+        excluded = parts(folder)
+        width = len(excluded)
+        starts = range(len(candidate) - width + 1) if absolute else range(1)
+        if width and any(candidate[start:start + width] == excluded for start in starts):
+            return True
+    return False
 
 
 def cg_policy(profile: str) -> CgPolicy:

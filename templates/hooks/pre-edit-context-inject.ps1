@@ -158,9 +158,10 @@ if (Get-Command Get-VcoSeenStorePath -ErrorAction SilentlyContinue) {
     $SeenReadsFile = Get-VcoSeenStorePath -Kind "reads" -SessionId $StoreKey -ProjectRoot $ProjectRoot
 }
 
-# === Cache key from the file path (.NET MD5; the .sh sibling uses hashlib) ===
+# === Cache key from the file path and the folders left out of notes (.NET MD5; the .sh sibling uses hashlib) ===
 $md5 = [System.Security.Cryptography.MD5]::Create()
-$bytes = [System.Text.Encoding]::UTF8.GetBytes($FilePath)
+$ExcludeKey = if ($null -eq $env:VCO_INJECT_EXCLUDE) { "default" } else { $env:VCO_INJECT_EXCLUDE }
+$bytes = [System.Text.Encoding]::UTF8.GetBytes("$FilePath|$ExcludeKey")
 $FileHash = (($md5.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") }) -join "")
 $CacheFile = Join-Path $CacheBase $FileHash
 $Basename = Split-Path $FilePath -Leaf

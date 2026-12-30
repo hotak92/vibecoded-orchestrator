@@ -59,7 +59,7 @@ class FakeClient:
     ``behaviour`` (v0.2.107 HR-1) maps a collection name to ``"fail"`` (its
     query raises, the collection exists), ``"missing"`` (its query raises and
     ``collections.exists`` answers False) or ``"empty"`` (it answers with no
-    rows); any other collection answers with two rows.
+    rows) or a function (the rows for a limit); any other collection answers with two rows.
     """
 
     def __init__(self, queried: list, behaviour: "dict | None" = None) -> None:
@@ -93,6 +93,8 @@ class _Coll:
                     raise RuntimeError(f"fake query failure on {coll.name}")
                 if mode == "empty":
                     return SimpleNamespace(objects=[])
+                if callable(mode):  # its own rows, given the query's limit
+                    return SimpleNamespace(objects=mode(kw["limit"]))
                 return SimpleNamespace(
                     objects=[
                         FakeObj(f"{coll.name}-node-a", coll.name, 0.10),
@@ -219,6 +221,7 @@ def install_fakes(srv, sp, *, cfg: dict, state: dict, patch) -> None:
                 "task_type": ev.task_type,
                 "embedding_source": ev.embedding_source,
                 "embedding_dim": ev.embedding_dim,
+                "failure_mode": ev.failure_mode,
                 "query_emb_head": (ev.query_emb or [None])[0],
                 "query_emb_len": len(ev.query_emb or []),
                 "nodes": [
